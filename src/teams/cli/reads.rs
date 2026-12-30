@@ -46,7 +46,15 @@ pub(super) fn status(config: &Config, caller: &Caller, args: &[String]) -> Resul
     let store = Store::open(&config.state)?;
     let identity = actor::resolve(&store, caller)?;
     let team = actor::target_team(&store, &identity, options.team()?)?;
+    let db = store.db.as_ref().ok_or_else(|| not_found_team(&team))?;
+    let snapshot = db.unchecked_transaction().map_err(storage)?;
     let row = store.team(&team)?.ok_or_else(|| not_found_team(&team))?;
+    let hold = if row.status == TeamStatus::Paused {
+        crate::teams::ops::handover::current(db, &team)?
+    } else {
+        None
+    };
+    snapshot.commit().map_err(storage)?;
     // The team-specific diagnostic keeps the hard roster-bound refusal.
     let _ = store.member_sessions(&team)?;
     let mut view = serde_json::to_value(&row).map_err(storage)?;
@@ -87,6 +95,9 @@ pub(super) fn status(config: &Config, caller: &Caller, args: &[String]) -> Resul
         "key_refusals": store.key_refusal_page(&team)?,
         "cancel_refusals": cancel_refusals,
     });
+    if let Some(hold) = hold {
+        reply["review_transfer"] = serde_json::to_value(hold).map_err(storage)?;
+    }
     if row.status == TeamStatus::Archived {
         let db = store.db.as_ref().ok_or_else(|| not_found_team(&team))?;
         if crate::teams::ops::deletion::pending(db, &team)? {

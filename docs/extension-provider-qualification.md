@@ -290,6 +290,16 @@ owner has closed its inbox and remove its executable. Require another
 program to finish work across that removal. Do not copy prompts, control
 keys or result tickets into public reports.
 
+## Reversible review of a reported task
+
+The [handover exercise](../examples/team-handover/README.md) tests one
+exclusive handoff at a ready report. A Teams-owned hold protects the source
+while an isolated reviewer uses an ordinary session and returns a recommendation.
+The source checks the exact report before accepting that note. The owner
+still decides and the existing Teams writer completes the task. This checks
+a review boundary. Migrating a live roster, unfinished graph, open attempts
+and the right to schedule further work remains open.
+
 ## Independent provider test
 
 1. Freeze CLI and desktop hashes per computer. Give a separate author only

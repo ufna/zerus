@@ -857,6 +857,11 @@ to waiting for you with an Integration card.
 
 ## Pause, stop and archive
 
+The optional [external review trial](../examples/team-handover/README.md)
+lets the owner lend one completed report to a module. While the hold is
+active, the team refuses new intake, changes and resume. Reclaim or discard
+the recommendation first. It leaves the team paused and never accepts a task.
+
 - **Pause** stops hand-outs and doorbells and sends nothing to any session;
   no timer fires while the team is paused. A paused member takes no new task.
   The lead can pause and resume the team and its members, but cannot resume

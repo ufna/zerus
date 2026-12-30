@@ -224,6 +224,12 @@ pub(super) fn prepare(store: &Store, request: &Request) -> Result<Option<Prepare
         | Operation::AnswerRoutine { node, .. }
         | Operation::ReviewVerdict { node, .. }
         | Operation::Accept { node }
+        | Operation::ParkReview { node, .. }
+        | Operation::ReclaimReview {
+            node,
+            receipt: Some(_),
+            ..
+        }
         | Operation::RecordReport { node, .. }
         | Operation::Verdict { node, .. } => *node,
         Operation::DecideCard { card, decision } => {

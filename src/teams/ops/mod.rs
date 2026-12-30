@@ -14,6 +14,8 @@ pub(crate) mod deletion;
 mod drafts;
 mod editing;
 pub(super) mod handout;
+#[path = "../../../extensions/agent-teams/tasks/handover.rs"]
+pub(crate) mod handover;
 pub(crate) use handout::handout_admissible;
 mod integration;
 mod journal;

@@ -276,6 +276,7 @@ fn apply_inputs(
         return saved;
     }
     authority(actor, &request.operation, &team)?;
+    handover::admit(&tx, &team, &request.operation)?;
     let _person = cli
         .map(|proof| proof.hold(&state, deadline, &request.request_id))
         .transpose()?;
@@ -555,6 +556,8 @@ fn dispatch(ctx: &mut Context<'_>, config: Option<&crate::config::Config>) -> Re
         Operation::SetGoal { .. } => editing::goal(ctx),
         Operation::Create { .. } => team::create(ctx),
         Operation::StartPlanning { .. } => planning::start(ctx),
+        Operation::ParkReview { .. } => handover::park(ctx),
+        Operation::ReclaimReview { .. } => handover::reclaim(ctx),
         Operation::Pause => team::pause(ctx),
         Operation::Resume => team::resume(ctx),
         Operation::Stop => team::stop(ctx),
