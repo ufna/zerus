@@ -7,6 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
+mod format;
+#[cfg(windows)]
+pub use format::windows_microphone_entry;
+
 type Error = (Failure, &'static str);
 const TIMEOUT: Error = (
     Failure::Other,
@@ -72,8 +77,10 @@ pub(crate) fn open(
             let audio = request.clone();
             let error = request.clone();
             let mut first_data = Some(first.clone());
+            let selected = format::select(&id, request)?;
+            request.check()?;
             let (stream, format) = super::prepare(
-                &id,
+                selected,
                 move |data| {
                     if !audio.closed() && !data.is_empty() {
                         bytes(data);
@@ -88,7 +95,6 @@ pub(crate) fn open(
                         failed();
                     }
                 },
-                || request.check(),
             )?;
             request.check()?;
             stream.play().map_err(|error| super::opening(&error))?;
@@ -123,7 +129,7 @@ fn acquire<T>(
         .name("wasapi-input".into())
         .spawn(move || {
             let _finish = finish;
-            let Ok(_device) = device.try_lock() else {
+            let Ok(lease) = device.try_lock() else {
                 let _ = ready.send(Err(BUSY));
                 return;
             };
@@ -134,6 +140,7 @@ fn acquire<T>(
                     }
                 }
                 Err(error) => {
+                    drop(lease);
                     let _ = ready.send(Err(error));
                 }
             }

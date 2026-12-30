@@ -2,6 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    // Format discovery has no window, service or recording role.
+    #[cfg(all(windows, feature = "media"))]
+    if let Some(code) = zerus_client_media::windows_microphone_entry() {
+        std::process::exit(code);
+    }
     #[cfg(any(feature = "live", target_os = "macos", windows))]
     zerus_client_core::quit_origin::capture_process_entry();
     // The service's fixed inherited socket/owner entry precedes renderer,
