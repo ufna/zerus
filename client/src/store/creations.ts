@@ -2,7 +2,7 @@ import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanu
 import { tr } from "../i18n";
 import { createStore, produce, reconcile } from "solid-js/store";
 import * as bridge from "../bridge";
-import { catalog, computerFresh } from "./catalog";
+import { catalog, computerFresh, taskTargets } from "./catalog";
 import { errorText, notify } from "./actions";
 import { groupOf, grouping, setProjectCollapsed } from "./organization";
 import {
@@ -54,6 +54,7 @@ export interface CreationsDeps {
   setProjectCollapsed(project: string, collapsed: boolean): void;
   /** A listed session row. */
   session(key: string): Session | undefined;
+  creationTarget: typeof taskTargets.creationTarget;
   /** The listed session rows' keys in arrival order (a bound creation's session). */
   sessionKeys(): readonly string[];
   /** Whether the computer's rows are online, as Qt's binding requires. */
@@ -64,9 +65,23 @@ export interface CreationsDeps {
   filterKey(): string;
 }
 
+type Binding = Pick<CreationCard, "host" | "bound_session" | "launch_id">;
+
+/** The index excludes archives. Only same-host collisions need the catalog's
+ * original last-matching-row order. Share that fallback across all cards. */
+function candidateKeys(deps: CreationsDeps, wants: Iterable<Binding>): readonly string[] {
+  const keys: string[] = [];
+  for (const want of wants) {
+    const target = deps.creationTarget(want.host, want.launch_id, want.bound_session, deps.session);
+    if (target === "ambiguous") return deps.sessionKeys();
+    if (target) keys.push(target.key);
+  }
+  return keys;
+}
+
 /** A bound creation's exact session: an online, live row of its computer with the host's full bound name. */
-function findSession(deps: CreationsDeps, want: { host: string; bound_session: string; launch_id?: string }): string | undefined {
-  const keys = deps.sessionKeys();
+function findSession(deps: CreationsDeps, want: Binding): string | undefined {
+  const keys = candidateKeys(deps, [want]);
   for (let i = keys.length - 1; i >= 0; i--) {
     const s = deps.session(keys[i]);
     if (s && s.computer === want.host && s.name === want.bound_session && (!want.launch_id || s.launchId === want.launch_id) && s.state !== "archived" && deps.online(s.computer)) return s.key;
@@ -84,7 +99,7 @@ export function createCreations(deps: CreationsDeps) {
   /** m_creationSessionToSelect: the adopted session's row key. */
   const [adopted, setAdopted] = createSignal<string>();
   /** A bound creation whose session is not listed yet: it is adopted once it is. */
-  const [waiting, setWaiting] = createSignal<{ host: string; bound_session: string; launch_id?: string }>();
+  const [waiting, setWaiting] = createSignal<Binding>();
   const notices = new Map<string, string>();
   /** Show requests in flight: a hidden card's older answers do not end its reveal. */
   const showing = new Set<string>();
@@ -104,18 +119,21 @@ export function createCreations(deps: CreationsDeps) {
   // in the same reactive transaction that publishes its exact live launch,
   // without waiting for the worker's durable bound event. Keep the operation
   // itself: presentation never completes or retries a creation.
-  const confirmed = createMemo(() => {
-    const pending = new Map(creations().filter((c) => c.launch_dispatched && c.launch_id)
-      .map((c) => [JSON.stringify([c.host, c.launch_id]), c]));
+  const dispatched = createMemo(() => new Map(creations().filter((c) => c.launch_dispatched && c.launch_id)
+    .map((c) => [JSON.stringify([c.host, c.launch_id]), c])));
+  const confirmed = createMemo((previous: Map<string, string> | undefined): Map<string, string> => {
+    const pending = dispatched();
     const out = new Map<string, string>();
-    if (!pending.size) return out;
-    for (const key of deps.sessionKeys()) {
+    for (const key of candidateKeys(deps, pending.values())) {
       const s = deps.session(key);
       if (!s?.launchId) continue;
       const c = pending.get(JSON.stringify([s.computer, s.launchId]));
       if (c && s.state !== "archived" && (s.accountProvider || s.cmd) === c.cmd && s.name.split("/").slice(2).join("/") === c.tag
         && (!c.bound_session || s.name === c.bound_session) && deps.online(s.computer)) out.set(c.id, key);
     }
+    // An unrelated identity change wakes the index. Keep list placement
+    // stable when the same cards still map to the same rows.
+    if (previous?.size === out.size && [...out].every(([id, key]) => previous.get(id) === key)) return previous;
     return out;
   });
   const pendingCards = createMemo(() => creations().filter((c) => !confirmed().has(c.id)));
@@ -389,9 +407,7 @@ export function createCreations(deps: CreationsDeps) {
   createEffect(() => {
     const want = waiting();
     if (!want) return;
-    deps.sessionKeys().length;
-    deps.online(want.host);
-    const key = untrack(() => findSession(deps, want));
+    const key = findSession(deps, want);
     if (key && untrack(deps.selectedKey) === undefined) adopt(key);
   });
 
@@ -434,6 +450,7 @@ const app = createRoot(() => createCreations({
   groupOf,
   setProjectCollapsed,
   session: (key) => catalog.rows[key],
+  creationTarget: taskTargets.creationTarget,
   sessionKeys: () => catalog.order,
   online: computerFresh,
   scope: () => ({ grouping: grouping(), filter: stateFilter(), hosts: machineFilter(), query: search().trim(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() }),

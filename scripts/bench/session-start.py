@@ -64,6 +64,13 @@ def frame_times(event, wall):
             result[key] = round(batch[key] - wall, 1)
     if "totals" in event:
         result["to_frame"] = event["totals"]
+    if "arrival" in event:
+        arrival = event["arrival"]
+        if not (wall <= arrival["at"] <= event["applied"] and 0 < arrival["rows"] <= event["rows"]):
+            raise RuntimeError("Unexpected launch arrival")
+        result["arrival_ms"] = round(arrival["at"] - wall, 1)
+        result["arrival_rows"] = arrival["rows"]
+        result["roster_wait_ms"] = event["applied"] - arrival["at"]
     return result
 
 

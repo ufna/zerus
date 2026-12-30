@@ -51,6 +51,14 @@ class SessionStart(unittest.TestCase):
         self.assertEqual(bench["frame_times"](event, 1000),
                          dict(frame=270, applied=240, received=190, decoded=193, applying=210))
 
+    def test_arrival_before_the_complete_roster_is_not_selection_time(self):
+        event = dict(first=1780, frame=1800, applied=1700, rows=10002, arrival=dict(at=1250, rows=256))
+        times = bench["frame_times"](event, 1000)
+        self.assertEqual(times, dict(frame=780, applied=700, arrival_ms=250, arrival_rows=256, roster_wait_ms=450))
+        for at, rows in [(999, 256), (1701, 256), (1250, 0), (1250, 10003)]:
+            with self.assertRaisesRegex(RuntimeError, "Unexpected launch arrival"):
+                bench["frame_times"](dict(event, arrival=dict(at=at, rows=rows)), 1000)
+
     def test_only_the_visible_local_generation_can_confirm_a_launch(self):
         seen = {"run:one": "codex/p/one", "run:two": "codex/p/two"}
         with contextlib.closing(sqlite3.connect(":memory:")) as db:

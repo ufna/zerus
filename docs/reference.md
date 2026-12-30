@@ -5958,6 +5958,12 @@ ends that reveal. The clock button opens bounded pages of creation history,
 including hidden cards. **Hide status** changes presentation only. Moving to
 another conversation leaves preparation running and preserves its draft.
 
+The desktop matches dispatched cards through the current launch index on
+their destination computer. Older bindings without a launch ID use the full
+bound name. If several current rows on that computer share the identity,
+the last eligible row in catalog order wins. See the [creation and window
+measurements](benchmarks/2026-12-30-window-selection.md).
+
 **Stop creating** fences later preparation and launch. Modern worktree receipts
 can cancel only their own Git process group/job. Clone operations and older
 worktree helpers offer **Stop after preparation**. Files and branches are always
