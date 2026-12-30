@@ -1,7 +1,7 @@
 import { batch, createMemo, createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, groupMembers, membersByGroup, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
+import { filterCounts, groupMembers, membersByGroup, mergeRankedPage, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
 import { applyBatch, catalog, computerFresh, orderedRows } from "./catalog";
 import { applyGrouping, defaultProject, groups } from "./organization";
 import { projectListFixture } from "./projectListFixture";
@@ -417,6 +417,23 @@ it("skips rebuilding unfiltered chooser maps on status bursts but recounts chang
     setAccountFilter([]);
     setStateFilter("all");
   }
+});
+
+it("merges ranked pages stably without reading ranks across a loaded prefix", () => {
+  const old = Array.from({ length: 10_000 }, (_, i) => ({ rank: i, id: i }));
+  const page = (ranks: number[]) => ranks.map((rank, i) => ({ rank, id: 10_000 + i }));
+  for (const added of [[], page([10_000]), page([0, 0, 1, 200, 400, 400]), page([9990, 9998, 9999])]) {
+    const expected = old.concat(added).sort((a, b) => a.rank - b.rank);
+    const joined = mergeRankedPage(old, added, row => row.rank);
+    expect(joined.length).toBe(expected.length);
+    expect(joined.every((row, i) => row === expected[i])).toBe(true);
+  }
+  const added = page(Array.from({ length: 128 }, (_, i) => 9998 + i / 128));
+  let reads = 0;
+  const joined = mergeRankedPage(old, added, row => { reads++; return row.rank; });
+  expect(joined.at(-1)).toBe(old.at(-1));
+  expect(joined.at(-2)).toBe(added.at(-1));
+  expect(reads).toBeLessThan(270);
 });
 
 it("extends only affected projects and keeps stable ranks and task order across coalesced pages", () => {

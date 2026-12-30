@@ -74,6 +74,21 @@ def frame_times(event, wall):
     return result
 
 
+def native_arrival(sample, wall):
+    """Local native timestamps are independent of WebKit's first callback."""
+    phases = ("advanced", "baseline", "journal", "push", "pull")
+    if type(sample.get("pages")) is not int or sample["pages"] < 0:
+        raise RuntimeError("Missing native page count")
+    values = {k: sample.get(k) for k in phases if sample.get(k) is not None}
+    if ("push" not in values or "pull" not in values or
+            any(type(n) is not int or n <= 0 for n in values.values()) or
+            values["push"] + 1 < wall or values["push"] > values["pull"] or
+            values.get("journal", 0) > values["push"]):
+        raise RuntimeError("Invalid native launch sequence")
+    # The window may have started its walk before the driver launched.
+    return {"pages": sample["pages"], **{k: round(n - wall, 1) for k, n in values.items()}}
+
+
 def window_frame(event, result, state, count, wall):
     """Keep the first hit and require a second proof once all rows arrive."""
     if event["status"] == "missing":
@@ -250,6 +265,10 @@ def trial(args, fixture, db, index, children, seen, number, token, reports):
                     event = messages.get_nowait()
                     if event.get("timeout"):
                         raise RuntimeError(event)
+                    if "native" in event:
+                        if args.window_state != "arrival" or "native" in result:
+                            raise RuntimeError("Unexpected native launch sample")
+                        result["native"] = native_arrival(event["native"], wall)
                     if "frame" in event:
                         window_frame(event, result, args.window_state, count, wall)
             try:

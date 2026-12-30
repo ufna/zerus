@@ -44,6 +44,7 @@ pub(crate) struct Observers {
 }
 
 pub(crate) mod audit;
+pub(crate) mod arrival;
 mod cache;
 mod catalog;
 mod catalog_relay;
@@ -283,6 +284,8 @@ enum CatalogValue {
     /// Already checked against page coverage and journal ordering. Its
     /// current value may reach the renderer ahead of queued baseline rows.
     JournalUpsert(Box<Change>),
+    /// The last baseline neighbours are available for an earlier upsert.
+    JournalNeighbours(String),
     /// A delta removal after its revision's upserts. One revision is one
     /// native catalog frame, whose removal is `replaced` when that frame lists
     /// the session's name again (`listed`); the journal drops the reason.
@@ -333,6 +336,7 @@ impl CatalogDelivery {
         match self.value {
             CatalogValue::Preview(sample) => pump.startup_preview(&self.computer, sample),
             CatalogValue::Loading(rows) => pump.loading_rows(&self.computer, rows),
+            CatalogValue::JournalNeighbours(key) => pump.hint_neighbours(&self.computer, &key),
             CatalogValue::Row(mut change) | CatalogValue::JournalUpsert(mut change) => {
                 if let Change::Upsert { row, .. } = change.as_mut() {
                     row.catalog_source = Some((
@@ -342,6 +346,7 @@ impl CatalogDelivery {
                     ));
                 }
                 observe(&change);
+                arrival::row(&change, false);
                 pump.push_catalog(*change, journal);
                 shared.details_changed.notify_one();
             }

@@ -118,9 +118,23 @@ describe("project geometry and the session viewport", () => {
     expect(revealedTop(short, build([group("b", 20), rows]), 0, height, "a1")).toBe(20 * 94);
   });
 
+  it("keeps a revealed card in view when nearby ranks settle with the last page", () => {
+    const build = listLayout(false), rows = group("a", 160), height = 723;
+    for (const n of [1, 2, 5]) {
+      const old = build([rows]), key = rows[rows.length - 1 - n].id;
+      const top = old.start(old.get(key)! + 1) - height;
+      for (const added of [0, 1, 128]) {
+        const next = build([group("b", added), rows.filter(row => row.id !== key), [card(key)]]);
+        expect(revealedTop(old, next, top, height, key)).toBe(next.total - height);
+      }
+    }
+  });
+
   it("releases a reveal on removal and distant reordering", () => {
     const build = listLayout(false), rows = group("a", 160);
     const old = build([rows]), top = 50 * 94;
+    const tail = build([[...rows.slice(0, 151), ...rows.slice(152), rows[151]]]);
+    expect(revealedTop(old, tail, old.start(152) - 723, 723, "a151")).toBeUndefined();
     const rest = [...rows.slice(0, 53), ...rows.slice(54)];
     for (const next of [build([rest]), build([[rows[53], ...rest]]), build([rest, [card("new"), rows[53]]])]) {
       expect(revealedTop(old, next, top, 720, "a53")).toBeUndefined();

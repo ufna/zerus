@@ -66,6 +66,17 @@ class SessionStart(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 receive(invalid, {}, "arrival", 10, 1000)
 
+    def test_native_arrival_separates_walk_and_pull_without_requiring_a_journal(self):
+        read = bench["native_arrival"]
+        record = dict(pages=79, advanced=1120, baseline=1410, journal=1422, push=1425, pull=1450)
+        self.assertEqual(read(record, 1000), dict(pages=79, advanced=120, baseline=410, journal=422,
+                                                 push=425, pull=450))
+        self.assertEqual(read(dict(pages=1, push=1030, pull=1035), 1000),
+                         dict(pages=1, push=30, pull=35))
+        for bad in [dict(pages=-1), dict(push=1460), dict(push=950), dict(journal=1450), dict(pull=None)]:
+            with self.assertRaises(RuntimeError):
+                read(record | bad, 1000)
+
     def test_first_hit_can_already_have_the_complete_roster(self):
         result = {}
         event = dict(status="idle", selected=True, arrival=dict(at=1110, rows=10),
