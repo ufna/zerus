@@ -122,7 +122,7 @@ impl Runtime {
         // Do not turn the expected write fence into a background failure.
         // The Teams transaction still checks the hold if a pause races us.
         if team.status == TeamStatus::Paused
-            && ops::handover::current(store.db.as_ref().expect("loaded team"), id)?.is_some()
+            && ops::handover::held(store.db.as_ref().expect("loaded team"), id)?
         {
             return Ok(());
         }

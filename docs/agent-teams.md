@@ -857,10 +857,14 @@ to waiting for you with an Integration card.
 
 ## Pause, stop and archive
 
-The optional [external review trial](../examples/team-handover/README.md)
-lets the owner lend one completed report to a module. While the hold is
-active, the team refuses new intake, changes and resume. Reclaim or discard
-the recommendation first. It leaves the team paused and never accepts a task.
+With the [external review trial](../examples/team-handover/README.md) the
+owner can lend one completed report to a module. A separate
+[queue trial](../examples/team-handover/queue.md) lets a scheduler work
+on a group of pending tasks with hard dependencies. During either transfer
+the team refuses new intake, changes and resume. Reclaiming the work leaves
+the team paused. Returned queue results appear in the journal and stay on
+hold for the owner. Discarding a queue holds every borrowed task. A note
+cannot complete a task or satisfy its downstream dependencies.
 
 - **Pause** stops hand-outs and doorbells and sends nothing to any session;
   no timer fires while the team is paused. A paused member takes no new task.

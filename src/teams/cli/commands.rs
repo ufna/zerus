@@ -41,6 +41,8 @@ pub(super) fn variant(command: &str) -> Option<&'static str> {
         "settings" => "change_settings",
         "advance-base" => "advance_base",
         "validation-settings" => "set_validation_config",
+        "park-queue" => "park_queue",
+        "reclaim-queue" => "reclaim_queue",
         "park-review" => "park_review",
         "reclaim-review" => "reclaim_review",
         "pause" => "pause",

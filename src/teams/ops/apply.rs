@@ -556,6 +556,8 @@ fn dispatch(ctx: &mut Context<'_>, config: Option<&crate::config::Config>) -> Re
         Operation::SetGoal { .. } => editing::goal(ctx),
         Operation::Create { .. } => team::create(ctx),
         Operation::StartPlanning { .. } => planning::start(ctx),
+        Operation::ParkQueue { .. } => handover::park_queue(ctx),
+        Operation::ReclaimQueue { .. } => handover::reclaim_queue(ctx),
         Operation::ParkReview { .. } => handover::park(ctx),
         Operation::ReclaimReview { .. } => handover::reclaim(ctx),
         Operation::Pause => team::pause(ctx),

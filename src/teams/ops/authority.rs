@@ -26,6 +26,8 @@ pub fn authority(actor: &Actor, op: &Operation, team: &Team) -> Result<()> {
             }
         ),
         Operation::SetPhaseAcceptance { .. }
+        | Operation::ParkQueue { .. }
+        | Operation::ReclaimQueue { .. }
         | Operation::ParkReview { .. }
         | Operation::ReclaimReview { .. } => person,
         Operation::SetPhaseBarrier { .. }

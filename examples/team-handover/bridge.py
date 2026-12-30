@@ -86,12 +86,30 @@ def cancel(root):
 
 def activate(root, cli, hold, snapshot):
     """Compare the disabled draft with new reads at the source before installation."""
+    activate_program(root, cli, hold, snapshot, PROGRAM, "example.review")
+
+
+def activate_program(root, cli, hold, snapshot, program, package, approval=None):
     with locked(root) as draft:
-        require(not (root / "cancelled").exists()
-                and draft["hold"] == hold and draft["snapshot"] == snapshot,
+        fingerprint = digest(encode(draft))
+        require(not (root / "cancelled").exists() and not (root / "activated").exists()
+                and not (root / "operator").exists()
+                and (approval is None or approval == fingerprint)
+                and draft["review"]["package"] == package
+                and draft["review"]["sha256"] == digest(program.read_bytes())
+                and encode(draft["hold"]) == encode(hold) and encode(draft["snapshot"]) == encode(snapshot),
                 "Draft cancelled or source changed")
-        record(root / "activated", digest(encode(draft)))
-        with closing(Host.install(root / "operator", PROGRAM, draft["review"], cli=cli)) as host:
+        # A surviving preparing marker proves the first owner call was
+        # impossible, even if creation of the SQLite file was interrupted.
+        record(root / "preparing", fingerprint)
+        with closing(Host.prepare(root / "operator", program, draft["review"], cli=cli)) as host:
+            (root / "preparing").rename(root / "activated")
+            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            host.enroll()
             initialize(root, draft, host)
 
 
@@ -100,7 +118,7 @@ def initialize(root, draft, host):
     decision, = host.control(limit=2)
     review = draft["review"]
     require(decision["action"] == "install" and decision["outcome"] == "approved"
-            and decision["budget"] == 2 and decision["project"] == review["project"]
+            and decision["budget"] == review["limit"] and decision["project"] == review["project"]
             and decision["package"] == review["package"]
             and decision["program_digest"] == review["sha256"]
             and decision["expires"] == review["expires"]
@@ -118,29 +136,36 @@ def initialize(root, draft, host):
 
 def abandon(root, cli):
     """Stop admissions. Only an unambiguous closure produces a discard request."""
+    return abandon_program(root, cli, release)
+
+
+def abandon_program(root, cli, make_discard):
     with locked(root) as draft:
         transfer = draft["hold"]["transfer"]
         if not (root / "cancelled").exists():
-            require(read(root / "activated") == digest(encode(draft)), "Changed activation")
             operator = root / "operator"
-            if operator.exists():
+            if (root / "preparing").exists():
+                require(read(root / "preparing") == digest(encode(draft))
+                        and not any((root / p).exists() for p in ("activated", "generation", "proof")),
+                        "Ambiguous activation")
+            else:
+                require(read(root / "activated") == digest(encode(draft)), "Changed activation")
+                require(operator.is_dir(), "Lost operator journal")
                 with closing(Host(operator, cli=cli)) as host:
                     if (root / "generation").exists():
                         require(host.generation == read(root / "generation"), "Replaced installation")
                     host.revoke()
-                    rows = host.audit(limit=3)
-                    require(len(rows) <= 2 and all(
+                    budget = draft["review"]["limit"]
+                    require(type(budget) is int and 1 <= budget <= 18, "Invalid budget")
+                    rows = host.audit(limit=budget + 1)
+                    require(len(rows) <= budget and all(
                         r["state"] == "refused" or
                         (r["state"] == "confirmed" and (r["op"] == "start" or r["result"] is not None))
                         for r in rows), "Unresolved effect. Keep the operator journal for investigation.")
                     host.remove()
-            else:
-                # The activation marker precedes the first call to Host.install.
-                require(not (root / "generation").exists() and not (root / "proof").exists(),
-                        "Lost operator journal")
             record(root / "cancelled", transfer)
         require(read(root / "cancelled") == transfer, "Unrelated discard")
-        return release(draft["hold"], draft["snapshot"]["team_id"])
+        return make_discard(draft["hold"], draft["snapshot"]["team_id"])
 
 
 def step(root, cli, hold, snapshot):

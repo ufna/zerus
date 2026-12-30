@@ -1,4 +1,4 @@
-//! An owner can lend the review step of one paused team. This is a Teams
+//! An owner can lend a review or a set of pending tasks. This is a Teams
 //! operation. The session SDK never sees a Teams credential or a task writer.
 use super::*;
 use serde::Serialize;
@@ -37,8 +37,17 @@ const OBJECTS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+#[path = "queue_transfer.rs"]
+mod transfer;
+pub(crate) use transfer::queue_hold;
+pub(super) use transfer::{park_queue, reclaim_queue, validate_pins};
+
 fn installed(db: &Connection) -> Result<bool> {
-    let bad = || invalid("The team review store is incomplete or incompatible.");
+    present(db, OBJECTS)
+}
+
+fn present(db: &Connection, objects: &[(&str, &str, &str)]) -> Result<bool> {
+    let bad = || invalid("The team transfer store is incomplete or incompatible.");
     let mut lookup = db
         .prepare_cached(
             "SELECT type, CASE WHEN length(CAST(sql AS BLOB))<=2048 THEN sql END
@@ -46,7 +55,7 @@ fn installed(db: &Connection) -> Result<bool> {
         )
         .map_err(storage)?;
     let mut count = 0;
-    for &(name, kind, expected) in OBJECTS {
+    for &(name, kind, expected) in objects {
         let row: Option<(String, Option<String>)> = lookup
             .query_row([name], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
@@ -58,7 +67,7 @@ fn installed(db: &Connection) -> Result<bool> {
             count += 1;
         }
     }
-    if count != 0 && count != OBJECTS.len() {
+    if count != 0 && count != objects.len() {
         return Err(bad());
     }
     Ok(count != 0)
@@ -127,16 +136,33 @@ pub(crate) fn current(db: &Connection, team: &str) -> Result<Option<Hold>> {
     Ok(hold)
 }
 
+pub(crate) fn held(db: &Connection, team: &str) -> Result<bool> {
+    Ok(current(db, team)?.is_some() || queue_hold(db, team)?.is_some())
+}
+
 // Called inside the common writer, after actor proof and receipt lookup.
 // No observer, lead or native decision may race the transfer.
 pub(super) fn admit(db: &Connection, team: &Team, op: &Operation) -> Result<()> {
     if team.status == TeamStatus::Paused
-        && !matches!(op, Operation::ReclaimReview { .. })
-        && current(db, &team.id)?.is_some()
+        && ((!matches!(op, Operation::ReclaimReview { .. }) && current(db, &team.id)?.is_some())
+            || (!matches!(op, Operation::ReclaimQueue { .. })
+                && queue_hold(db, &team.id)?.is_some()))
     {
         return Err(invalid(
-            "This team has an external review in progress. Reclaim it before changing the team.",
+            "This team has an external transfer in progress. Reclaim it before changing the team.",
         ));
+    }
+    Ok(())
+}
+
+fn install(db: &Connection, objects: &[(&str, &str, &str)]) -> Result<()> {
+    if !present(db, objects)? {
+        for &(_, _, sql) in objects {
+            db.execute_batch(sql).map_err(storage)?;
+        }
+        if !present(db, objects)? {
+            return Err(stale());
+        }
     }
     Ok(())
 }
@@ -201,14 +227,7 @@ pub(super) fn park(ctx: &mut Context<'_>) -> Result<()> {
     if !sha256(program) {
         return Err(invalid("Supply the approved program SHA-256."));
     }
-    if !installed(ctx.db)? {
-        for &(_, _, sql) in OBJECTS {
-            ctx.db.execute_batch(sql).map_err(storage)?;
-        }
-        if !installed(ctx.db)? {
-            return Err(stale());
-        }
-    }
+    install(ctx.db, OBJECTS)?;
     drained(ctx)?;
     let (actual, source) = source(ctx, *node)?;
     if actual != *task || source.revision != *history_revision {
