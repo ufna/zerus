@@ -841,13 +841,13 @@ mod tests {
             "        let previous_pending = matches!(gate, Gate::PendingInput(_));\n",
             "        witness.previous_pending = previous_pending;\n",
             "        native_accept: mode == SendMode::DesktopNativeAccept,\n",
-            r#"    if prior_refusal && matches!(mode, SendMode::DesktopNativeAccept | SendMode::DesktopOutbox)
+            r#"    if prior_refusal && matches!(mode, SendMode::DesktopNativeAccept | SendMode::DesktopOutbox | SendMode::NewTurn)
         && matches!(agent, "claude" | "kimi")
     {
         receipt["terminal_native_after_refusal"] = json!(true);
     }
 "#,
-            "        let native_wait = mode == SendMode::DesktopNativeAccept\n            && (waiting || matches!(gate, Gate::PendingInput(_)));\n",
+            "        let native_wait = matches!(mode, SendMode::DesktopNativeAccept | SendMode::NewTurn)\n            && (waiting || matches!(gate, Gate::PendingInput(_)));\n",
             "        witness.idle_refusal |= native_wait;\n",
             r#"    let kimi_turn_floor = if agent == "kimi" && mode == SendMode::DesktopNativeAccept {
         match acceptance::kimi_outbox_floor(&record) {
@@ -959,6 +959,13 @@ mod tests {
                 r#"    let terminal = backend::current();
     // The original input lock still protects this decision from another
     // Desktop Send. A matching duplicate returned its receipt before here.
+    // A deliberate new turn cannot steer, overtake earlier native input or
+    // fall through to a queue when a pane acquired another task meanwhile.
+    if mode == SendMode::NewTurn && (!supports_new_turn(&record)
+        || (agent == "codex" && codex_queue::has_pending_input(&record) != Ok(false)))
+    {
+        return Err(gated(typed, Gate::NotIdle));
+    }
     let mode = if mode == SendMode::CodexOrderedTurn {
         if codex_tasks::multiple(&record) {
             return Err(refused(typed, "Codex task bindings changed before the ordered Send".into()));
