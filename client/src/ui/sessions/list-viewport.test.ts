@@ -130,6 +130,18 @@ describe("project geometry and the session viewport", () => {
     }
   });
 
+  it("keeps an explicit loading reveal through a page that settles its distant rank", () => {
+    const build = listLayout(false), rows = group("a", 160), height = 723;
+    const old = build([rows]), key = "a120", top = old.start(121) - height;
+    const rest = rows.filter(row => row.id !== key);
+    const next = build([rest, group("b", 128), [card(key)]]);
+    expect(revealedTop(old, next, top, height, key, true)).toBe(next.total - height);
+    expect(revealedTop(old, next, top, height, key)).toBeUndefined();
+    expect(revealedTop(old, next, top - 1, height, key, true)).toBeUndefined();
+    expect(revealedTop(old, build([rest]), top, height, key, true)).toBeUndefined();
+    expect(revealedTop(old, build([rest, [card(key)]]), top, height, key, true)).toBeUndefined();
+  });
+
   it("releases a reveal on removal and distant reordering", () => {
     const build = listLayout(false), rows = group("a", 160);
     const old = build([rows]), top = 50 * 94;

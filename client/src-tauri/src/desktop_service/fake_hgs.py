@@ -335,11 +335,15 @@ def desktop_request():
             elif number == 2:
                 assert value['cursor'] == cursor
                 page.update(revision='1', stale=True, complete=False, next_cursor=str(uuid.UUID(int=301)))
-            elif number == 4 and case == 'mismatch':
+            elif number == 4 and case in ('mismatch', 'prefix-mismatch', 'short-prefix'):
                 assert value['cursor'] is None
                 page.update(items=[row('restarted')], start_revision='2', revision='2')
+            elif case == 'retry' and number in (3, 4):
+                assert value['cursor'] == str(uuid.UUID(int=298 + number))
+                page.update(items=[row(f'other-{number}')], revision=str(number - 2),
+                            stale=True, complete=False, next_cursor=str(uuid.UUID(int=299 + number)))
             else:
-                assert value['cursor'] == str(uuid.UUID(int=301))
+                assert value['cursor'] == str(uuid.UUID(int=303 if case == 'retry' else 301))
                 (root / 'tail-started').touch()
                 wait(root / 'release-tail')
                 page.update(items=[row('last')], revision='2', stale=True, complete=False)
@@ -449,7 +453,7 @@ def desktop_request():
         page = dict(common, projection=value['projection'], since_revision=value['since_revision'],
                     through_revision=value['since_revision'], revision=value['since_revision'], items=[])
         if case := config.get('arrival_walk'):
-            if number == 3 and case == 'mismatch':
+            if number == 3 and case in ('mismatch', 'prefix-mismatch', 'short-prefix'):
                 assert value['since_revision'] == '2'
                 print(json.dumps(page))
                 return
@@ -460,7 +464,29 @@ def desktop_request():
             if case == 'unverified':
                 start['row'].update(process_state='unverified')
             page.update(through_revision='1', revision='1', items=[start])
-            if number == 1 and case == 'paged':
+            if case in ('git', 'activity', 'collision', 'retry', 'prefix-mismatch', 'short-prefix'):
+                old = dict(start, row=dict(start['row'], git_metadata_state='unavailable'))
+                start.update(revision='2')
+                start['row'].update(git_metadata_state='not_repo')
+                prefix = [old]
+                if case == 'activity' or (case == 'prefix-mismatch' and number == 2):
+                    old['row'].update(activity='busy')
+                if case == 'collision':
+                    old.update(key='run:other')
+                    old['row'].update(run_id='other')
+                if case == 'retry':
+                    prefix = [dict(old, key='run:' + run, row=dict(old['row'], run_id=run,
+                                   name='codex/example/' + run)) for run in ('a', 'b')]
+                if case == 'retry' and number == 1:
+                    page.update(items=prefix)
+                else:
+                    page.update(revision='2', through_revision='2', items=prefix + [start])
+                    if case == 'short-prefix' and number == 2:
+                        page.update(items=prefix)
+                    if number == (3 if case == 'retry' else 2) and case not in ('prefix-mismatch', 'short-prefix'):
+                        page.update(revision='3', through_revision='3')
+                        page['items'].append(change('next', '3'))
+            elif number == 1 and case == 'paged':
                 page.update(next_cursor=str(uuid.UUID(int=302)))
             elif number == 1 and case == 'stale':
                 page.update(revision='2', stale=True)

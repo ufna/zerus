@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createComponent } from "solid-js";
+import { batch, createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import type { Row } from "./model";
 
@@ -31,7 +31,7 @@ vi.mock("./list-viewport", async (original) => {
 import { SessionList } from "./SessionList";
 import { applyBatch, catalog } from "../../store/catalog";
 import { emptyBatch } from "../../types";
-import { visibleMenu, setMenu, speedFilter, setSpeedFilter, detailTab, latestRequests, multi, selectedKey, setDetailTab, setMulti, setPage, setSelectedKey, setStripMode } from "../../store/ui";
+import { visibleMenu, setMenu, speedFilter, setSpeedFilter, detailTab, latestRequests, multi, revealRow, selectedKey, setDetailTab, setMulti, setPage, setSelectedKey, setStripMode } from "../../store/ui";
 import { clearMulti, setAnchor } from "./organize";
 
 const KEYS = ["a0", "a1", "a2", "b0"];
@@ -71,6 +71,29 @@ afterEach(async () => {
 });
 
 describe("the session list's keys", () => {
+
+  it.each(["loading", "scrolled", "live"])("handles a late launch rank on the last page (%s)", async mode => {
+    const status = (status: "live" | "reconnecting") =>
+      applyBatch({ ...emptyBatch(), computers: [{ computer: "", status, attempt: 0 }] });
+    status(mode === "live" ? "live" : "reconnecting");
+    Object.defineProperty(list, "clientHeight", { value: 188 });
+    const tail = Array.from({ length: 20 }, (_, i) => header("tail" + i));
+    const head = [header("alpha"), card("a0"), card("a1"), card("a2")];
+    fixture.show([...head, card("b0"), ...tail]);
+    setSelectedKey(key("b0"));
+    revealRow(key("b0"));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(list.scrollTop).toBeGreaterThan(0);
+    if (mode === "scrolled") list.scrollTop -= 94;
+    const top = list.scrollTop;
+    batch(() => {
+      status("live");
+      fixture.show([...head, ...tail, header("extra"), card("b0")]);
+    });
+    await settle();
+    if (mode === "loading") expect(list.scrollTop).toBeGreaterThan(top + list.clientHeight);
+    else expect(list.scrollTop).toBe(top);
+  });
 
   it("keeps the mounted header and reads its current block when only its contents change", async () => {
     const mounted = list.querySelector(".vrow")!;

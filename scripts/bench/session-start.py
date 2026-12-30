@@ -86,7 +86,14 @@ def native_arrival(sample, wall):
             values.get("journal", 0) > values["push"]):
         raise RuntimeError("Invalid native launch sequence")
     # The window may have started its walk before the driver launched.
-    return {"pages": sample["pages"], **{k: round(n - wall, 1) for k, n in values.items()}}
+    counts = {"pages": sample["pages"]}
+    if "checks" in sample or "prefix" in sample:
+        checks, prefix = sample.get("checks"), sample.get("prefix")
+        if (type(checks) is not int or not 0 <= checks <= 2 or
+                type(prefix) is not int or not 0 <= prefix <= 128 or (prefix and not checks)):
+            raise RuntimeError("Invalid native early read counts")
+        counts.update(checks=checks, prefix=prefix)
+    return {**counts, **{k: round(n - wall, 1) for k, n in values.items()}}
 
 
 def window_frame(event, result, state, count, wall):
