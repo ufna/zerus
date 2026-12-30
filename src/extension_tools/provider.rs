@@ -1,6 +1,7 @@
-//! Local, pull-based replies. A grant opens an inbox, never an input route.
-//! The operator supplies its own immutable send binding. Nothing here proves
-//! delivery, starts a process, changes a prompt or acknowledges a wait.
+//! A result grant opens an inbox only. The separate session authority binds
+//! an explicit operator approval to one machine before any native action.
+mod authority;
+mod native;
 use crate::{
     sqlite_file,
     state::provider_origin::{self, Origin},
@@ -41,8 +42,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending ON requests(grant_id,launch) WHERE val
 const HELP: &str = "hgs extension provider --describe
 hgs extension provider origin NAME --json
 hgs extension provider grant|expect|result|receipt|abandon|revoke --json
-Read one JSON object from standard input except for origin. Linux and macOS.
-This local result channel cannot start, message or stop a session.";
+hgs extension provider authorize|start|send|action|close --json
+hgs extension provider access|suspend|unblock --json
+hgs extension provider caller --json
+Read one JSON object from standard input except for origin and caller. Linux and macOS.
+Result grants cannot control sessions. Only authorize enrolls reviewed launch slots.
+Use access with {} to list local approvals, then suspend with owner and grant.
+Unblock permits fresh enrollment only. See docs/provider-sessions.md.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -390,12 +396,25 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 }
 
 fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value> {
-    let mut db = open(state, op == "grant")?;
+    if op == "access"
+        && fs::symlink_metadata(state.join("provider-inbox-v1"))
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return authority::access(None, machine, bytes);
+    }
+    let mut db = open(state, matches!(op, "grant" | "authorize" | "close"))?;
+    if matches!(op, "start" | "send" | "action") {
+        return authority::dispatch(&mut db, machine, op, bytes);
+    }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "busy")?;
     let report = match op {
         "grant" => grant(&tx, machine, decode(bytes)?)?,
+        "authorize" => authority::authorize(&tx, machine, bytes)?,
+        "close" => authority::close(&tx, machine, bytes)?,
+        "access" => authority::access(Some(&tx), machine, bytes)?,
+        "suspend" | "unblock" => authority::local(&tx, machine, op, bytes)?,
         "expect" | "receipt" | "abandon" => {
             let r: Request = decode(bytes)?;
             if r.origin.is_some() != (op == "expect") {
@@ -426,6 +445,8 @@ fn command(args: &[OsString]) -> Result<Value> {
     if matches!(args,[cmd] if cmd=="--describe") {
         return Ok(
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
+            "sessionAuthority":{"api":"session.owner/1","authorizeBytes":262144,"sendBytes":16384,
+              "grant":"authorize","operations":["start","send","action","close"],"management":["access","suspend","unblock"]},
             "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",
             "optionalGrantKey":"persist a random UUIDv4 before issue to recover an identical active grant","limit":[1,10000],
             "value":"unsigned 32-bit operator result","ids":"canonical lowercase non-nil UUIDs",
@@ -446,20 +467,47 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Err("usage");
     };
     let op = op.to_str().ok_or("usage")?;
+    if flag == "--json" && matches!(op, "caller" | "authorize" | "start" | "send") {
+        crate::cli::check_send_caller(false).map_err(|_| "caller")?;
+        if op == "caller" {
+            return Ok(json!({"status":"verified"}));
+        }
+    }
     if flag != "--json"
         || !matches!(
             op,
-            "grant" | "expect" | "receipt" | "abandon" | "revoke" | "result"
+            "grant"
+                | "expect"
+                | "receipt"
+                | "abandon"
+                | "revoke"
+                | "result"
+                | "authorize"
+                | "start"
+                | "send"
+                | "action"
+                | "close"
+                | "access"
+                | "suspend"
+                | "unblock"
         )
     {
         return Err("usage");
     }
+    if matches!(op, "suspend" | "unblock") {
+        authority::require_local_owner()?;
+    }
+    let limit = match op {
+        "authorize" => 262_144,
+        "send" => 16_384,
+        _ => 4096,
+    };
     let mut bytes = Vec::new();
     std::io::stdin()
-        .take(4097)
+        .take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "input")?;
-    if bytes.len() > 4096 {
+    if bytes.len() > limit {
         return Err("input");
     }
     let state = provider_origin::root().ok_or("store")?;

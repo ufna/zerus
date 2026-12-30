@@ -14,7 +14,9 @@ computer, use its existing authenticated transport, check the selected
 computer ID and run its installed CLI there. The extension cannot select
 an SSH command. Do not copy the inbox database between owners.
 
-The grant is an inbox only. The operator owns the reviewed package bytes,
+The `grant` command opens an inbox only. The separate
+[session authority](provider-sessions.md#owner-protocol) requires explicit
+`authorize` enrollment. The operator owns the reviewed package bytes,
 installation generation, project identity, allowed accounts and worker
 launch records. The CLI records the operator's declarations. It cannot
 establish who reviewed those bytes or prove dispatch from a message hash.

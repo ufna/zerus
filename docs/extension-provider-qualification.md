@@ -38,7 +38,9 @@ The [offline trust trial](extension-provider-lab.md) exercises two different
 schedulers with one decision per installation, a shared synthetic authority,
 and explicit results. The [source operator](provider-sessions.md) can
 start ordinary workers and send messages across computers with separate
-authorization. Independent admission at a remote owner remains open. A passing source
+authorization. Each executing CLI must support [session.owner/1](provider-sessions.md#owner-protocol).
+Test local suspension during a partition, denial of a delayed start, a lost
+reply, and rotation with the original hourly window and worker allocation. A passing source
 operator test establishes orchestration on ordinary sessions within one
 operator's grant. It cannot certify replacement of the desktop Teams
 implementation or distribution of executables. This procedure grants no live access by itself.
@@ -242,6 +244,7 @@ export ZERUS_LAB_BWRAP=1 ZERUS_TEST_BWRAP=1
 python3 -B -m unittest discover -s scripts/extensions/provider_lab -v
 python3 -B -m unittest discover -s examples/foundry -v
 python3 -B -m unittest discover -s examples/provider-build -v
+python3 -B tests/test_provider_authority.py -v
 python3 -B tests/test_provider_result_native.py -v
 python3 -B tests/test_provider_session_host.py -v
 python3 -B tests/test_provider_workflow.py -v

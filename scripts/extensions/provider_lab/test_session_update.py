@@ -63,14 +63,16 @@ class RotationHost(Host):
     def _call(self, machine, args, data=None, *, plain=False):
         if args == ["version"]:
             return "version"
-        if args[:2] != ["extension", "provider"] or args[2] not in ("grant", "revoke"):
+        if args == ["extension", "provider", "--describe"]:
+            return {"sessionAuthority": {"api": "session.owner/1"}}
+        if args[:2] != ["extension", "provider"] or args[2] not in ("authorize", "revoke"):
             raise AssertionError("unexpected operation")
         op = args[2]
         body = json.loads(data)
         with closing(sqlite3.connect(self.root.parent / machine)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS grants(key PRIMARY KEY, approval, id UNIQUE, closed)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS live ON grants(closed) WHERE closed=0")
-            if op == "grant":
+            if op == "authorize":
                 db.execute("INSERT INTO grants VALUES(?,?,?,0) ON CONFLICT(key) DO NOTHING",
                            (body["key"], data, uid()))
                 grant, = db.execute("SELECT id FROM grants WHERE key=? AND approval=? AND closed=0",
@@ -106,32 +108,27 @@ class Updates(unittest.TestCase):
     def call(self, machine, args, stdin=None, *, plain=False):
         if args == ["version"]:
             return "version"
-        if args[0] == "codex":
-            self.origin = dict(machine_id=machine, launch_id=args[args.index("--launch-id")+1],
-                               session_id=uid(), conversation_id=uid(), run_id=uid(), name="codex/test/j")
-            return "hgs: started codex/test/j"
+        if args == ["extension", "provider", "--describe"]:
+            return {"sessionAuthority": {"api": "session.owner/1"}}
         if args[0] == "inspect":
             return dict(self.origin, agent="codex", cwd="/tmp", activity="idle")
         if args[:3] == ["extension", "provider", "origin"]:
             return self.origin
         data = json.loads(stdin)
-        if args[0] == "send":
-            self.sends.append(data["request_id"])
-            if self.fail == (machine, "send"):
-                self.fail = None
-                raise TimeoutError("lost delivery")
-            return dict(self.origin, request_id=data["request_id"], digest=sha256(stdin).hexdigest(),
-                        status="submitted", transport="terminal")
         if args[:2] == ["delivery", "receipt"]:
             proof = {key.removeprefix("expected_"): value for key, value in data.items()}
             return dict(proof, name=args[2], status="unknown")
         self.assertEqual(args[:2], ["extension", "provider"])
         op = args[2]
-        if op == "grant":
+        if op == "authorize":
             grant = self.current.get(machine, uid())
             self.current[machine] = grant
             self.assertEqual(self.grants.setdefault(grant, data), data)
             reply = dict(grant=grant, owner=machine, key=data["key"])
+        elif op == "close":
+            approval = self.grants[self.current.pop(machine)]
+            self.assertEqual(data, {k: approval[k] for k in ("owner", "package", "project", "generation", "key")})
+            reply = {"status": "revoked"}
         else:
             grant = data["grant"]
             self.assertEqual(self.grants[grant]["key"], data["key"])
@@ -140,8 +137,20 @@ class Updates(unittest.TestCase):
                 reply = {"status": "revoked"}
             else:
                 self.assertEqual(self.current[machine], grant)
-                if op == "expect":
+                if op == "start":
+                    self.origin = dict(machine_id=machine, launch_id=data["request"],
+                                       session_id=uid(), conversation_id=uid(), run_id=uid(), name="codex/test/j")
+                    reply = dict(status="started", name=self.origin["name"], request=data["request"], owner=machine,
+                                 run_id=self.origin["run_id"], session_id=self.origin["session_id"])
+                elif op == "send":
+                    self.sends.append(data["request"])
+                    reply = dict(self.origin, request_id=data["request"],
+                                 digest=sha256(data["wire"].encode()).hexdigest(),
+                                 status="submitted", transport="terminal")
+                elif op == "expect":
                     reply = {"ticket": uid()}
+                elif op == "action":
+                    reply = {"status": "unknown"}
                 else:
                     self.assertEqual(op, "receipt")
                     reply = dict(active=True, status="waiting")
@@ -231,6 +240,13 @@ class Updates(unittest.TestCase):
         self.assertEqual(len({g["generation"] for g in self.grants.values()}), 3)
         self.assertEqual([g["limit"] for g in self.grants.values()], [4, 4, 2, 2, 1, 1])
         self.assertEqual({g["expires"] for g in self.grants.values()}, {self.deadline})
+        self.assertEqual({g["per_hour"] for g in self.grants.values()}, {4})
+        for machine in (self.a, self.b):
+            entries = [(k, g) for k, g in self.grants.items() if g["owner"] == machine]
+            self.assertNotIn("previous", entries[0][1])
+            for (grant, old), (_, current) in zip(entries, entries[1:]):
+                self.assertEqual(current["previous"], {"grant": grant, "key": old["key"]})
+                self.assertEqual(current["slots"], old["slots"])
         with self.assertRaisesRegex(update.ProtocolError, "no rollback"):
             update.rollback(h, digest(self.one))
 
@@ -257,7 +273,7 @@ host = RotationHost(sys.argv[2], cli=sys.argv[3])
 phase = sys.argv[6]
 def die(*args):
     os.kill(os.getpid(), signal.SIGKILL)
-counts = {"grant": 0, "revoke": 0}
+counts = {"authorize": 0, "revoke": 0}
 def boundary(op):
     counts[op] += 1
     if phase == op + str(counts[op]):
@@ -269,7 +285,7 @@ if phase == "commit":
     host.enroll = die
 update.upgrade(host, sys.argv[4], sys.argv[5])
 """
-        for phase in ("fence", "revoke1", "revoke2", "commit", "grant1", "grant2"):
+        for phase in ("fence", "revoke1", "revoke2", "commit", "authorize1", "authorize2"):
             with self.subTest(phase=phase):
                 self.a, self.b = uid(), uid()
                 self.root = self.root.with_name(phase)
@@ -281,7 +297,7 @@ update.upgrade(host, sys.argv[4], sys.argv[5])
                                        capture_output=True, timeout=15, env={})
                 self.assertEqual(child.returncode, -signal.SIGKILL, child.stderr)
                 with closing(RotationHost(self.root, cli=self.cli)) as h:
-                    switched = phase in ("commit", "grant1", "grant2")
+                    switched = phase in ("commit", "authorize1", "authorize2")
                     self.assertEqual(h._status(), "enrolling" if switched else "updating")
                     self.assertEqual(h.generation != old, switched)
                     self.assertIsNone(h.active(h.generation))
@@ -450,7 +466,7 @@ update.upgrade(host, sys.argv[4], sys.argv[5])
         self.assertEqual(json.loads((h.state_dir / "checkpoint").read_bytes()), {"values": [11]})
 
     def test_lost_owner_replies_are_resumed_from_saved_identity(self):
-        for failure, state in (("revoke", "updating"), ("grant", "enrolling")):
+        for failure, state in (("revoke", "updating"), ("authorize", "enrolling")):
             with self.subTest(failure=failure):
                 self.root = self.root.with_name(failure)
                 h = self.install()
@@ -471,7 +487,7 @@ update.upgrade(host, sys.argv[4], sys.argv[5])
                 self.grants.clear()
 
     def test_revoke_wins_during_pending_rotation_and_enrollment(self):
-        for failure in (None, "revoke", "grant"):
+        for failure in (None, "revoke", "authorize"):
             with self.subTest(failure=failure):
                 self.root = self.root.with_name(str(failure))
                 h = self.install()

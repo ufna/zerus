@@ -322,6 +322,12 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(self.test.sends), 66)
         self.assertEqual(len({s[1] for s in self.test.sends}), 66)
         self.assertEqual(len({s[2] for s in self.test.sends}), 66)
+        # Both packages and every generation used the owner protocol for
+        # every effect, including sends on workers inherited during rotation.
+        self.assertEqual(self.test.admissions, {
+            row["request"]: (row["generation"], row["op"], row["digest"])
+            for row in [*history, *tide.audit()]
+        })
         self.assertEqual(before, self.snapshot())
         self.assertEqual(read_task(), original_task)
         self.assertEqual({p: digest(p) for p in fixed}, binaries)

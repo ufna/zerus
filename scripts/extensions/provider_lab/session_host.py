@@ -1,8 +1,8 @@
 """Trusted session operator. The package only receives the bounded call port.
 
-One private installation directory, one issuer of new effects. Remote machines
-own the agent and result evidence. Never give a package access to this process,
-directory, CLI or owner credentials. Only the operator can install or revoke.
+One private installation directory, one issuer of new effects. Each machine
+independently admits its own actions and stores the result evidence. Never give
+a package access to this process, directory, CLI or owner credentials.
 """
 from contextlib import closing, contextmanager
 import fcntl
@@ -32,6 +32,10 @@ def _check(condition, reason):
         raise ValueError(reason)
 
 
+class _Closed(RuntimeError):
+    """The owner refused registration after its authorization closed."""
+
+
 def _uuid():
     return str(uuid.uuid4())
 
@@ -55,11 +59,13 @@ def _hash(data):
 
 
 def _scope(review):
-    _check(set(review) == {"package", "project", "sha256", "expires", "limit", "targets"}
+    _check(set(review) - {"per_hour"} == {"package", "project", "sha256", "expires", "limit", "targets"}
            and lab.valid_id(review["package"]) and _id(review["project"])
            and re.fullmatch("[0-9a-f]{64}", review["sha256"])
            and type(review["expires"]) is int and time.time() < review["expires"] <= time.time()+86400
            and type(review["limit"]) is int and 1 <= review["limit"] <= 10000
+           and ("per_hour" not in review
+                or type(review["per_hour"]) is int and 1 <= review["per_hour"] <= 10000)
            and isinstance(review["targets"], list) and 1 <= len(review["targets"]) <= 8,
            "invalid approval")
     owners = {}
@@ -75,12 +81,27 @@ def _scope(review):
         for slot in entry["slots"]:
             _check(set(slot) <= {"agent", "folder", "model", "account"}
                    and slot["agent"] in ("codex", "claude")
-                   and Path(slot["folder"]).is_absolute() and ".." not in Path(slot["folder"]).parts
-                   and slot["folder"].isprintable()
+                   and isinstance(slot["folder"], str) and slot["folder"].startswith("/")
+                   and not slot["folder"].startswith("//") and os.path.normpath(slot["folder"]) == slot["folder"]
+                   and slot["folder"].isprintable() and len(slot["folder"].encode()) <= 4096
                    and all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", slot[k])
                            for k in ("account", "model") if k in slot), "invalid launch slot")
         targets[lab.opaque()] = entry
     return targets, owners
+
+
+def _approval(review, targets, generation, machine):
+    # An owner sees only its own launch slots, never SSH routes or another
+    # owner's credentials. The same opaque targets survive compatible updates.
+    slots = [dict(spec, target=target, slot=n)
+             for target, entry in targets.items() if entry["machine"] == machine
+             for n, spec in enumerate(entry["slots"])]
+    grant = {k: review[k] for k in ("package", "project", "sha256", "expires", "limit")}
+    grant.update(key=_uuid(), generation=generation, owner=machine, slots=slots,
+                 per_hour=review.get("per_hour", review["limit"]))
+    # Leave space for the predecessor grant and key during rotation.
+    _check(len(_bytes(grant)) <= 256 * 1024 - 128, "oversized owner approval")
+    return _bytes(grant)
 
 
 SCHEMA = """
@@ -165,20 +186,19 @@ class Host:
         with Path(program).open("rb") as source:
             code = source.read(65537)
         _check(0 < len(code) <= 65536 and _hash(code) == review["sha256"], "unapproved program")
+        generation = _uuid()
+        approvals = [(m, alias, _approval(review, targets, generation, m)) for m, alias in owners.items()]
         root.mkdir(mode=0o700)
         (root / "operator.db").touch(mode=0o600, exist_ok=False)
-        generation = _uuid()
         with closing(_open(root)) as db, db:
             db.executescript(SCHEMA)
             db.execute(CONTROL)
+            # The old operator reads dict(pairs) and launches the CLI directly.
+            # A versioned envelope makes it refuse to open this installation.
             db.execute("INSERT INTO installation VALUES(?,?,?,?,?,'enrolling',?)",
                        (generation, review["sha256"], review["expires"], review["limit"],
-                        _bytes(list(targets.items())), code))
-            for machine, alias in owners.items():
-                grant = {k: review[k] for k in ("package", "project", "sha256", "expires", "limit")}
-                grant.update(key=_uuid(), generation=generation)
-                db.execute("INSERT INTO owners(machine,alias,approval) VALUES(?,?,?)",
-                           (machine, alias, _bytes(grant)))
+                        _bytes(["session.owner/1", list(targets.items())]), code))
+            db.executemany("INSERT INTO owners(machine,alias,approval) VALUES(?,?,?)", approvals)
             _decision(db, "install", "approved", version=1)
         host = cls(root, cli=cli)
         try:
@@ -198,7 +218,13 @@ class Host:
             self.db.execute(CONTROL)
             row = self.db.execute("SELECT * FROM installation").fetchone()
             self.generation = row["generation"]
-            self.targets = dict(json.loads(row["targets"]))
+            raw = json.loads(row["targets"])
+            scoped = len(raw) == 2 and raw[0] == "session.owner/1"
+            self.targets = dict(raw[1] if scoped else raw)
+            # Old installations approved only a result inbox. They can still
+            # be inspected, revoked and removed, never silently promoted.
+            # Zero-budget stores with no targets have no session port.
+            self._legacy = not scoped and bool(self.targets or row["budget"])
             self._until = time.monotonic() + (row["expires"] - time.time())
         except BaseException:
             self.db.close()
@@ -226,6 +252,8 @@ class Host:
 
     def _run(self, argv, stdin):
         result = subprocess.run(argv, input=stdin or b"", capture_output=True, timeout=30)
+        if result.returncode == 1 and not result.stdout and result.stderr.strip() == b'{"status":"closed"}':
+            raise _Closed("owner closed")
         if result.returncode or len(result.stdout) > 2**20:
             raise RuntimeError("owner CLI refused or returned oversized output")
         return result.stdout
@@ -235,7 +263,18 @@ class Host:
         alias = owner[0]
         if args[:2] == ["extension", "provider"]:
             if alias:
-                # The inbox is a local CLI command. The registered SSH host
+                # Direct SSH skips ordinary @alias forwarding. Require the
+                # same local caller proof before reaching the remote owner.
+                if args[2] in ("--describe", "authorize", "start", "send"):
+                    try:
+                        proof = self._run([self.cli, "extension", "provider", "caller", "--json"], None)
+                        if json.loads(proof) != {"status": "verified"}:
+                            raise RuntimeError("unverified local caller")
+                    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+                        if args[2] in ("start", "send"):
+                            return {"status": "refused"}  # No SSH process was started.
+                        raise
+                # The provider endpoint is local. The registered SSH host
                 # key and machine ID must both match before it can read stdin.
                 command = ('"$HOME/.local/bin/hgs" --expect-machine ' + machine +
                            ' version </dev/null >/dev/null && exec "$HOME/.local/bin/hgs" ' + shlex.join(args))
@@ -244,6 +283,8 @@ class Host:
             else:
                 argv = [self.cli, *args]
         else:
+            _check(args == ["version"] or args[:1] == ["inspect"] or args[:2] == ["delivery", "receipt"],
+                   "unsupported owner query")
             argv = [self.cli, *(["@"+alias] if alias else []), "--expect-machine", machine, *args]
         raw = self._run(argv, data)
         if plain:
@@ -263,15 +304,28 @@ class Host:
     def _status(self):
         return self.db.execute("SELECT state FROM installation").fetchone()[0]
 
-    def _grant(self, row):
+    def _grant(self, row, *, closing=False):
         data = json.loads(row["approval"])
+        _check("slots" in data or closing, "result-only installation")
         if row["alias"] is None:
             self._call(row["machine"], ["version"], plain=True)
+        if not closing:
+            # An old CLI cannot fence an uncertain enrollment either. Discover
+            # support before sending credentials or requiring a close receipt.
+            description = self._call(row["machine"], ["extension", "provider", "--describe"])
+            api = description.get("sessionAuthority")
+            _check(isinstance(api, dict) and api.get("api") == "session.owner/1", "unsupported session owner")
         with self.db:
-            self.db.execute("UPDATE owners SET attempted=1 WHERE machine=?", (row["machine"],))
-        reply = self._provider(row["machine"], "grant", data)
+            # A concurrent revoke writes closing before waiting for this
+            # lease. Serialize each enrollment with that fence as well.
+            state = "closing" if closing else "enrolling"
+            admitted = self.db.execute("""UPDATE owners SET attempted=1 WHERE machine=? AND closed=0
+                                       AND EXISTS(SELECT 1 FROM installation WHERE generation=? AND state=?)""",
+                                       (row["machine"], self.generation, state))
+            _check(admitted.rowcount == 1, "enrollment closed")
+        reply = self._provider(row["machine"], "authorize" if "slots" in data else "grant", data)
         _check(reply["owner"] == row["machine"] and reply["key"] == data["key"]
-               and _id(reply["grant"]), "wrong result owner")
+               and _id(reply["grant"]), "wrong owner")
         with self.db:
             self.db.execute("UPDATE owners SET grant_id=? WHERE machine=?", (reply["grant"], row["machine"]))
 
@@ -280,6 +334,7 @@ class Host:
         with self._lock():
             self._current()
             _check(self._status() == "enrolling", "enrollment closed")
+            _check(not self._legacy, "result-only installation")
             for row in self.db.execute("SELECT * FROM owners WHERE grant_id IS NULL").fetchall():
                 self._grant(row)
             with self.db:
@@ -287,7 +342,7 @@ class Host:
             self._require()
 
     def active(self, generation):
-        if generation != self.generation:
+        if generation != self.generation or self._legacy:
             return None
         row = self.db.execute("SELECT digest,expires,state FROM installation WHERE generation=?",
                               (generation,)).fetchone()
@@ -329,9 +384,40 @@ class Host:
         _check(self.db.execute("SELECT generation FROM installation").fetchone()[0] == self.generation,
                "stale installation")
 
+    def _revoke_owners(self, state):
+        # A disconnected owner must not delay the other owners' fences until
+        # the next retry. Acknowledgements survive a partial pass.
+        failure = None
+        for row in self.db.execute("SELECT * FROM owners WHERE attempted=1 AND closed=0").fetchall():
+            _check(self._status() == state, "interrupted transition")
+            machine = row["machine"]
+            try:
+                data = json.loads(row["approval"])
+                if row["grant_id"]:
+                    reply = self._provider(machine, "revoke", self._owner(machine))
+                elif "slots" in data:
+                    # Enrollment may be in flight. Fence the original key on
+                    # its owner even if the grant ID never reached us.
+                    body = {k: data[k] for k in ("owner", "package", "project", "generation", "key")}
+                    reply = self._provider(machine, "close", body)
+                elif time.time() < data["expires"]:
+                    # Earlier result-only operators did not have close.
+                    self._grant(row, closing=True)
+                    reply = self._provider(machine, "revoke", self._owner(machine))
+                else:
+                    reply = {"status": "revoked"}  # Expired legacy inbox.
+                _check(reply == {"status": "revoked"}, "unverified revocation")
+            except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+                failure = failure or exc
+                continue
+            with self.db:
+                self.db.execute("UPDATE owners SET closed=1 WHERE machine=?", (machine,))
+        if failure is not None:
+            raise failure
+
     def revoke(self):
-        # Fence the only sender first. A disconnected result owner leaves
-        # closure pending. Never grant another step during reconciliation.
+        # Fence the issuer before contacting each owner. Partial closure
+        # stays pending and never permits another step.
         with self.db:
             self.db.execute("UPDATE installation SET state='closing' WHERE generation=? "
                             "AND state IN ('active','expired','enrolling','updating')", (self.generation,))
@@ -339,18 +425,7 @@ class Host:
             self._current()
             if self._status() in ("removed", "revoked"):
                 return
-            for row in self.db.execute("SELECT * FROM owners WHERE attempted=1 AND closed=0").fetchall():
-                machine = row["machine"]
-                if not row["grant_id"]:
-                    if time.time() >= json.loads(row["approval"])["expires"]:
-                        with self.db:
-                            self.db.execute("UPDATE owners SET closed=1 WHERE machine=?", (machine,))
-                        continue
-                    self._grant(row)
-                _check(self._provider(machine, "revoke", self._owner(machine)) == {"status": "revoked"},
-                       "unverified revocation")
-                with self.db:
-                    self.db.execute("UPDATE owners SET closed=1 WHERE machine=?", (machine,))
+            self._revoke_owners("closing")
             with self.db:
                 self.db.execute("UPDATE installation SET state='revoked'")
                 self._decision("revoke", "confirmed")
@@ -533,20 +608,37 @@ class Host:
                                       (state, *values.values(), row["seq"], row["state"]))
             _check(changed.rowcount == 1, "stale effect")
 
+    def _action(self, machine, row):
+        return dict(self._lookup(machine, row), target=row["target"], slot=row["slot"])
+
     def _launch(self, row, machine, slot):
-        args = [slot["agent"], slot["folder"], "--new", "-n", "ext-"+row["request"][:12],
-                "-d", "--launch-id", row["request"]]
-        if "account" in slot:
-            args += ["--account", slot["account"]]
-        if "model" in slot:
-            args += ["--", "--model", slot["model"]]
         self._require()
         self._record(row, "unknown")
-        output = self._call(machine, args, plain=True)
-        names = [s[len("hgs: started "):] for s in output.splitlines() if s.startswith("hgs: started ")]
-        if len(names) != 1 or not names[0].startswith(slot["agent"]+"/"):
+        reply = self._provider(machine, "start", self._action(machine, row))
+        self._started(dict(row, state="unknown"), machine, slot, reply)
+
+    @staticmethod
+    def _start_pins(row, machine, slot, reply):
+        name = reply.get("name")
+        if (reply.get("status") == "started" and reply.get("owner") == machine
+                and reply.get("request") == row["request"] and isinstance(name, str)
+                and len(name) <= 512 and name.isprintable() and name.startswith(slot["agent"]+"/")
+                and _id(reply.get("session_id")) and _id(reply.get("run_id"))):
+            return dict(session_id=reply["session_id"], run_id=reply["run_id"])
+        return None
+
+    def _started(self, row, machine, slot, reply):
+        if reply == {"status": "refused"}:
+            self._record(row, "refused")
+            return
+        if reply in ({"status": "unknown"}, {"status": "absent"}):
+            return
+        pins = self._start_pins(row, machine, slot, reply)
+        if not pins:
             raise RuntimeError("unknown launch")
-        self._record(dict(row, state="unknown"), "launched", name=names[0])
+        # Pin the exact new run even before it has a conversation. A later
+        # resume cannot inherit this grant while the original is bootstrapping.
+        self._record(row, "launched", name=reply["name"], origin=_bytes(pins))
 
     def recover_start(self, effect_id, name):
         """A lost spawn response never authorizes relaunch. Check one operator hint."""
@@ -558,9 +650,16 @@ class Host:
             target = self.targets[row["target"]]
             slot = target["slots"][row["slot"]]
             _check(name.startswith(slot["agent"]+"/"), "wrong agent")
+            # A launch UUID is a correlation hint. Only an owner receipt can
+            # prove that this authority admitted the matching launch.
+            reply = self._provider(target["machine"], "action", self._lookup(target["machine"], row))
+            pins = self._start_pins(row, target["machine"], slot, reply)
+            _check(pins and reply["name"] == name, "wrong launch")
             origin = self._origin(target["machine"], name)
-            _check(origin["launch_id"] == row["request"], "wrong launch")
-            self._bind(dict(row, name=name), target["machine"], slot)
+            _check(origin.get("launch_id") == row["request"]
+                   and all(origin.get(k) == v for k, v in pins.items()), "wrong launch")
+            self._record(row, "launched", name=name, origin=_bytes(pins))
+            self._bind(dict(row, state="launched", name=name, origin=_bytes(pins)), target["machine"], slot)
 
     def _origin(self, machine, name):
         return self._call(machine, ["extension", "provider", "origin", name, "--json"])
@@ -570,8 +669,10 @@ class Host:
         snap = self._call(machine, ["inspect", row["name"], "--skip-processes", "--after", str(2**63-1)])
         if not snap.get("conversation_id") or snap.get("activity") != "idle":
             return
+        pins = json.loads(row["origin"])
         origin = self._origin(machine, row["name"])
         if (snap.get("cwd") != slot["folder"] or snap.get("agent") != slot["agent"]
+                or any(not _id(pins.get(k)) or origin.get(k) != pins[k] for k in ("session_id", "run_id"))
                 or any(snap.get(field) != slot[k] for k, field in
                        (("account", "account_id"), ("model", "model")) if k in slot)
                 or origin.get("machine_id") != machine or origin.get("launch_id") != row["request"]
@@ -592,9 +693,10 @@ class Host:
             row = dict(row, state="declining")
         lookup = self._lookup(machine, row)
         proof = self._provider(machine, "receipt", lookup)
-        if proof == {"status": "waiting", "active": True}:
+        if proof == {"status": "waiting", "active": True} or (
+                proof.get("status") == "closed" and proof.get("active") is False):
             proof = self._provider(machine, "abandon", lookup)
-        if not (proof == {"status": "absent", "active": True}
+        if not (proof.get("status") == "absent" and type(proof.get("active")) is bool
                 or (isinstance(proof, dict) and proof.get("status") == "abandoned"
                     and proof.get("active") is False)):
             raise RuntimeError("unverified ticket closure")
@@ -617,7 +719,11 @@ class Host:
             self._decline(row, machine)
             return
         self._require()
-        ticket = self._provider(machine, "expect", dict(self._lookup(machine, row), origin=origin)).get("ticket")
+        try:
+            ticket = self._provider(machine, "expect", dict(self._lookup(machine, row), origin=origin)).get("ticket")
+        except _Closed:
+            self._decline(row, machine)
+            return
         if not _id(ticket):
             raise RuntimeError("invalid result ticket")
         text = json.loads(row["body"])["text"]
@@ -631,7 +737,10 @@ class Host:
         # only right to launch this send. A crash from now on permits reads only.
         self._require()
         self._record(row, "unknown", wire=wire, name=name, origin=start["origin"])
-        receipt = self._call(machine, ["send", name, "--delivery-outcome-v2", "--json"], wire)
+        receipt = self._provider(machine, "send", dict(self._action(machine, row), origin=origin, wire=wire.decode()))
+        if receipt == {"status": "refused"}:
+            self._decline(dict(row, state="unknown"), machine)
+            return
         if (isinstance(receipt, dict) and receipt.get("status") == "submitted"
                 and receipt.get("request_id") == row["request"] and receipt.get("digest") == _hash(wire)
                 and receipt.get("transport") == "terminal"
@@ -639,6 +748,12 @@ class Host:
             self._record(dict(row, state="unknown"), "confirmed", delivery="submitted")
 
     def _recover(self, row, machine, slot):
+        # A lost refusal precedes native delivery. Recover it from the exact
+        # owner record and retire the ticket without issuing another send.
+        # All other cases still require native evidence for delivery.
+        if self._provider(machine, "action", self._lookup(machine, row)) == {"status": "refused"}:
+            self._decline(row, machine)
+            return
         original = json.loads(row["origin"])
         data = dict(schema=2, request_id=_uuid(), message_request_id=row["request"],
                     expected_machine_id=machine, expected_session_id=original["session_id"],
@@ -662,7 +777,10 @@ class Host:
     def _collect(self, row, machine):
         proof = self._provider(machine, "receipt", self._lookup(machine, row))
         if isinstance(proof, dict) and proof.get("active") is False:
-            self._record(row, "refused")
+            # Revocation invalidates the result. It cannot prove a prior
+            # uncertain message was never delivered.
+            if row["state"] != "unknown":
+                self._record(row, "refused")
             return
         if proof == {"active": True, "status": "waiting"}:
             return
@@ -682,7 +800,7 @@ class Host:
         """One external effect at most. Keep slow session IO out of the guest step."""
         with self._lock(seconds=1):
             self._require()
-            rows = self.db.execute("""SELECT * FROM effects WHERE op='start' AND state IN ('launched','reserved')
+            rows = self.db.execute("""SELECT * FROM effects WHERE op='start' AND state IN ('launched','reserved','unknown')
                                       UNION ALL SELECT * FROM effects WHERE op='send' AND result IS NULL
                                       AND state!='refused' ORDER BY seq LIMIT 64""").fetchall()
         # Yield to the display between owner calls. Another pump may have
@@ -703,7 +821,11 @@ class Host:
                         else:
                             self._send(row, machine, slot)
                     elif row["op"] == "start":
-                        self._bind(row, machine, slot)
+                        if row["state"] == "unknown":
+                            reply = self._provider(machine, "action", self._lookup(machine, row))
+                            self._started(row, machine, slot, reply)
+                        else:
+                            self._bind(row, machine, slot)
                     elif row["state"] == "declining":
                         self._decline(row, machine)
                     elif row["state"] == "unknown":

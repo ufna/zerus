@@ -92,7 +92,9 @@ class Issuer(session_host.Host):
         body = json.loads(data) if data else {}
         if op == "version":
             return "fixture"
-        if op == "grant":
+        if op == "--describe":
+            return {"sessionAuthority": {"api": "session.owner/1"}}
+        if op == "authorize":
             return dict(owner=machine, grant=uid(), key=body["key"])
 
         def transport(request, evidence):
@@ -104,21 +106,29 @@ class Issuer(session_host.Host):
         if op == "revoke":
             transport(body["grant"], "closed")
             return {"status": "revoked"}
-        if op == "codex":
-            launch = args[args.index("--launch-id") + 1]
+        if op == "start":
+            launch = body["request"]
             origin = dict(machine_id=machine, name="codex/test/session", launch_id=launch,
                           session_id=uid(), run_id=uid(), conversation_id=uid())
             transport(launch, json.dumps(origin))
-            return "hgs: started " + origin["name"]
+            return dict(status="started", name=origin["name"], request=launch, owner=machine,
+                        run_id=origin["run_id"], session_id=origin["session_id"])
+        if op == "action":
+            raw = dict(records(path, "start")).get(body["request"])
+            if not raw:
+                return {"status": "absent"}
+            origin = json.loads(raw)
+            return dict(status="started", name=origin["name"], request=body["request"], owner=machine,
+                        run_id=origin["run_id"], session_id=origin["session_id"])
         if op in ("inspect", "origin", "send"):
-            origin = json.loads(records(path, "codex")[0][1])
+            origin = json.loads(records(path, "start")[0][1])
             if op == "inspect":
                 return dict(origin, cwd=str(self.root.parent), agent="codex", activity="idle")
             if op == "origin":
                 return origin if args[3] == origin["name"] else dict(origin, launch_id=uid())
-            digest = sha256(data).hexdigest()
-            transport(body["request_id"], digest)
-            return dict(origin, status="submitted", request_id=body["request_id"],
+            digest = sha256(body["wire"].encode()).hexdigest()
+            transport(body["request"], digest)
+            return dict(origin, status="submitted", request_id=body["request"],
                         transport="terminal", digest=digest)
         if op in ("expect", "receipt"):
             with closing(sqlite3.connect(path)) as db, db:
@@ -192,7 +202,10 @@ class SessionFaults(unittest.TestCase):
         if op == "start" and expected and self.host.audit()[0]["state"] == "unknown":
             with self.assertRaisesRegex(ValueError, "wrong launch"):
                 self.host.recover_start("a", "codex/test/other")
-            self.host.recover_start("a", "codex/test/session")
+            # A matching owner receipt can restore the label. The next pump
+            # must still resolve and bind the actual session.
+            self.host.pump()
+            self.assertEqual(self.host.audit()[0]["state"], "launched")
         for _ in range(3):
             self.host.pump()
         status = self.receipt(effect)
@@ -200,7 +213,7 @@ class SessionFaults(unittest.TestCase):
         self.assertNotIn("result", status)
         self.assertEqual(self.call(effect), status)
         self.host.pump()
-        events = records(self.path, "codex" if op == "start" else "send")
+        events = records(self.path, op)
         self.assertEqual(len(events), expected)
         if events:
             self.assertEqual(events[0][0], self.host.audit()[-1]["request"])
@@ -214,18 +227,17 @@ class SessionFaults(unittest.TestCase):
                         effect = self.prepare(op)
                         self.host.close()
                         killed("supervisor", str(self.host.root), phase, state)
-                        action = "codex" if op == "start" else "send"
-                        self.assertEqual(len(records(self.path, action)), int(state == settled))
+                        self.assertEqual(len(records(self.path, op)), int(state == settled))
                         # Before the irreversible admission the reservation is
                         # still dispatchable. Just after it no evidence exists.
                         self.settle(effect, int((state, phase) != ("unknown", "after")))
 
     def test_transport_dies_before_and_after_external_commit(self):
-        for op, action in (("start", "codex"), ("send", "send")):
+        for op in ("start", "send"):
             for phase in ("before", "after"):
                 with self.subTest(op=op, phase=phase):
                     effect = self.prepare(op)
-                    self.host.partition = (self.west, action, phase)
+                    self.host.partition = (self.west, op, phase)
                     self.host.pump()
                     self.assertEqual(self.receipt(effect), {"status": "unknown"})
                     self.settle(effect, int(phase == "after"))
@@ -248,7 +260,7 @@ class SessionFaults(unittest.TestCase):
                 self.assertEqual(len(records(self.path, "send")), 1)
 
     def test_provider_dies_on_either_side_of_reservation(self):
-        for op, action in (("start", "codex"), ("send", "send")):
+        for op in ("start", "send"):
             for phase in ("before", "after"):
                 with self.subTest(op=op, phase=phase):
                     effect = self.prepare(op, reserve=False)
@@ -264,11 +276,11 @@ class SessionFaults(unittest.TestCase):
                     self.reopen()
                     expected = "absent" if phase == "before" else "unknown"
                     self.assertEqual(self.receipt(effect), {"status": expected})
-                    self.assertFalse(records(self.path, action))
+                    self.assertFalse(records(self.path, op))
                     if phase == "before":
                         self.host.pump()
                         self.assertEqual(self.receipt(effect), {"status": "absent"})
-                        self.assertFalse(records(self.path, action))
+                        self.assertFalse(records(self.path, op))
                     else:
                         self.settle(effect, 1)
 
@@ -290,11 +302,28 @@ class SessionFaults(unittest.TestCase):
                                      {"status": "refused", "reason": "inactive"})
                     with self.assertRaisesRegex(ValueError, "inactive"):
                         self.host.pump()
-                    self.assertFalse(records(self.path, "codex"))
-                    self.assertFalse(records(east, "codex"))
+                    self.assertFalse(records(self.path, "start"))
+                    self.assertFalse(records(east, "start"))
                     self.host.revoke()
                 self.assertEqual(len(records(self.path, "revoke")), 1)
                 self.assertEqual(len(set(records(east, "revoke"))), 1)
+
+    def test_partition_at_first_owner_still_revokes_the_second(self):
+        self.prepare("start")
+        self.host.partition = (self.west, "revoke", "before")
+        with self.assertRaises(TimeoutError):
+            self.host.revoke()
+        east = self.path.parent / self.east
+        self.assertFalse(records(self.path, "revoke"))
+        self.assertEqual(len(records(east, "revoke")), 1)
+        self.reopen()
+        self.assertEqual(self.host._status(), "closing")
+        self.assertEqual(dict(self.host.db.execute("SELECT machine,closed FROM owners")),
+                         {self.west: 0, self.east: 1})
+        self.host.revoke()
+        self.assertEqual(self.host._status(), "revoked")
+        self.assertEqual(len(records(self.path, "revoke")), 1)
+        self.assertEqual(len(records(east, "revoke")), 1)
 
 
 if __name__ == "__main__":

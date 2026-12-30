@@ -56,7 +56,9 @@ class Installation(unittest.TestCase):
         def fake(args, data):
             if args[-1] == "version":
                 return b"hgs"
-            if args[-2] == "grant":
+            if args[-1] == "--describe":
+                return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+            if args[-2] == "authorize":
                 grant = dict(owner=self.machine, key=json.loads(data)["key"], grant=str(uuid.uuid4()))
                 return session_host._bytes(grant)
             if args[-2] == "revoke":
@@ -284,7 +286,9 @@ def groups(path, event):
         origin = dict(machine_id=self.machine, launch_id=row["request"], run_id=str(uuid.uuid4()),
                       conversation_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()),
                       name=f"codex/private/{n}", fingerprint="a"*64)
-        owner = ["hgs: started " + origin["name"], dict(origin, cwd="/tmp", agent="codex", activity="idle"), origin]
+        owner = [dict(status="started", name=origin["name"], request=row["request"], owner=self.machine,
+                      run_id=origin["run_id"], session_id=origin["session_id"]),
+                 dict(origin, cwd="/tmp", agent="codex", activity="idle"), origin]
         with patch.object(self.host, "_call", side_effect=owner):
             self.host.pump()
             self.host.pump()

@@ -247,15 +247,9 @@ def _verified(host):
 
 
 def _rotate(host):
-    # Every old inbox must be closed before its successor can be enrolled.
+    # Every old authorization must close before a successor can be enrolled.
     # A disconnect or crash here leaves a resumable, non-dispatching installation.
-    for row in host.db.execute("SELECT machine FROM owners WHERE closed=0").fetchall():
-        machine = row["machine"]
-        _check(host._status() == "updating", "interrupted transition")
-        reply = host._provider(machine, "revoke", host._owner(machine))
-        _check(reply == {"status": "revoked"}, "unverified revocation")
-        with host.db:
-            host.db.execute("UPDATE owners SET closed=1 WHERE machine=?", (machine,))
+    host._revoke_owners("updating")
 
     old_dir = state_dir(host)
     with host.db:
@@ -267,8 +261,13 @@ def _rotate(host):
         digest = release["candidate_digest"]
         # A zero budget still needs the correct program identity for views.
         # Keep those owners closed, without any inbox grant.
-        for row in host.db.execute("SELECT machine,approval FROM owners").fetchall():
+        for row in host.db.execute("SELECT machine,approval,grant_id FROM owners").fetchall():
             approval = json.loads(row["approval"])
+            if old["budget"]:
+                _check(row["grant_id"] and "slots" in approval, "no prior authorization")
+                approval["previous"] = dict(grant=row["grant_id"], key=approval["key"])
+            else:
+                approval.pop("previous", None)
             approval.update(key=str(uuid.uuid4()), generation=token, sha256=digest, limit=old["budget"])
             host.db.execute("""UPDATE owners SET approval=?, grant_id=NULL, attempted=0, closed=?
                                WHERE machine=?""",

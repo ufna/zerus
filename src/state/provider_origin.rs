@@ -120,9 +120,9 @@ fn present(path: &Path) -> Option<bool> {
     }
 }
 
-// Use a private, bounded snapshot of the authoritative slot. Refuse tears,
-// substitutions and directory changes. No index repair or telemetry refresh.
-fn binding(path: &Path, name: &str) -> Option<Value> {
+// Read one private, bounded state file. Refuse tears, substitutions and
+// directory changes. No index repair or telemetry refresh.
+fn snapshot(path: &Path, limit: u64) -> Option<Vec<u8>> {
     let relative = path.parent()?.strip_prefix(storage::root()).ok()?;
     let dir = Directory::open(&root()?.join(relative)).ok()?;
     if !dir.owner_controls_entries().ok()? {
@@ -132,17 +132,48 @@ fn binding(path: &Path, name: &str) -> Option<Value> {
     let file = dir.read_private(leaf).ok()?;
     let before = FileIdentity::of(&file).ok()?;
     let mut bytes = vec![];
-    (&file)
-        .take(storage::ID_RECORD_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > storage::ID_RECORD_BYTES
+    (&file).take(limit + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > limit
         || before != FileIdentity::of(&file).ok()?
         || before != FileIdentity::of(&dir.read_private(leaf).ok()?).ok()?
     {
         return None;
     }
     dir.verify().ok()?;
+    Some(bytes)
+}
+
+/// Read the detached launch's original allocation. A live session may
+/// already have resumed and cannot substitute for a missing receipt.
+pub(crate) fn initial_launch(request: &str, name: &str) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct Started {
+        launch_id: String,
+        name: String,
+        session_id: String,
+        initial_run_id: String,
+        started_at: f64,
+    }
+    if !uuid(request) || !native_name(name) {
+        return None;
+    }
+    let path = super::launches::folder_in(&storage::root()).join(format!("{request}.json"));
+    let start: Started = serde_json::from_slice(&snapshot(&path, 8192)?).ok()?;
+    if start.launch_id != request
+        || start.name != name
+        || !uuid(&start.session_id)
+        || !uuid(&start.initial_run_id)
+        || start.session_id == start.initial_run_id
+        || !start.started_at.is_finite()
+        || start.started_at <= 0.0
+    {
+        return None;
+    }
+    Some((start.session_id, start.initial_run_id))
+}
+
+fn binding(path: &Path, name: &str) -> Option<Value> {
+    let bytes = snapshot(path, storage::ID_RECORD_BYTES)?;
     let record = storage::verify_metadata_at(path, name, &bytes).ok()?;
     session_id::verify(&record).ok()?;
     Some(record)
@@ -169,6 +200,10 @@ pub(crate) fn resolve(name: &str) -> Option<Origin> {
 
 /// Resolve one enrolled session even when another session shares its label.
 pub(crate) fn resolve_exact(name: &str, session_id: &str) -> Option<Origin> {
+    origin(&exact_record(name, session_id)?, &machine()?)
+}
+
+fn exact_record(name: &str, session_id: &str) -> Option<Value> {
     if !native_name(name) || !uuid(session_id) {
         return None;
     }
@@ -182,7 +217,28 @@ pub(crate) fn resolve_exact(name: &str, session_id: &str) -> Option<Origin> {
     if record["session_id"] != session_id {
         return None;
     }
-    origin(&record, &machine()?)
+    Some(record)
+}
+
+/// Recheck the approved launch and live settings from the same private
+/// record as the process proof. A change of directory reported by a hook
+/// cannot silently move an approved session into another project.
+pub(crate) fn matches_launch(
+    wanted: &Origin,
+    agent: &str,
+    folder: &str,
+    account: Option<&str>,
+    model: Option<&str>,
+) -> bool {
+    let Some(record) = exact_record(&wanted.name, &wanted.session_id) else {
+        return false;
+    };
+    record["agent"] == agent
+        && record["launch_dir"] == folder
+        && (record["cwd"].is_null() || record["cwd"] == folder)
+        && account.is_none_or(|id| super::account_binding(&record)["id"] == id)
+        && model.is_none_or(|id| record["model"] == id)
+        && machine().and_then(|owner| origin(&record, &owner)).as_ref() == Some(wanted)
 }
 
 /// Use this process's markers only to locate the claimed record. The strict
@@ -227,6 +283,48 @@ mod tests {
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
+    #[test]
+    fn original_launch_requires_the_private_allocation_for_this_label_and_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().canonicalize().unwrap();
+        with_test_state_root(&state, || {
+            let request = Uuid::new_v4().to_string();
+            let name = "codex/example/ext-01010101-123";
+            let read = || initial_launch(&request, name);
+            assert!(read().is_none());
+            let allocated = super::super::launch_identity::Allocation::fresh();
+            super::super::launches::started_with_allocation(&request, name, &allocated).unwrap();
+            assert_eq!(
+                read(),
+                Some((allocated.session().into(), allocated.run().into()))
+            );
+            let path = state.join("launches").join(format!("{request}.json"));
+            let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for (field, invalid) in [
+                ("name", json!("codex/example/other")),
+                ("launch_id", json!(Uuid::new_v4().to_string())),
+                ("initial_run_id", Value::Null),
+                ("initial_run_id", json!("bad")),
+                ("session_id", json!(Uuid::nil().to_string())),
+                ("started_at", json!(0)),
+                ("padding", json!("x".repeat(8192))),
+            ] {
+                let mut bad = original.clone();
+                bad[field] = invalid;
+                write_private(&path, &bad);
+                assert!(read().is_none(), "{field}");
+            }
+            write_private(&path, &original);
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(read().is_none());
+            let other = state.join("copy");
+            write_private(&other, &original);
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(other, &path).unwrap();
+            assert!(read().is_none());
+        });
+    }
+
     fn probe(mode: &str) -> Command {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.args([
@@ -269,6 +367,16 @@ mod tests {
             Some(current.clone())
         );
         assert!(resolve_exact(&name, &Uuid::new_v4().to_string()).is_none());
+        let agent = name.split('/').next().unwrap();
+        let account = format!("native-{agent}");
+        let matches = |folder: &str, account: Option<&str>, model: Option<&str>| {
+            matches_launch(&current, agent, folder, account, model)
+        };
+        assert!(matches("/fixture", None, None));
+        assert!(matches("/fixture", Some(&account), Some("example")));
+        assert!(!matches("/other", None, None));
+        assert!(!matches("/fixture", Some("other"), None));
+        assert!(!matches("/fixture", None, Some("other")));
         assert_eq!(caller(), (mode == "tool").then_some(current));
         println!("origin verified");
     }
@@ -319,6 +427,7 @@ mod tests {
                     .unwrap();
                 let mut record = json!({
                     "version":1,"agent":provider,"name":name,"session_id":id,"run_id":run,
+                    "launch_dir":"/fixture","cwd":"/fixture","model":"example",
                     "launch_id":Uuid::new_v4().to_string(),"conversation_id":Uuid::new_v4().to_string(),
                     "run_identity_version":1,"startup_kind":"new","pid":agent.id(),
                     "process_start":platform::process_start_time(agent.id()).unwrap(),

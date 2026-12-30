@@ -1,0 +1,428 @@
+//! Machine-local admission. This ledger shares the inbox transaction only
+//! for enrollment, revocation and ticket validation. No agent or SSH call
+//! ever runs under the SQLite writer lock.
+use super::*;
+use crate::state::live_checkout::DirectoryId;
+use serde::Serialize;
+
+mod actions;
+pub(super) use actions::dispatch;
+
+const SESSION_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS delegations(
+ seq INTEGER PRIMARY KEY, grant_id TEXT NOT NULL UNIQUE REFERENCES scopes(grant_id),
+ owner_id TEXT NOT NULL, package_id TEXT NOT NULL, project_id TEXT NOT NULL,
+ parent TEXT UNIQUE REFERENCES delegations(grant_id),
+ root TEXT NOT NULL, spec TEXT NOT NULL, remaining INTEGER NOT NULL, hourly INTEGER NOT NULL,
+ retired INTEGER NOT NULL DEFAULT 0, refusals INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS by_approval ON delegations(owner_id,package_id,project_id,seq);
+CREATE INDEX IF NOT EXISTS by_page ON delegations(owner_id,seq);
+CREATE TABLE IF NOT EXISTS destinations(
+ root TEXT NOT NULL, target TEXT NOT NULL, slot INTEGER NOT NULL, specification TEXT NOT NULL,
+ directory TEXT NOT NULL, launch TEXT UNIQUE, allocation TEXT, worker TEXT,
+ PRIMARY KEY(root,target,slot)
+) STRICT;
+CREATE TABLE IF NOT EXISTS admissions(
+ request TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES delegations(grant_id), root TEXT NOT NULL,
+ input TEXT NOT NULL, operation TEXT NOT NULL, fingerprint TEXT NOT NULL, admitted INTEGER,
+ outcome TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS by_interval ON admissions(root,admitted);
+CREATE TABLE IF NOT EXISTS suspended(
+ owner TEXT NOT NULL, package TEXT NOT NULL, project TEXT NOT NULL, grant_id TEXT UNIQUE NOT NULL,
+ PRIMARY KEY(owner,package,project)
+) STRICT;
+CREATE TABLE IF NOT EXISTS cancelled(
+ owner TEXT NOT NULL, package TEXT NOT NULL, project TEXT NOT NULL, generation TEXT NOT NULL, key_hash TEXT NOT NULL,
+ PRIMARY KEY(owner,package,project,generation)
+) STRICT;
+
+";
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Slot {
+    pub(super) target: String,
+    pub(super) slot: u32,
+    pub(super) agent: String,
+    pub(super) folder: String,
+    pub(super) account: Option<String>,
+    pub(super) model: Option<String>,
+}
+
+fn valid_target(target: &str) -> bool {
+    target.len() == 32
+        && target
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
+
+fn label(value: &str) -> bool {
+    value.len() <= 128
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+impl Slot {
+    fn directory(&self) -> Result<DirectoryId> {
+        let path = Path::new(&self.folder);
+        if !valid_target(&self.target)
+            || self.slot >= 8
+            || !matches!(self.agent.as_str(), "codex" | "claude")
+            || !path.is_absolute()
+            || self.folder.len() > 4096
+            || self.folder.chars().any(char::is_control)
+            // Launch normalizes separators and '.' components. Binding later
+            // requires the exact spelling approved here, even on macOS.
+            || path.components().collect::<std::path::PathBuf>().as_os_str() != path.as_os_str()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            || self.account.as_deref().is_some_and(|s| !label(s))
+            || self.model.as_deref().is_some_and(|s| !label(s))
+        {
+            return Err("slot");
+        }
+        DirectoryId::capture(path)
+            .map_err(|_| "folder")?
+            .ok_or("folder")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approval {
+    package: String,
+    sha256: String,
+    project: String,
+    generation: String,
+    expires: i64,
+    limit: u32,
+    per_hour: Option<u32>,
+    key: String,
+    owner: String,
+    slots: Vec<Slot>,
+    previous: Option<Control>,
+}
+
+fn blocked(db: &Connection, machine: &str, package: &str, project: &str) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM suspended WHERE owner=? AND package=? AND project=?)",
+        params![machine, package, project],
+        |r| r.get(0),
+    )
+    .map_err(|_| "store")
+}
+
+fn latest(db: &Connection, machine: &str, package: &str, project: &str) -> Result<Option<String>> {
+    db.query_row("SELECT grant_id FROM delegations WHERE owner_id=? AND package_id=? AND project_id=? ORDER BY seq DESC LIMIT 1",
+        params![machine,package,project],|r|r.get(0)).optional().map_err(|_|"store")
+}
+
+pub(super) fn authorize(db: &Connection, machine: &str, bytes: &[u8]) -> Result<Value> {
+    let a: Approval = decode(bytes)?;
+    let hourly = a.per_hour.unwrap_or(a.limit);
+    if a.owner != machine
+        || !id(machine)
+        || !(1..=64).contains(&a.slots.len())
+        || !(1..=10000).contains(&hourly)
+        || a.expires > now()? + 86400
+    {
+        return Err("scope");
+    }
+    db.execute_batch(SCHEMA).map_err(|_| "store")?;
+    db.execute_batch(SESSION_SCHEMA).map_err(|_| "store")?;
+    if blocked(db,machine,&a.package,&a.project)? ||
+        db.query_row("SELECT EXISTS(SELECT 1 FROM cancelled WHERE owner=? AND package=? AND project=? AND generation=?)",
+        params![machine,a.package,a.project,a.generation],|r|r.get::<_,bool>(0)).map_err(|_|"store")? {
+        return Err("closed")
+    }
+
+    // Only identical slots, original lifetime and unspent budget may cross an
+    // approved update. The launch bindings and rate window live on the root.
+    let mut pins = Vec::new();
+    let mut targets = std::collections::BTreeSet::new();
+    for slot in &a.slots {
+        targets.insert(&slot.target);
+        pins.push(slot.directory()?);
+    }
+    if targets.len() > 8 {
+        return Err("scope");
+    }
+    let spec = hash(&serde_json::to_string(&(&a.slots, &pins)).map_err(|_| "scope")?);
+    let parent = a.previous.as_ref().map(|p| p.grant.as_str());
+    let root = if let Some(previous) = &a.previous {
+        if previous.key == a.key || !control(db, machine, &previous.grant, &previous.key)?.0 {
+            return Err("authority");
+        }
+        Some(
+            db.query_row(
+                "SELECT root FROM delegations d JOIN scopes s USING(grant_id)
+          WHERE grant_id=? AND package=? AND project=? AND expires=? AND d.remaining>=?
+          AND hourly=? AND spec=? AND generation<>? AND retired=0",
+                params![
+                    previous.grant,
+                    a.package,
+                    a.project,
+                    a.expires,
+                    a.limit,
+                    hourly,
+                    spec,
+                    a.generation
+                ],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|_| "store")?
+            .ok_or("authority")?,
+        )
+    } else {
+        None
+    };
+    let existing = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM scopes WHERE package=? AND project=? AND generation=?)",
+            params![a.package, a.project, a.generation],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| "store")?;
+    let result = grant(
+        db,
+        machine,
+        Grant {
+            package: a.package.clone(),
+            sha256: a.sha256,
+            project: a.project.clone(),
+            generation: a.generation,
+            expires: a.expires,
+            limit: a.limit,
+            key: Some(a.key),
+        },
+    )?;
+    let grant = result["grant"].as_str().ok_or("store")?;
+    if existing {
+        // An existing result-only grant can never acquire a session port.
+        let same=db.query_row("SELECT EXISTS(SELECT 1 FROM delegations WHERE grant_id=? AND spec=? AND hourly=? AND parent IS ?)",
+            params![grant,spec,hourly,parent],|r|r.get::<_,bool>(0)).map_err(|_|"store")?;
+        return if same { Ok(result) } else { Err("authority") };
+    }
+    if parent.is_some() && latest(db, machine, &a.package, &a.project)?.as_deref() != parent {
+        return Err("stale");
+    }
+    let root = root.as_deref().unwrap_or(grant);
+    db.execute(
+        "INSERT INTO delegations(grant_id,parent,root,spec,remaining,hourly,owner_id,package_id,project_id) VALUES(?,?,?,?,?,?,?,?,?)",
+        params![grant, parent, root, spec, a.limit, hourly,machine,a.package,a.project],
+    )
+    .map_err(|_| "generation")?;
+    if parent.is_none() {
+        for (slot, pin) in a.slots.iter().zip(pins) {
+            db.execute("INSERT INTO destinations(root,target,slot,specification,directory) VALUES(?,?,?,?,?)",
+                params![root,slot.target,slot.slot,serde_json::to_string(slot).map_err(|_|"slot")?,serde_json::to_string(&pin).map_err(|_|"folder")?]).map_err(|_|"slot")?;
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancellation {
+    owner: String,
+    package: String,
+    project: String,
+    generation: String,
+    key: String,
+}
+
+// An enrollment reply may never arrive. Fence its exact generation even
+// when the delayed enrollment has not reached this machine yet.
+pub(super) fn close(db: &Connection, machine: &str, bytes: &[u8]) -> Result<Value> {
+    let c: Cancellation = decode(bytes)?;
+    if c.owner != machine
+        || !id(&c.generation)
+        || !id(&c.project)
+        || !id(&c.key)
+        || super::super::package_identity(&c.package).is_err()
+    {
+        return Err("scope");
+    }
+    db.execute_batch(SCHEMA).map_err(|_| "store")?;
+    db.execute_batch(SESSION_SCHEMA).map_err(|_| "store")?;
+    let key = hash(&c.key);
+    let args = params![machine, c.package, c.project, c.generation];
+    for sql in [
+        "SELECT key_hash FROM scopes WHERE owner=? AND package=? AND project=? AND generation=?",
+        "SELECT key_hash FROM cancelled WHERE owner=? AND package=? AND project=? AND generation=?",
+    ] {
+        let found = db
+            .query_row(sql, args, |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(|_| "store")?;
+        if found.is_some_and(|s| s != key) {
+            return Err("authority");
+        }
+    }
+    db.execute(
+        "INSERT OR IGNORE INTO cancelled VALUES (?,?,?,?,?)",
+        params![machine, c.package, c.project, c.generation, key],
+    )
+    .map_err(|_| "store")?;
+    db.execute(
+        "UPDATE scopes SET revoked=1 WHERE owner=? AND package=? AND project=? AND generation=?",
+        args,
+    )
+    .map_err(|_| "store")?;
+    Ok(json!({"status":"revoked"}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    after: Option<i64>,
+    limit: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    owner: String,
+    grant: String,
+}
+
+pub(super) fn require_local_owner() -> Result<()> {
+    if crate::caller::ancestry::check().is_err()
+        || crate::state::dsh::host_refusal().is_some()
+        || crate::state::dsh::claims_deepseek()
+        || std::env::var_os("HGS_SESSION").is_some()
+        || std::env::var_os("HGS_RUN_ID").is_some()
+    {
+        return Err("local_terminal");
+    }
+    Ok(())
+}
+
+pub(super) fn access(db: Option<&Connection>, machine: &str, bytes: &[u8]) -> Result<Value> {
+    let q: Page = decode(bytes)?;
+    let after = q.after.unwrap_or(0);
+    let limit = q.limit.unwrap_or(25);
+    if after < 0 || !(1..=100).contains(&limit) {
+        return Err("page");
+    }
+    let empty = || Ok(json!({"owner":machine,"entries":[],"next":null}));
+    let Some(db) = db else { return empty() };
+    if !db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delegations')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .map_err(|_| "store")?
+    {
+        return empty();
+    }
+    let mut stmt = db.prepare(
+        "SELECT d.seq,s.grant_id,s.package,s.project,s.generation,s.digest,s.expires,
+             s.revoked,d.remaining,d.hourly,(SELECT count(*) FROM destinations t WHERE t.root=d.root),
+             EXISTS(SELECT 1 FROM suspended b WHERE b.grant_id=s.grant_id)
+             FROM scopes s JOIN delegations d USING(grant_id)
+             WHERE d.owner_id=? AND d.seq>? ORDER BY d.seq LIMIT ?"
+    ).map_err(|_| "store")?;
+    let rows = stmt
+        .query_map(params![machine, after, limit + 1], |row| {
+            let grant: String = row.get(1)?;
+            let expires: i64 = row.get(6)?;
+            let entry = json!({
+                "grant":grant, "package":row.get::<_, String>(2)?,
+                "project":row.get::<_, String>(3)?, "generation":row.get::<_, String>(4)?,
+                "sha256":row.get::<_, String>(5)?, "expires":expires,
+                "remaining":row.get::<_, u32>(8)?, "per_hour":row.get::<_, u32>(9)?,
+                "slots":row.get::<_, u32>(10)?, "blocked":row.get::<_, bool>(11)?
+            });
+            Ok((
+                row.get::<_, i64>(0)?,
+                grant,
+                row.get::<_, bool>(7)?,
+                expires,
+                entry,
+            ))
+        })
+        .map_err(|_| "store")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| "store")?;
+    drop(stmt);
+    let next = (rows.len() > limit as usize).then(|| rows[limit as usize - 1].0);
+    let mut entries = Vec::new();
+    for (_, grant, revoked, expires, mut entry) in rows.into_iter().take(limit as usize) {
+        entry["active"] = json!(!closed(db, &grant, revoked, expires)?);
+        entries.push(entry);
+    }
+    Ok(json!({"owner":machine,"entries":entries,"next":next}))
+}
+
+pub(super) fn local(db: &Connection, machine: &str, op: &str, bytes: &[u8]) -> Result<Value> {
+    let choice: Choice = decode(bytes)?;
+    if choice.owner != machine || !id(&choice.grant) {
+        return Err("authority");
+    }
+    let (package,project,retired):(String,String,bool)=db.query_row(
+        "SELECT package,project,retired FROM scopes JOIN delegations USING(grant_id) WHERE owner=? AND grant_id=?",
+        params![machine,choice.grant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(|_|"store")?.ok_or("authority")?;
+    if op == "unblock" {
+        // This is not a resume. Even if the operator returns with the old
+        // credential it can never use that generation again.
+        if db
+            .execute(
+                "DELETE FROM suspended WHERE owner=? AND grant_id=?",
+                params![machine, choice.grant],
+            )
+            .map_err(|_| "store")?
+            != 1
+        {
+            return Err("stale");
+        }
+        return Ok(json!({"status":"unblocked"}));
+    }
+    // A coordinator can close the inbox, disconnect and rotate much
+    // later. The local owner must still be able to veto that handoff.
+    if latest(db, machine, &package, &project)?.as_ref() != Some(&choice.grant) {
+        return Err("stale");
+    }
+    if retired {
+        let same = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM suspended WHERE owner=? AND grant_id=?)",
+                params![machine, choice.grant],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| "store")?;
+        if !same {
+            return Err("stale");
+        }
+    } else {
+        db.execute(
+            "INSERT INTO suspended VALUES(?,?,?,?)",
+            params![machine, package, project, choice.grant],
+        )
+        .map_err(|_| "store")?;
+        db.execute(
+            "UPDATE delegations SET retired=1 WHERE grant_id=?",
+            [&choice.grant],
+        )
+        .map_err(|_| "store")?;
+        db.execute(
+            "UPDATE scopes SET revoked=1 WHERE grant_id=?",
+            [choice.grant],
+        )
+        .map_err(|_| "store")?;
+    }
+    Ok(json!({"status":"suspended"}))
+}
+
+#[cfg(test)]
+mod tests;
