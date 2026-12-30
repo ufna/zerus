@@ -4,8 +4,7 @@
 import { For, Show, createEffect, createMemo, createSignal, createUniqueId, on, onCleanup, onMount } from "solid-js";
 import { tr } from "../../i18n";
 import type { TeamCard, TeamDependency, TeamView } from "../../store/teams";
-import { teamPlanPreferences } from "../../store/ui";
-import { sectionCollapsed, type TeamPlanPreferences } from "../../store/teamPlan";
+import { teamPlanPreferences, sectionCollapsed, type TeamPlanPreferences } from "../../store/teamPlan";
 import { PlanToolbar } from "./PlanToolbar";
 import { fitPlanZoom, planMatches, planOrigins, planProblem, planTone } from "./planFilters";
 import { chain, phasePlans } from "./plan";

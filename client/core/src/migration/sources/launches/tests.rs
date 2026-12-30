@@ -173,6 +173,17 @@ fn malformed_and_future_launch_identities_never_finish_a_partial_family() {
         future.source = "qt-future";
         assert_eq!(refused(&future, executor), SourceError::UnsupportedSource);
     }
+    for (field, invalid) in [
+        ("task", format!("{{{TASK}}}")),
+        ("project", "x".repeat(129)),
+    ] {
+        let mut bad = record(true, "reserved");
+        bad[field] = json!(invalid);
+        assert_eq!(
+            refused(&snapshot(true, Some(json!({ID:bad}))), true),
+            SourceError::UnsupportedSource
+        );
+    }
     for field in ["task", "project", "parent", "phase", "session"] {
         let mut bad = record(true, "reserved");
         bad[field] = json!("unknown\nidentity");

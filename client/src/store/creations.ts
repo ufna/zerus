@@ -2,7 +2,7 @@ import { batch, createEffect, createMemo, createRoot, createSignal, on, onCleanu
 import { tr } from "../i18n";
 import { createStore, produce, reconcile } from "solid-js/store";
 import * as bridge from "../bridge";
-import { catalog, computerFresh, taskTargets } from "./catalog";
+import { catalog, computerFresh, sessionTargets } from "./catalog";
 import { errorText, notify } from "./actions";
 import { groupOf, grouping, setProjectCollapsed } from "./organization";
 import {
@@ -54,7 +54,7 @@ export interface CreationsDeps {
   setProjectCollapsed(project: string, collapsed: boolean): void;
   /** A listed session row. */
   session(key: string): Session | undefined;
-  creationTarget: typeof taskTargets.creationTarget;
+  creationTarget: typeof sessionTargets.creationTarget;
   /** The listed session rows' keys in arrival order (a bound creation's session). */
   sessionKeys(): readonly string[];
   /** Whether the computer's rows are online, as Qt's binding requires. */
@@ -452,7 +452,7 @@ const app = createRoot(() => createCreations({
   groupOf,
   setProjectCollapsed,
   session: (key) => catalog.rows[key],
-  creationTarget: taskTargets.creationTarget,
+  creationTarget: sessionTargets.creationTarget,
   sessionKeys: () => catalog.order,
   online: computerFresh,
   scope: () => ({ grouping: grouping(), filter: stateFilter(), hosts: machineFilter(), query: search().trim(), projects: projectFilter(), accounts: accountFilter(), speed: speedFilter(), folder: folderFilter() }),

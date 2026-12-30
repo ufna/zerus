@@ -8,14 +8,7 @@ use std::time::Instant;
 use zerus_client_core::desktop::{task_message as wire, ui_requests::Request};
 use zerus_client_core::tasks_write::references;
 
-/// A message this client never sent: nothing reached the service.
-pub(crate) const NOT_SENT: &str = zerus_client_core::source!(
-    "The message was not sent: it did not reach the desktop service. Your draft was kept, so you can send it again."
-);
-/// The service could not start the original child: nothing ran.
-pub(crate) const NOT_STARTED: &str = zerus_client_core::source!(
-    "The message was not sent: the desktop service could not start it. Your draft was kept, so you can send it again."
-);
+pub(crate) use super::deferred_send::{NOT_SENT, NOT_STARTED};
 /// The complete original does not fit the service's control frame. Nothing
 /// was sent, and it is never sent another way.
 pub(crate) const TOO_LARGE: &str = zerus_client_core::source!(

@@ -15,7 +15,8 @@ publish = false
 name = "zerus_client_lib"
 
 [features]
-default = ["live"]
+default = ["live", "bundled-workflows"]
+bundled-workflows = ["zerus-client-core/bundled-workflows"]
 # Streams from `hgs watch` through zerus-client-core. Without it the app builds
 # with no data source and the frontend uses its built-in replay.
 # On Linux it talks to Konsole over D-Bus (libdbus) for terminal tabs.
@@ -76,7 +77,7 @@ semver = "1"
 # Verified update catalogs: rustls with the system trust store, no bundled-only roots.
 ureq = { version = "3.4", default-features = false, features = ["rustls", "platform-verifier"] }
 # The pure-Rust core (watch streams, catalog state, per-frame batches).
-zerus-client-core = { path = "../core", optional = true }
+zerus-client-core = { path = "../core", default-features = false, optional = true }
 zerus-client-media = { path = "../media", optional = true }
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
@@ -98,7 +99,7 @@ futures-util = { version = "0.3", optional = true }
 # WebKitGTK video requests on the app's private loopback port.
 httparse = "1"
 # Replay builds also use the shared Unix spawn/endpoint gate for single-instance activation.
-zerus-client-core = { path = "../core" }
+zerus-client-core = { path = "../core", default-features = false }
 gtk = "0.18"
 webkit2gtk = { version = "2.0.2", features = ["v2_20"] }
 # Tauri's AppIndicator backend has no primary-click events on Linux. The
@@ -114,7 +115,7 @@ async-io = "2.6"
 [target.'cfg(target_os = "macos")'.dependencies]
 # The fixed headless SDK entry is independent of the GUI's live-data feature.
 # Every Mac build understands it, including a minimal replay UI build.
-zerus-client-core = { path = "../core", features = ["macos-native-peer"] }
+zerus-client-core = { path = "../core", default-features = false, features = ["macos-native-peer"] }
 block2 = "0.6.2"
 objc2 = { version = "0.6.4", features = ["exception"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSAppearance", "NSApplication", "NSAttributedString", "NSBezierPath", "NSBitmapImageRep", "NSColor", "NSDockTile", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSMenu", "NSResponder", "NSRunningApplication", "NSStringDrawing"] }
@@ -126,7 +127,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 [target.'cfg(windows)'.dependencies]
 # Instance authentication is required in replay builds too, independently of
 # the optional live watch/data feature.
-zerus-client-core = { path = "../core" }
+zerus-client-core = { path = "../core", default-features = false }
 unicode-casefold = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Recovery", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 

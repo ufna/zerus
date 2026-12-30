@@ -97,7 +97,7 @@ impl Op {
                 60
             }
             Op::UpResult { id } => {
-                if !crate::teams::action::canonical_uuid(id) {
+                if !zerus_desktop_migration::canonical_uuid(id) {
                     return Err("Not a request id.".into());
                 }
                 args.extend(["up-result".into(), id.clone(), "--json".into()]);
@@ -1181,7 +1181,7 @@ pub fn session_launch(
         || tag.starts_with('@')
         || model.starts_with('@')
         || !word(model)
-        || !crate::teams::action::canonical_uuid(launch_id)
+        || !zerus_desktop_migration::canonical_uuid(launch_id)
     {
         return Err("Choose an agent, a folder, a name and a model.".into());
     }

@@ -1,14 +1,25 @@
-//! Explicit order uses the same authentication and quota evidence as Teams.
+//! Explicit order uses the inspected account's authentication and quota evidence.
 //! A launch never starts a provider or requests a fresh usage sample.
 use super::*;
 use zerus_client_core::account_priority::{slot, Chain};
-use zerus_team_plan::accounts::{AccountUsage, UsageWindow};
+
+/// Evidence for the exact identity supplied to `usage`. Selection policies
+/// decide independently how to treat missing, full and expired windows.
+pub(crate) struct Usage {
+    pub signed_in: bool,
+    pub windows: Vec<UsageWindow>,
+}
+
+pub(crate) struct UsageWindow {
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+}
 
 pub(crate) fn usage(
     data: &Value,
     agent: &str,
     id: &str,
-) -> std::result::Result<AccountUsage, &'static str> {
+) -> std::result::Result<Usage, &'static str> {
     if data["id"] != id || data["provider"] != agent {
         return Err("Account inspection identity changed");
     }
@@ -60,12 +71,7 @@ pub(crate) fn usage(
             })
         })
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(AccountUsage {
-        id: id.into(),
-        agent: agent.into(),
-        signed_in,
-        windows,
-    })
+    Ok(Usage { signed_in, windows })
 }
 
 // Account IDs can identify the same subscription or API key on several

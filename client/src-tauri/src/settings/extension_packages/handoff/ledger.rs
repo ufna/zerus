@@ -1,11 +1,13 @@
 //! Private version-one handoffs survive package changes and removal.
 //! History and unknown observations are read-only. Only a verified original
 //! result can move the corresponding unknown row to a terminal state.
-use super::{Error, Record, Result, Status};
-use rusqlite::{params, Connection, OpenFlags, Row, TransactionBehavior};
+use super::{Error, Record, Result};
+use rusqlite::{params, Connection, OpenFlags, Row};
 use std::path::Path;
 use std::time::Duration;
-use zerus_extension_contract::board::{uuid, MAX_REVISION, PAGE_SIZE};
+use zerus_extension_contract::board::{MAX_REVISION, PAGE_SIZE};
+#[cfg(any(feature = "bundled-workflows", test))]
+use {super::Status, rusqlite::TransactionBehavior, zerus_extension_contract::board::uuid};
 
 const FOLDER: &str = "extension-handoffs-v1";
 const FILE: &str = "ledger.sqlite";
@@ -69,6 +71,7 @@ fn check_version(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(feature = "bundled-workflows", test))]
 fn encode(record: &Record) -> Result<String> {
     if !record.valid() {
         return Err(Error::Invalid);
@@ -164,6 +167,7 @@ fn lookup(db: &Connection, request: &str) -> Result<Record> {
     Ok(record)
 }
 
+#[cfg(any(feature = "bundled-workflows", test))]
 pub(super) fn get(dir: &Path, request: &str) -> Result<Record> {
     if !uuid(request) {
         return Err(Error::Invalid);
@@ -174,6 +178,7 @@ pub(super) fn get(dir: &Path, request: &str) -> Result<Record> {
     )
 }
 
+#[cfg(any(feature = "bundled-workflows", test))]
 pub(super) fn reconcile(dir: &Path, record: &Record, status: Status) -> Result<Record> {
     if record.status != Status::Unknown || !record.valid() {
         return Err(Error::Invalid);

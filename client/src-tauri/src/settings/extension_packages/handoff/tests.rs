@@ -15,6 +15,24 @@ fn history_page() -> Operation {
     Operation::History { before: None }
 }
 
+#[cfg(not(feature = "bundled-workflows"))]
+#[test]
+fn archived_handoffs_remain_readable_without_a_native_check_or_write() {
+    let dir = home();
+    let row = test_record();
+    insert(dir.path(), &row).unwrap();
+    let store = Packages::new(dir.path(), false);
+    assert_eq!(archived(&store, check(&row)), Err("unavailable".into()));
+    assert_eq!(
+        archived(&store, history_page()).unwrap(),
+        json!({"items":[row.public()]})
+    );
+    assert_eq!(
+        ledger::get(dir.path(), &row.original.plan.request_id).unwrap(),
+        row
+    );
+}
+
 #[test]
 fn old_board_requests_and_supplied_evidence_are_rejected_at_decode() {
     let row = test_record();

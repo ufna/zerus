@@ -11,8 +11,12 @@ use zerus_desktop_migration::{sha256, SourceRecord, MAX_SNAPSHOT_BYTES};
 const READ_BYTES: usize = 16 << 20;
 const READ_ENTRIES: usize = 50_000;
 
+mod qt_forms;
+pub use qt_forms::qt_task_forms;
+#[cfg(feature = "bundled-workflows")]
 mod tasks;
-pub use tasks::{qt_task_forms, task_delivery, task_start_delivery};
+#[cfg(feature = "bundled-workflows")]
+pub use tasks::{task_delivery, task_start_delivery};
 mod approvals;
 pub use approvals::approval_policies;
 mod launches;

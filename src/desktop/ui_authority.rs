@@ -719,6 +719,19 @@ impl Validated {
     }
     pub fn into_request(self) -> Result<Request> {
         self.check()?;
+        #[cfg(feature = "bundled-workflows")]
+        ensure!(
+            !matches!(
+                self.0,
+                Request::TaskMessage { .. }
+                    | Request::TaskMessageInputRelease { .. }
+                    | Request::TeamPersonDecide { .. }
+                    | Request::TeamPersonPlanPiece { .. }
+                    | Request::TeamPersonAction { .. }
+                    | Request::TaskStartReconcile { .. }
+            ),
+            "native controls require their typed boundary"
+        );
         ensure!(
             !matches!(
                 self.0,
@@ -730,19 +743,13 @@ impl Validated {
                     | Request::CreationClone { .. }
                     | Request::CreationWorktree { .. }
                     | Request::CreationLaunch { .. }
-                    | Request::TaskMessage { .. }
-                    | Request::TaskMessageInputRelease { .. }
                     | Request::DeferredSend { .. }
                     | Request::AdvisorComposerInput { .. }
                     | Request::PersonComposerInput { .. }
                     | Request::VerifiedSend { .. }
                     | Request::DeferredAnswer { .. }
-                    | Request::TeamPersonDecide { .. }
-                    | Request::TeamPersonPlanPiece { .. }
-                    | Request::TeamPersonAction { .. }
                     | Request::CompactToSend { .. }
                     | Request::SessionResume { .. }
-                    | Request::TaskStartReconcile { .. }
                     | Request::TerminationOutcome { .. }
                     | Request::WorktreeProgramStop { .. }
             | Request::WorktreeProgramCleanup { .. }
@@ -835,6 +842,7 @@ impl Validated {
         Ok(*intent)
     }
     /// Consumed by the Teams kernel only after its BEGIN IMMEDIATE.
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn team_person_decide(
         self,
     ) -> Result<zerus_client_core::desktop::team_person::Intent> {
@@ -844,6 +852,7 @@ impl Validated {
         };
         Ok(*intent)
     }
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn team_person_intent(
         &self,
     ) -> Option<&zerus_client_core::desktop::team_person::Intent> {
@@ -854,6 +863,7 @@ impl Validated {
     }
 
     /// Preparation is data only and cannot be consumed as a Person action.
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn team_person_plan_piece(
         self,
     ) -> Result<zerus_client_core::desktop::team_person_actions::Piece> {
@@ -864,6 +874,7 @@ impl Validated {
         Ok(*piece)
     }
 
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn team_person_action_intent(
         &self,
     ) -> Option<&zerus_client_core::desktop::team_person_actions::Intent> {
@@ -873,6 +884,7 @@ impl Validated {
         }
     }
 
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn check_team_person_action(&self) -> Result<()> {
         self.check()?;
         ensure!(
@@ -882,6 +894,7 @@ impl Validated {
         Ok(())
     }
 
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn team_person_action(
         self,
     ) -> Result<zerus_client_core::desktop::team_person_actions::Intent> {
@@ -917,6 +930,7 @@ impl Validated {
     /// native Service mode was bound to this exact original request during
     /// admission.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_message(self) -> Result<zerus_client_core::desktop::task_message::Intent> {
         self.check()?;
         let Request::TaskMessage { intent } = self.0 else {
@@ -928,6 +942,7 @@ impl Validated {
     /// nothing: admission still consumes this permit through `task_message`
     /// after BEGIN IMMEDIATE, and an expired permit refuses there.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_message_preview(
         &self,
     ) -> Result<&zerus_client_core::desktop::task_message::Intent> {
@@ -940,6 +955,7 @@ impl Validated {
     /// Only the task message runtime calls this, after BEGIN IMMEDIATE, for
     /// one exact claim of a reviewed custody input.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_message_input_release(
         self,
     ) -> Result<zerus_client_core::desktop::task_message::review::Release> {
@@ -952,6 +968,7 @@ impl Validated {
     /// A read of the reviewed release before its claim. It grants nothing:
     /// the claim still consumes this permit after BEGIN IMMEDIATE.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_message_input_release_preview(
         &self,
     ) -> Result<&zerus_client_core::desktop::task_message::review::Release> {
@@ -976,6 +993,7 @@ impl Validated {
     /// Only the per-kind actor may consume this after BEGIN IMMEDIATE, then
     /// recheck its actual current source/lease and freeze the original bytes.
     #[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_start_reconcile(
         self,
     ) -> Result<zerus_client_core::desktop::task_start_reconcile::Intent> {
@@ -988,6 +1006,7 @@ impl Validated {
     /// Data for bounded native preparation, without consuming or extending the
     /// original proof. The actor still consumes it after BEGIN IMMEDIATE.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(feature = "bundled-workflows")]
     pub fn task_start_preview(
         &self,
     ) -> Result<&zerus_client_core::desktop::task_start_reconcile::Intent> {
@@ -1776,6 +1795,7 @@ fn validate(
             "creation does not match the native service frontend"
         );
     }
+    #[cfg(feature = "bundled-workflows")]
     if let Request::TaskMessage { intent } = &envelope.request {
         ensure!(
             reply.request.ownership_mode
@@ -1784,6 +1804,7 @@ fn validate(
             "task message does not match the native service frontend"
         );
     }
+    #[cfg(feature = "bundled-workflows")]
     if let Request::TaskMessageInputRelease { release } = &envelope.request {
         ensure!(
             reply.request.ownership_mode
@@ -1815,6 +1836,7 @@ fn validate(
             "deferred answer does not match the native service frontend"
         );
     }
+    #[cfg(feature = "bundled-workflows")]
     if let Request::TeamPersonDecide { intent } = &envelope.request {
         ensure!(
             reply.request.ownership_mode
@@ -1823,6 +1845,7 @@ fn validate(
             "Teams Person decision does not match the native service frontend"
         );
     }
+    #[cfg(feature = "bundled-workflows")]
     if let Request::TeamPersonPlanPiece { piece } = &envelope.request {
         ensure!(
             reply.request.ownership_mode
@@ -1831,6 +1854,7 @@ fn validate(
             "Teams plan preparation does not match the native service frontend"
         );
     }
+    #[cfg(feature = "bundled-workflows")]
     if let Request::TeamPersonAction { intent } = &envelope.request {
         ensure!(
             reply.request.ownership_mode
@@ -1855,6 +1879,7 @@ fn validate(
             "session resume does not match the native service frontend"
         );
     }
+    #[cfg(feature = "bundled-workflows")]
     if let Request::TaskStartReconcile { intent } = &envelope.request {
         ensure!(
             reply.request.ownership_mode
@@ -1938,18 +1963,24 @@ enum OrderedOperation {
     CreationClone,
     CreationWorktree,
     CreationLaunch,
+    #[cfg(feature = "bundled-workflows")]
     TaskMessage,
+    #[cfg(feature = "bundled-workflows")]
     TaskMessageInputRelease,
     DeferredSend,
     AdvisorComposerInput,
     PersonComposerInput,
     VerifiedSend,
     DeferredAnswer,
+    #[cfg(feature = "bundled-workflows")]
     TeamPersonDecide,
+    #[cfg(feature = "bundled-workflows")]
     TeamPersonPlanPiece,
+    #[cfg(feature = "bundled-workflows")]
     TeamPersonAction,
     CompactToSend,
     SessionResume,
+    #[cfg(feature = "bundled-workflows")]
     TaskStartReconcile,
     ActivationWait,
     AutomaticApprovals,
@@ -1974,18 +2005,24 @@ impl From<&Request> for OrderedOperation {
             Request::CreationClone { .. } => Self::CreationClone,
             Request::CreationWorktree { .. } => Self::CreationWorktree,
             Request::CreationLaunch { .. } => Self::CreationLaunch,
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskMessage { .. } => Self::TaskMessage,
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskMessageInputRelease { .. } => Self::TaskMessageInputRelease,
             Request::DeferredSend { .. } => Self::DeferredSend,
             Request::AdvisorComposerInput { .. } => Self::AdvisorComposerInput,
             Request::PersonComposerInput { .. } => Self::PersonComposerInput,
             Request::VerifiedSend { .. } => Self::VerifiedSend,
             Request::DeferredAnswer { .. } => Self::DeferredAnswer,
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonDecide { .. } => Self::TeamPersonDecide,
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonPlanPiece { .. } => Self::TeamPersonPlanPiece,
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonAction { .. } => Self::TeamPersonAction,
             Request::CompactToSend { .. } => Self::CompactToSend,
             Request::SessionResume { .. } => Self::SessionResume,
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskStartReconcile { .. } => Self::TaskStartReconcile,
             Request::ActivationWait { .. } => Self::ActivationWait,
             Request::AutomaticApprovals { .. } => Self::AutomaticApprovals,

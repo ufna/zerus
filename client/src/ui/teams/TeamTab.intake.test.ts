@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import fromWriter from "./fixtures/task-intake.json";
-import { menu, setMenu, teamPlanPreferences } from "../../store/ui";
+import { menu, setMenu } from "../../store/ui";
+import { teamPlanPreferences } from "../../store/teamPlan";
 import { teamView } from "./fixtures";
 import type { TeamView } from "../../store/teams";
 

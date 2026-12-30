@@ -362,6 +362,7 @@ struct Shared {
     quitting: Arc<AtomicBool>,
     recovery_mac: bool,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    #[cfg(feature = "bundled-workflows")]
     catalog_observer: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -392,6 +393,7 @@ impl CreationHost {
             quitting: Arc::clone(&quitting),
             recovery_mac: services.recovery_mac,
             clock: Arc::clone(&services.clock),
+            #[cfg(feature = "bundled-workflows")]
             catalog_observer: Mutex::new(None),
         }));
         let writing = Arc::clone(&services);
@@ -547,9 +549,11 @@ impl CreationHost {
 
     /// Signals only after the source drain applied the change to its mirror.
     /// It never waits for the worker, journal or an organization lock.
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn on_catalog(&self, callback: Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.0.catalog_observer) = Some(callback);
     }
+    #[cfg(feature = "bundled-workflows")]
     pub(crate) fn phase(&self, id: &str) -> Option<String> {
         lock(&self.0.cache)
             .operations
@@ -557,9 +561,12 @@ impl CreationHost {
             .map(|v| text(v, "state").into())
     }
     pub(crate) fn catalog_changed(&self) {
-        let observer = lock(&self.0.catalog_observer).clone();
-        if let Some(observer) = observer {
-            observer();
+        #[cfg(feature = "bundled-workflows")]
+        {
+            let observer = lock(&self.0.catalog_observer).clone();
+            if let Some(observer) = observer {
+                observer();
+            }
         }
         if !self.0.catalog.swap(true, Ordering::AcqRel) {
             let _ = self.0.input.try_send(Input::Catalog);
@@ -576,6 +583,7 @@ impl CreationHost {
     fn submit(&self, plan: Value) -> Result<Admission, String> {
         self.submit_plan(plan, None)
     }
+    #[cfg(any(feature = "bundled-workflows", all(test, unix)))]
     pub(crate) fn submit_reserved(&self, plan: Value, id: String) -> Result<Admission, String> {
         self.submit_plan(plan, Some(id))
     }
@@ -2011,6 +2019,7 @@ pub fn start(app: &AppHandle, dir: &Path, replay: bool, allowed: bool) -> Creati
             remember: Arc::new(move |choices| remember(&remembered, choices)),
             emit: Arc::new(move |value| {
                 let _ = emit.emit("creations", value);
+                #[cfg(feature = "bundled-workflows")]
                 if let Some(tasks) = emit.try_state::<crate::task_executor::TaskExecutors>() {
                     tasks.changed();
                 }

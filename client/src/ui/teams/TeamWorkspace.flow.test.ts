@@ -4,7 +4,7 @@ import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { TeamWorkspace } from "./TeamTab";
 import { workspaceLayoutView } from "./fixtures/layout";
-import { teamPlanPreferences } from "../../store/ui";
+import { teamPlanPreferences } from "../../store/teamPlan";
 
 let dispose: (() => void) | undefined;
 afterEach(() => {

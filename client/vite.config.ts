@@ -1,6 +1,38 @@
 /// <reference types="vitest/config" />
-import { defineConfig } from "vite";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig, type Plugin } from "vite";
 import solid from "vite-plugin-solid";
+
+// Only the qualification build substitutes the shell's workflow entry points.
+// Resolve them before loading any store, CSS or lazy screen in either product.
+function withoutWorkflows(): Plugin {
+  const src = fileURLToPath(new URL("./src", import.meta.url));
+  const contributions = new Set([
+    "extensions/taskWorkspace", "extensions/agentTeams", "extensions/workspaceStreams",
+    "extensions/agentTeamAccess", "store/taskAssignment", "ui/sessions/ActivityTasks",
+    "ui/sessions/SessionTaskImpact", "ui/screens/ExtensionBoardLink", "ui/screens/TeamHandoff",
+    "ui/screens/settings/Teams", "ui/components/TaskMessageInputsDialog",
+  ].map(path => resolve(src, path)));
+  return {
+    name: "zerus-without-workflows",
+    apply: "build",
+    enforce: "pre",
+    config: () => ({ define: { "import.meta.env.ZERUS_BUNDLED_WORKFLOWS": JSON.stringify("0") } }),
+    resolveId(source, importer) {
+      if (!importer || !source.startsWith(".")) return;
+      const path = resolve(dirname(importer), source);
+      if (path === resolve(src, "workflowBridge")) return "\0zerus:no-workflow-bridge";
+      if (contributions.has(path)) return resolve(src, "extensions/noWorkflows.ts");
+    },
+    load(id) {
+      if (id === "\0zerus:no-workflow-bridge") return "export {}";
+    },
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: ".zerus-unbundled", source: "qualification\n" });
+    },
+  };
+}
 
 // A cross-origin isolated page gets precise timers (performance.now), which
 // the frame-pacing measurement needs; tauri.conf.json sets the same headers on
@@ -13,7 +45,10 @@ export default defineConfig({
   base: "./",
   // Vitest has no HMR client. Its Windows runner cannot load Solid's
   // virtual /@solid-refresh module as a drive-qualified file URL.
-  plugins: [solid({ hot: process.env.VITEST !== "true" })],
+  plugins: [
+    solid({ hot: process.env.VITEST !== "true" }),
+    process.env.ZERUS_BUNDLED_WORKFLOWS === "0" && withoutWorkflows(),
+  ],
   clearScreen: false,
   server: {
     port: 1420,

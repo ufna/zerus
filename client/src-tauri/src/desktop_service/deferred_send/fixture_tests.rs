@@ -2,10 +2,7 @@
 //! fixture with a fake `hgs` that records every deferred send request.
 use super::tests::original;
 use super::*;
-use crate::desktop_service::{
-    task_message::fixture_tests::{connected, private_case},
-    tests::Fixture,
-};
+use crate::desktop_service::tests::{connected, private_case, Fixture};
 
 const SESSION: &str = "claude/private-send";
 

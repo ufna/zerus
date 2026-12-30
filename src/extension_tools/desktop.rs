@@ -248,6 +248,11 @@ pub(super) fn dispatch(value: Value) -> Result<Value> {
         "APPDATA",
         "LOCALAPPDATA",
         "XDG_DATA_HOME",
+        // The qualification client also refuses implicit CLI profiles.
+        #[cfg(not(feature = "bundled-workflows"))]
+        "HGS_CONFIG_DIR",
+        #[cfg(not(feature = "bundled-workflows"))]
+        "HGS_STATE_DIR",
         "SystemRoot",
         "ZERUS_CLIENT_REPLAY",
     ] {

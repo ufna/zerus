@@ -5,13 +5,13 @@
 //! rows at once, so a `gap` never empties the list; a delta gives one upsert or
 //! removal per item; Activity frames of followed sessions become
 //! [`Change::Activity`], processes frames [`Change::Processes`], tasks frames
-//! [`Change::Tasks`], a changed `catalog.meta` [`Change::Machine`] and the
+//! `Change::Tasks`, a changed `catalog.meta` [`Change::Machine`] and the
 //! organization's frames [`Change::Organization`]. Frame types and topics it
 //! does not know change nothing.
 use crate::optional_questions::{archive, conversation, unknown as unknown_questions};
-use crate::{
-    view, ActivityUpdate, Change, ComputerId, ComputerStatus, ProcessesState, TasksState, ViewRow,
-};
+#[cfg(feature = "bundled-workflows")]
+use crate::TasksState;
+use crate::{view, ActivityUpdate, Change, ComputerId, ComputerStatus, ProcessesState, ViewRow};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -296,6 +296,7 @@ pub struct CatalogState {
     machine: Option<crate::MachineMeta>,
     activity: HashMap<String, ActivityState>,
     processes: ProcessesState,
+    #[cfg(feature = "bundled-workflows")]
     tasks: TasksState,
     organization: crate::OrganizationState,
     live: bool,
@@ -511,9 +512,11 @@ impl CatalogState {
             Body::Error(error) if error.topic.as_deref() == Some(topic::ORGANIZATION) => {
                 changes.extend(self.organization.error(computer, error));
             }
+            #[cfg(feature = "bundled-workflows")]
             Body::Snapshot(snapshot) if snapshot.topic == topic::TASKS => {
                 changes.extend(self.tasks.snapshot(computer, snapshot));
             }
+            #[cfg(feature = "bundled-workflows")]
             Body::Gap(gap) if gap.topic == topic::TASKS => {
                 self.tasks.gap(gap.key.as_deref().unwrap_or(""));
             }
@@ -533,6 +536,7 @@ impl CatalogState {
             Body::Error(error) if error.topic.as_deref() == Some(topic::PROCESSES) => {
                 changes.extend(self.processes.error(computer, error));
             }
+            #[cfg(feature = "bundled-workflows")]
             Body::Error(error) if error.topic.as_deref() == Some(topic::TASKS) => {
                 changes.extend(self.tasks.error(computer, error));
             }
@@ -839,6 +843,7 @@ impl CatalogState {
         for activity in self.activity.values_mut() {
             activity.staged = None;
         }
+        #[cfg(feature = "bundled-workflows")]
         self.tasks.begin();
         self.organization.begin();
     }
@@ -866,8 +871,8 @@ impl CatalogState {
             },
         }];
         changes.extend(self.activity_transport_lost(computer));
-        let keys: Vec<String> = self.tasks.keys().cloned().collect();
-        for key in keys {
+        #[cfg(feature = "bundled-workflows")]
+        for key in self.tasks.keys().cloned().collect::<Vec<_>>() {
             changes.extend(self.tasks.unavailable(
                 computer,
                 &key,
@@ -993,15 +998,18 @@ impl CatalogState {
             .is_some_and(|hello| hello.topics.iter().any(|name| name == topic::ORGANIZATION))
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// The followed task lists; see [`crate::tasks`].
     pub fn tasks(&self) -> &TasksState {
         &self.tasks
     }
 
+    #[cfg(feature = "bundled-workflows")]
     pub fn tasks_mut(&mut self) -> &mut TasksState {
         &mut self.tasks
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// The tasks limit of the latest `hello`; None when it lacks the topic.
     pub fn tasks_limit(&self) -> Option<usize> {
         let hello = self.hello.as_ref()?;

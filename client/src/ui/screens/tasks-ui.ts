@@ -1,4 +1,4 @@
-import { taskSessionIdentity as sessionIdentity, type Session } from "../sessions/types";
+import { sessionBindingIdentity as sessionIdentity, type Session } from "../sessions/types";
 import { tr, trNoop } from "../../i18n";
 import { savedExecution, type SavedExecution } from "./task-execution";
 import { canonicalReviewUuid, quickStatus, readQuickReport, type QuickReport, type QuickStatus } from "./quick-review";

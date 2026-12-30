@@ -119,6 +119,19 @@ fn embed_identity() {
 
 fn main() {
     embed_identity();
+    // A packaged live client must not expose buttons for missing native commands
+    // or install qualification assets over a regular desktop.
+    if cfg!(feature = "live") && !tauri_build::is_dev() {
+        println!("cargo:rerun-if-changed=../dist");
+        let reduced = Path::new("../dist/.zerus-unbundled")
+            .try_exists()
+            .expect("read frontend workflow selection");
+        assert_ne!(
+            reduced,
+            cfg!(feature = "bundled-workflows"),
+            "Rebuild the frontend with ZERUS_BUNDLED_WORKFLOWS matching the native client"
+        );
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/macos_notification_log.c");
         cc::Build::new()

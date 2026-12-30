@@ -1568,8 +1568,6 @@ dependencies = [
  "zerus-desktop-migration",
  "zerus-desktop-read-policy",
  "zerus-file-lock",
- "zerus-tasks-board",
- "zerus-team-plan",
  "zerus-watch-protocol",
  "zerus-windows-private",
 ]
@@ -1617,23 +1615,6 @@ name = "zerus-file-lock"
 version = "0.1.0"
 dependencies = [
  "fs2",
-]
-
-[[package]]
-name = "zerus-tasks-board"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "zerus-team-plan"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]

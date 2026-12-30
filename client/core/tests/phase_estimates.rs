@@ -1,4 +1,5 @@
 //! Operation-written published phase and observations -> reader/model -> batch.
+#![cfg(feature = "bundled-workflows")]
 use serde_json::Value;
 use std::time::Instant;
 use zerus_client_core::{

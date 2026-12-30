@@ -3,10 +3,7 @@
 //! request.
 use super::tests::{original, receipt, RESUMED};
 use super::*;
-use crate::desktop_service::{
-    task_message::fixture_tests::{connected, private_case},
-    tests::Fixture,
-};
+use crate::desktop_service::tests::{connected, private_case, Fixture};
 use wire::Step::*;
 
 const SESSION: &str = "claude/private-resume";

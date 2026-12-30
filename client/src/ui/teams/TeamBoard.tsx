@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, on, createEffect } from "solid-js";
 import { tr } from "../../i18n";
-import { teamPlanPreferences } from "../../store/ui";
+import { teamPlanPreferences } from "../../store/teamPlan";
 import type { TeamCard, TeamView } from "../../store/teams";
 import { TextInput } from "../lib/TextField";
 import { Icon } from "../lib/icons";

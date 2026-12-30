@@ -126,6 +126,7 @@ fn creations(state: &str) -> SourceStream {
     .unwrap();
     sources::creations(sources::Origin::Next, &bytes).unwrap()
 }
+#[cfg(feature = "bundled-workflows")]
 fn start(phase: &str) -> SourceStream {
     let bytes = serde_json::to_vec(&json!({"schema":1,"id":REQUEST,"phase":phase,"error":PRIVATE,
         "intent":{"plan":{"schema":1,"id":REQUEST,"project":"project-fixture","task":TASK,
@@ -133,6 +134,7 @@ fn start(phase: &str) -> SourceStream {
             "unknown_private":PRIVATE}},"private":PRIVATE})).unwrap();
     sources::task_start_delivery("project-fixture", TASK, REQUEST, &bytes).unwrap()
 }
+#[cfg(feature = "bundled-workflows")]
 fn message(origin: sources::Origin) -> SourceStream {
     let bytes = serde_json::to_vec(&json!({"id":REQUEST,"phase":"started",
         "intent":{"mode":"append","dispatch":"original-dispatch","content":{"text":PRIVATE}},"private":PRIVATE})).unwrap();
@@ -183,6 +185,7 @@ fn terminal_states_are_recorded_outcomes_and_never_current_receipts() {
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn original_task_scopes_and_delivery_ids_do_not_use_current_ui_choices() {
     let mut f = Fixture::new(vec![
@@ -207,6 +210,7 @@ fn original_task_scopes_and_delivery_ids_do_not_use_current_ui_choices() {
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn task_start_phases_are_retained_without_converting_imported_state_to_authority() {
     for phase in ["delivering", "review", "started", "released"] {
@@ -226,6 +230,7 @@ fn task_start_phases_are_retained_without_converting_imported_state_to_authority
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn summaries_debug_errors_and_cursors_never_copy_private_bodies() {
     let mut f = Fixture::new(vec![
@@ -301,6 +306,7 @@ fn manifest_identity_and_digest_must_all_match_before_reading() {
     ));
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn tampered_page_and_body_refuse_instead_of_showing_empty_or_partial_success() {
     for body in [false, true] {
@@ -318,6 +324,7 @@ fn tampered_page_and_body_refuse_instead_of_showing_empty_or_partial_success() {
     assert_eq!(f.page(), Err(Error::Unavailable));
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn source_binding_and_envelope_scope_are_rechecked_even_for_valid_digests() {
     for field in ["project", "task", "marker_id"] {
@@ -337,10 +344,15 @@ fn source_binding_and_envelope_scope_are_rechecked_even_for_valid_digests() {
 }
 
 #[test]
-fn damaged_creation_and_task_records_remain_unavailable() {
+fn damaged_creation_records_remain_unavailable() {
     let mut f = Fixture::new(vec![creations("unknown")]);
     f.rewrite_body(1, |v| v["content"]["id"] = json!(REQUEST));
     assert_eq!(f.page(), Err(Error::InvalidEvidence));
+}
+
+#[cfg(feature = "bundled-workflows")]
+#[test]
+fn damaged_task_records_remain_unavailable() {
     let mut f = Fixture::new(vec![message(sources::Origin::Next)]);
     f.rewrite_body(0, |v| v["record"]["version"] = json!(2));
     assert_eq!(f.page(), Err(Error::InvalidEvidence));
@@ -387,6 +399,7 @@ fn cursors_are_exact_manifest_generations_and_never_follow_new_imports() {
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn cancellation_can_resume_the_exact_page_without_owning_any_effect() {
     let mut f = Fixture::new(vec![start("review")]);
@@ -462,6 +475,7 @@ fn byte_budget_limits_reads_and_preserves_stable_order_without_retaining_bodies(
     );
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn unsupported_and_missing_domains_are_explicit_and_never_read_as_empty_success() {
     let source = SourceStream::new(
@@ -589,6 +603,7 @@ fn recognized_names_with_future_schema_or_format_stay_unsupported() {
     }
 }
 
+#[cfg(feature = "bundled-workflows")]
 #[test]
 fn qt_creation_and_message_reports_are_ignored_without_reading_or_reoffering_them() {
     let bytes =
@@ -603,4 +618,31 @@ fn qt_creation_and_message_reports_are_ignored_without_reading_or_reoffering_the
     assert_eq!(f.memory.body_reads, 0);
     assert_eq!(page.unsupported_pages.len(), f.record.pages.len());
     assert_eq!(f.memory.snapshots, original);
+}
+
+#[cfg(not(feature = "bundled-workflows"))]
+#[test]
+fn workflow_sources_are_unavailable_without_opening_the_originals() {
+    for (family, format) in [
+        ("next-task-delivery", "task-outbox-json-v1"),
+        ("next-task-start", "task-start-outbox-json-v1"),
+    ] {
+        let source = SourceStream::new(
+            SourceRecord {
+                family: format!("{family}/{}", "c".repeat(64)),
+                schema: 1,
+                format: format.into(),
+                sha256: "b".repeat(64),
+                build: None,
+            },
+            std::iter::once(Ok(json!({"secret":PRIVATE}))),
+        );
+        let mut f = Fixture::new(vec![source]);
+        let coverage = f.projection().coverage();
+        assert_eq!(coverage.sources[0].support, Support::Unsupported);
+        assert!(coverage.unavailable.contains(&Domain::TaskMessages));
+        assert!(coverage.unavailable.contains(&Domain::TaskStarts));
+        assert_eq!(f.page().unwrap().unsupported_pages, vec![0]);
+        assert_eq!(f.memory.body_reads, 0);
+    }
 }

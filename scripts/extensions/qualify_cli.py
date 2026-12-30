@@ -68,6 +68,10 @@ def qualify(hgs, root):
         run("guide", topic, error="unknown guide topic")
     check("advisor_request" not in run("guide", "wait"), "unavailable Advisor")
     check("team-planning" not in run("guide", "extension-runtime"), "dangling guide link")
+    extension_help = run("extension", "--help")
+    for command in ("plan", "propose"):
+        check(f"hgs extension {command} " not in extension_help, f"advertised {command}")
+        run("extension", command, "--describe", error="unavailable", code=1)
     for command in ("task", "team"):
         for route in ([], ["@fixture"]):
             run(*route, command, "list", error="no bundled task or team provider")

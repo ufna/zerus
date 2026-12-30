@@ -34,6 +34,7 @@
 
 pub mod account_edits;
 pub mod machine_setup;
+#[cfg(feature = "bundled-workflows")]
 pub mod member_models;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -294,6 +295,7 @@ type SessionNotify = Arc<dyn Fn() + Send + Sync>;
 
 struct Shared {
     edits: account_edits::Edits,
+    #[cfg(feature = "bundled-workflows")]
     member_models: member_models::Cache,
     hub: Mutex<Hub>,
     hgs: PathBuf,
@@ -377,6 +379,7 @@ impl Screens {
         Self(Arc::new(Shared {
             hub: Mutex::new(Hub::default()),
             edits: account_edits::Edits::default(),
+            #[cfg(feature = "bundled-workflows")]
             member_models: member_models::Cache::default(),
             hgs,
             allowed,

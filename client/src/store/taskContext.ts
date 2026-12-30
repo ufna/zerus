@@ -4,7 +4,7 @@ import type { Session } from "../ui/sessions/types";
 import { machineCards } from "./machines";
 import { archiveEvidence } from "./taskArchives";
 import { continuity } from "../ui/screens/task-continuity";
-import { catalog, taskTargets, orderedRows, computerFresh, computerOffline } from "./catalog";
+import { catalog, sessionTargets, orderedRows, computerFresh, computerOffline } from "./catalog";
 import { createMembershipReader, fallbackGroup, groupOf, grouping, INBOX } from "./organization";
 import { selected } from "./ui";
 import { tasks } from "./tasks";
@@ -25,7 +25,7 @@ const readMembership = createMembershipReader();
 let archiveSeen = 0, usedFallback = false;
 const targetsByProject = createMemo<Map<string, Session[]>>(previous => {
   const { order, assigned, from, affected, fallback } = readMembership();
-  const archive = taskTargets.archiveRevision();
+  const archive = sessionTargets.archiveRevision();
   // An unassigned row has reactive archive placement. Re-read all such
   // rows together to keep those dependencies when a new page arrives.
   const stable = !usedFallback && archive === archiveSeen;
@@ -59,8 +59,11 @@ export const projectSessions = createMemo(() => {
 });
 export const findTaskSession = createMemo(() => {
   const id = taskProjectId();
-  return (ref: TaskRef) => id === undefined ? undefined
-    : taskTargets.find(ref, key => groupOf(key) === id ? catalog.rows[key] : undefined);
+  return (ref: TaskRef) => {
+    if (id === undefined || ref.host === null || (!ref.id && !ref.known)) return;
+    const match = sessionTargets.resolve(ref.host, ref.id, ref.name, key => groupOf(key) === id ? catalog.rows[key] : undefined);
+    return match === "ambiguous" ? undefined : match;
+  };
 });
 export function withExecutor(task: Task, find = findTaskSession()) {
   const t = projectTask(task, find);

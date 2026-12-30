@@ -1,3 +1,4 @@
+#![cfg(feature = "bundled-workflows")]
 #[path = "support/operation_port.rs"]
 mod port;
 

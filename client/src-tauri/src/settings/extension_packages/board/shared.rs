@@ -4,7 +4,7 @@ use super::{auth, uuid, Error, Result, MAX_REVISION};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use zerus_client_core::desktop::team_person_actions::{digest, WorkState};
+use zerus_client_core::desktop::legacy_handoff::{digest, WorkState};
 
 // Milliseconds must also be representable by Date in the board UI.
 const LAST_DATE: u64 = 8_640_000_000_000_000;

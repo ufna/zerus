@@ -1782,9 +1782,9 @@ impl Mirror {
             Change::Organization { .. }
             | Change::Activity { .. }
             | Change::Processes { .. }
-            | Change::Tasks { .. }
-            | Change::Teams { .. }
             | Change::Git { .. } => {}
+            #[cfg(feature = "bundled-workflows")]
+            Change::Tasks { .. } | Change::Teams { .. } => {}
         }
     }
 

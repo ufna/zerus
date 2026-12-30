@@ -31,10 +31,12 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryS
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+#[cfg(feature = "bundled-workflows")]
+use zerus_watch_protocol::TASKS_SUBSCRIPTIONS;
 use zerus_watch_protocol::{
     decode, topic, Body, Control, Frame, FrameError, SessionRef, Subscription,
     ACTIVITY_SUBSCRIPTIONS, ACTIVITY_TAIL, HELP_MARKER, MAX_FRAME_BYTES, PROCESSES_SUBSCRIPTIONS,
-    TASKS_SUBSCRIPTIONS, VERSION,
+    VERSION,
 };
 
 /// Lines and commands a supervisor may have queued; a full queue makes the
@@ -235,7 +237,7 @@ pub enum FollowError {
     /// The key is not the session's catalog key.
     KeyMismatch,
     /// The computer already follows [`ACTIVITY_SUBSCRIPTIONS`] sessions (for
-    /// processes [`PROCESSES_SUBSCRIPTIONS`], for tasks [`TASKS_SUBSCRIPTIONS`]
+    /// processes [`PROCESSES_SUBSCRIPTIONS`], for tasks `TASKS_SUBSCRIPTIONS`
     /// projects, or the stream's lower limit).
     TooMany,
     /// The stream was stopped.
@@ -517,9 +519,11 @@ enum Input {
     RefreshProcesses {
         key: String,
     },
+    #[cfg(feature = "bundled-workflows")]
     SubscribeTasks {
         key: String,
     },
+    #[cfg(feature = "bundled-workflows")]
     UnsubscribeTasks {
         key: String,
     },
@@ -617,6 +621,7 @@ struct ProcessFollow {
 
 /// Sessions whose processes are followed, by key, with their requested cadence.
 type ProcessFollows = Arc<Mutex<BTreeMap<String, ProcessFollow>>>;
+#[cfg(feature = "bundled-workflows")]
 /// Projects whose task lists are followed.
 type TaskFollows = Arc<Mutex<BTreeSet<String>>>;
 
@@ -653,7 +658,9 @@ pub struct StreamHandle {
     processes: ProcessFollows,
     /// The processes follows the latest stream accepts.
     processes_limit: Arc<AtomicUsize>,
+    #[cfg(feature = "bundled-workflows")]
     tasks: TaskFollows,
+    #[cfg(feature = "bundled-workflows")]
     /// The tasks follows the latest stream accepts.
     tasks_limit: Arc<AtomicUsize>,
     organization: Arc<AtomicBool>,
@@ -851,6 +858,7 @@ impl StreamHandle {
         lock(&self.processes).keys().cloned().collect()
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// Follows a project's task list on this computer, now and on every later
     /// stream that offers the topic; returns its key, the project ID. At most
     /// [`TASKS_SUBSCRIPTIONS`] per computer, or the lower limit of the latest
@@ -880,6 +888,7 @@ impl StreamHandle {
         Ok(project.to_owned())
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// Stops following a project's task list and forgets its digest, so a
     /// later follow delivers the list again; false when it was not followed.
     pub fn unfollow_tasks(&self, project: &str) -> bool {
@@ -892,6 +901,7 @@ impl StreamHandle {
         true
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// The projects whose task lists are followed.
     pub fn followed_tasks(&self) -> Vec<String> {
         lock(&self.tasks).iter().cloned().collect()
@@ -1066,7 +1076,9 @@ fn spawn_with(
     let follows = Follows::default();
     let processes = ProcessFollows::default();
     let processes_limit = Arc::new(AtomicUsize::new(PROCESSES_SUBSCRIPTIONS));
+    #[cfg(feature = "bundled-workflows")]
     let tasks = TaskFollows::default();
+    #[cfg(feature = "bundled-workflows")]
     let tasks_limit = Arc::new(AtomicUsize::new(TASKS_SUBSCRIPTIONS));
     let organization = Arc::new(AtomicBool::new(false));
     let organization_snapshot = OrganizationShared::default();
@@ -1095,7 +1107,9 @@ fn spawn_with(
         follows: follows.clone(),
         processes: processes.clone(),
         processes_limit: processes_limit.clone(),
+        #[cfg(feature = "bundled-workflows")]
         tasks: tasks.clone(),
+        #[cfg(feature = "bundled-workflows")]
         tasks_limit: tasks_limit.clone(),
         organization_snapshot: organization_snapshot.clone(),
         poller: None,
@@ -1132,7 +1146,9 @@ fn spawn_with(
         follows,
         processes,
         processes_limit,
+        #[cfg(feature = "bundled-workflows")]
         tasks,
+        #[cfg(feature = "bundled-workflows")]
         tasks_limit,
         organization,
         organization_snapshot,
@@ -1165,7 +1181,9 @@ struct Supervisor {
     follows: Follows,
     processes: ProcessFollows,
     processes_limit: Arc<AtomicUsize>,
+    #[cfg(feature = "bundled-workflows")]
     tasks: TaskFollows,
+    #[cfg(feature = "bundled-workflows")]
     tasks_limit: Arc<AtomicUsize>,
     organization_snapshot: OrganizationShared,
     /// Polls `swarm get` while no stream offers the organization.
@@ -1431,6 +1449,7 @@ impl Supervisor {
                 Ok(Input::UnsubscribeProcesses { key, .. }) => {
                     self.state.processes_mut().unfollow(&key)
                 }
+                #[cfg(feature = "bundled-workflows")]
                 Ok(Input::SubscribeTasks { key }) => {
                     self.state.tasks_mut().follow(&key);
                     self.tasks_unavailable(
@@ -1439,6 +1458,7 @@ impl Supervisor {
                         "The task connection was interrupted. Reconnecting…",
                     );
                 }
+                #[cfg(feature = "bundled-workflows")]
                 Ok(Input::UnsubscribeTasks { key }) => self.state.tasks_mut().unfollow(&key),
                 Ok(Input::SubscribeOrganization) => self.subscribe_organization(),
                 Ok(Input::UnsubscribeOrganization) => self.unsubscribe_organization(),
@@ -1532,10 +1552,12 @@ impl Supervisor {
                 Ok(Input::UnsubscribeProcesses { key, .. }) => {
                     self.state.processes_mut().unfollow(&key)
                 }
+                #[cfg(feature = "bundled-workflows")]
                 Ok(Input::SubscribeTasks { key }) => {
                     self.state.tasks_mut().follow(&key);
                     self.tasks_unavailable(&key, "unsupported_topic", "This computer's hgs does not support task subscriptions. Update hgs and reconnect.");
                 }
+                #[cfg(feature = "bundled-workflows")]
                 Ok(Input::UnsubscribeTasks { key }) => self.state.tasks_mut().unfollow(&key),
                 Ok(Input::SubscribeOrganization) => self.subscribe_organization(),
                 Ok(Input::UnsubscribeOrganization) => self.unsubscribe_organization(),
@@ -1868,7 +1890,9 @@ impl Supervisor {
                 Ok(Input::OrganizationPolled(result)) => self.organization_polled(result),
                 // A polling read that finished after the stream started.
                 Ok(Input::Legacy { .. }) => {}
+                #[cfg(feature = "bundled-workflows")]
                 Ok(Input::SubscribeTasks { key }) => self.subscribe_tasks(&key),
+                #[cfg(feature = "bundled-workflows")]
                 Ok(Input::UnsubscribeTasks { key }) => {
                     self.state.tasks_mut().unfollow(&key);
                     self.unsubscribe_tasks(&key);
@@ -2015,6 +2039,7 @@ impl Supervisor {
                         self.unsubscribe_processes(follow.session);
                     }
                 }
+                #[cfg(feature = "bundled-workflows")]
                 Change::Tasks {
                     key,
                     update: crate::TasksUpdate::Ended,
@@ -2036,11 +2061,14 @@ impl Supervisor {
                         limit.min(PROCESSES_SUBSCRIPTIONS)
                     });
                 self.processes_limit.store(limit, Ordering::Relaxed);
-                let limit = self
-                    .state
-                    .tasks_limit()
-                    .map_or(TASKS_SUBSCRIPTIONS, |limit| limit.min(TASKS_SUBSCRIPTIONS));
-                self.tasks_limit.store(limit, Ordering::Relaxed);
+                #[cfg(feature = "bundled-workflows")]
+                {
+                    let limit = self
+                        .state
+                        .tasks_limit()
+                        .map_or(TASKS_SUBSCRIPTIONS, |limit| limit.min(TASKS_SUBSCRIPTIONS));
+                    self.tasks_limit.store(limit, Ordering::Relaxed);
+                }
                 let keys: Vec<String> = lock(&self.follows).keys().cloned().collect();
                 for key in keys {
                     self.subscribe(&key);
@@ -2049,9 +2077,12 @@ impl Supervisor {
                 for key in keys {
                     self.subscribe_processes(&key);
                 }
-                let keys: Vec<String> = lock(&self.tasks).iter().cloned().collect();
-                for key in keys {
-                    self.subscribe_tasks(&key);
+                #[cfg(feature = "bundled-workflows")]
+                {
+                    let keys: Vec<String> = lock(&self.tasks).iter().cloned().collect();
+                    for key in keys {
+                        self.subscribe_tasks(&key);
+                    }
                 }
                 if self.state.organization().is_followed() {
                     self.subscribe_organization();
@@ -2272,6 +2303,7 @@ impl Supervisor {
         }
     }
 
+    #[cfg(feature = "bundled-workflows")]
     /// Accepts the project's tasks frames and, on a greeted stream that offers
     /// the topic, subscribes it; one beyond the stream's limit ends at once.
     fn subscribe_tasks(&mut self, key: &str) {
@@ -2303,6 +2335,7 @@ impl Supervisor {
         }));
     }
 
+    #[cfg(feature = "bundled-workflows")]
     fn tasks_unavailable(&mut self, key: &str, code: &str, message: &str) {
         if let Some(change) = self
             .state
@@ -2313,6 +2346,7 @@ impl Supervisor {
         }
     }
 
+    #[cfg(feature = "bundled-workflows")]
     fn unsubscribe_tasks(&mut self, key: &str) {
         if self.greeted && self.state.tasks_limit().is_some() {
             self.write(&Control::Unsubscribe(Subscription {

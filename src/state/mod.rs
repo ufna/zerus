@@ -126,6 +126,18 @@ mod session_index;
 #[cfg(feature = "bundled-workflows")]
 mod task_binding_index;
 #[cfg(feature = "bundled-workflows")]
+mod task_bindings;
+#[cfg(feature = "bundled-workflows")]
+use task_bindings::TaskBinding;
+#[cfg(feature = "bundled-workflows")]
+pub(crate) use task_bindings::task_bindings;
+#[cfg(all(test, feature = "bundled-workflows"))]
+pub(crate) use task_bindings::task_bindings_in;
+#[cfg(feature = "bundled-workflows")]
+mod task_delivery;
+#[cfg(feature = "bundled-workflows")]
+pub(crate) use task_delivery::*;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) use task_binding_index::rows as task_binding_rows;
 // Process projection data. The advisory writer never grants caller authority.
 mod process_index;
@@ -287,6 +299,7 @@ pub(crate) mod subagent_lifecycle;
 mod native_subagents;
 mod supervisor;
 mod tasks;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod task_controls;
 mod telemetry;
 mod terminate;
@@ -315,17 +328,27 @@ mod workspace;
 mod git_status;
 pub(crate) mod repositories;
 mod launch_observation;
+#[cfg(feature = "bundled-workflows")]
 pub(crate) mod team_provider_stop;
-pub(crate) use launch_observation::TeamRecord;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(feature = "bundled-workflows")]
+pub(crate) use launch_observation::LaunchRecord as TeamRecord;
+#[cfg(all(
+    feature = "bundled-workflows",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) use launch_observation::{
-    observe_team_launch, observe_team_run_for_provider, observe_team_session,
-    observe_team_session_for_availability, TeamObservation, TeamSession,
+    observe_local_launch as observe_team_launch,
+    team::{
+        observe_team_run_for_provider, observe_team_session, observe_team_session_for_availability,
+        TeamSession,
+    },
+    LaunchObservation as TeamObservation,
 };
 pub(crate) use questions::native_identity;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) use questions::read_answer_request;
 /// The maintained ownership reader; Teams supplies the exact generated path.
+#[cfg(any(feature = "bundled-workflows", test))]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn team_worktree_ownership(
     state: &Path,
@@ -335,6 +358,7 @@ pub(crate) fn team_worktree_ownership(
     worktree_lifecycle::owned_in(state, common, path)
 }
 /// Same ownership guards, using the native caller's admitted read-only Git.
+#[cfg(feature = "bundled-workflows")]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn team_worktree_ownership_with(
     state: &Path,
@@ -345,7 +369,11 @@ pub(crate) fn team_worktree_ownership_with(
     worktree_lifecycle::owned_in_with(state, common, path, read_git)
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    test,
+    feature = "bundled-workflows",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) fn team_worktree_receipt_path(state: &Path, common: &Path, path: &Path) -> PathBuf {
     worktree_lifecycle::receipt_path_in(state, common, path)
 }
@@ -1659,86 +1687,9 @@ pub(crate) fn person_authority_until(deadline: std::time::Instant) -> Result<Per
         })
 }
 
-/// [`submit_task_message`] for a writer acting at the person's request
-/// (review D2): `admit` runs under the input writer's own Root, after its
-/// duplicate check and before anything is typed or counted, so the request
-/// is checked again at the send's first effect, ordered with every
-/// revocation. Its refusal sends nothing. A DeepSeek session, whose
-/// delivery holds no Root, is refused at the person's request.
-pub(crate) fn submit_task_message_admitted(
-    session: &zerus_replica::SessionKey,
-    text: &str,
-    attachments: &[Value],
-    admit: &dyn Fn() -> std::result::Result<(), String>,
-) -> Result<Value> {
-    local_sessions()?;
-    if session.session.starts_with("dsh/") {
-        return Err("a DeepSeek session does not take a task at the person's request; ask the person to send it".into());
-    }
-    input::submit_task_admitted(session, text, attachments, admit)
-}
-
-/// Pastes a task prompt or cancel message into `name` for its current run and
-/// conversation, the way `hgs send` does, and returns the durable receipt.
-pub(crate) fn submit_task_message(session: &zerus_replica::SessionKey, text: &str, attachments: &[Value]) -> Result<Value> {
-    local_sessions()?;
-    if session.session.starts_with("dsh/") {
-        let request = input::task_reply(session, "", &uuid::Uuid::new_v4().to_string(), text, attachments, Continuation::SameConversation)?;
-        return match dsh::witness::submit_witnessed(&session.session, &request, std::time::Duration::from_secs(10)) {
-            dsh::witness::Witnessed::Receipt(receipt) => Ok(receipt),
-            dsh::witness::Witnessed::NotOffered { code, reason, .. } => Err(format!("DeepSeek cancel notice refused ({}): {reason}", code.code())),
-            dsh::witness::Witnessed::Unknown { code, .. } => Err(format!("DeepSeek cancel notice uncertain ({}); it is never sent again", code.code())),
-        };
-    }
-    input::submit_task(session, text, attachments)
-}
-
-/// The terminal gate's sentence for a terminal that holds input, for the
-/// Teams tests that answer as the task command does (zerus-63rru.79).
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
-pub(crate) use input::DRAFT as TERMINAL_DRAFT;
-pub(crate) use input::{Continuation, CONVERSATION_GONE};
-pub(crate) fn prepare_task_reply(
-    session: &zerus_replica::SessionKey,
-    dispatch: &str,
-    id: &str,
-    text: &str,
-    attachments: &[Value],
-    continuation: Continuation,
-) -> Result<Value> {
-    local_sessions()?;
-    input::task_reply(session, dispatch, id, text, attachments, continuation)
-}
-pub(crate) fn submit_task_reply(name: &str, request: &Value) -> Result<Value> {
-    input::submit(name, request.to_string().as_bytes(), None)
-}
-/// `submit_task_reply` for an attempt's input: an exact submitted receipt,
-/// a live witness that the payload was never offered, or unknown.
-pub(crate) fn submit_task_reply_witnessed(name: &str, request: &Value) -> input::Submission {
-    input::submit_witnessed(name, request.to_string().as_bytes())
-}
-pub(crate) fn technical_review_notice(
-    name: &str, request: &Value, admit: &dyn Fn() -> std::result::Result<(), String>,
-) -> input::Submission {
-    input::technical_review_notice(name, request.to_string().as_bytes(), admit)
-}
 pub(crate) fn input_receipt(input: &session_ops::Input<'_>) -> Result<ReceiptLookup> {
     input::lookup(input)
 }
-/// The receipt store's answer for `request`, typed (#1519 R2).
-pub(crate) fn task_reply_lookup(name: &str, request: &Value) -> Result<ReceiptLookup> {
-    input::task_reply_lookup(name, request)
-}
-pub(crate) fn task_reply_receipt(name: &str, request: &Value) -> Result<Option<Value>> {
-    input::task_reply_receipt(name, request)
-}
-
-/// Task routing uses saved identity metadata only: no provider inspection,
-/// history, process reconciliation or native API calls for each task row.
-pub(crate) fn task_bindings() -> Result<TaskBindingInventory> {
-    task_binding_inventory_in(&root())
-}
-
 /// How a session command carries the identities it expects (zerus-ucck P3c).
 pub(crate) enum LabelGuard {
     /// It carries none: a label several sessions share is refused at once.
@@ -2155,112 +2106,6 @@ pub(crate) fn session_id_of(name: &str) -> Option<String> {
         .or_else(|| opencode::binding(name).ok())?;
     let id = string(&record, "session_id");
     (session_id::canonical(id) && string(&record, "archive_id").is_empty()).then(|| id.to_owned())
-}
-
-/// The record fields task routing reads (`tasks::sessions`).
-const TASK_BINDING_FIELDS: [&str; 7] =
-    ["name", "run_id", "launch_id", "journal_name", "launch_label", "legacy_shadow", "rename_shadow"];
-
-/// A saved record reduced to [`TASK_BINDING_FIELDS`]. Every other field, such
-/// as up to 128 shell jobs with their full command texts, is skipped while
-/// parsing rather than built into a value.
-struct TaskBinding(serde_json::Map<String, Value>);
-
-impl<'de> serde::Deserialize<'de> for TaskBinding {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> serde::de::Visitor<'de> for Fields {
-            type Value = TaskBinding;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a session record object")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<TaskBinding, A::Error> {
-                let mut row = serde_json::Map::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    if TASK_BINDING_FIELDS.contains(&key.as_str()) {
-                        row.insert(key, map.next_value()?);
-                    } else {
-                        map.next_value::<serde::de::IgnoredAny>()?;
-                    }
-                }
-                Ok(TaskBinding(row))
-            }
-        }
-        deserializer.deserialize_map(Fields)
-    }
-}
-
-pub(crate) struct TaskBindingInventory {
-    pub rows: Vec<Value>,
-    pub complete: bool,
-}
-
-#[cfg(test)]
-pub(crate) fn task_bindings_in(root: &Path) -> Result<Vec<Value>> {
-    Ok(task_binding_inventory_in(root)?.rows)
-}
-
-/// [`task_bindings`] below the state directory `root`. A record that cannot be
-/// read is reported. Any unreadable or disappearing record leaves an incomplete
-/// inventory, so it cannot establish that a name has only one claimant.
-/// One buffer, bounded by the session graph's record limit, serves every
-/// record: a record it indexes also routes tasks.
-fn task_binding_inventory_in(root: &Path) -> Result<TaskBindingInventory> {
-    use std::fs;
-    let limit = session_graph::MAX_RECORD;
-    let mut bytes = Vec::new();
-    let mut rows = Vec::new();
-    let mut complete = true;
-    for name in storage::BINDING_DIRS {
-        let directory = root.join(name);
-        let entries = match fs::read_dir(directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.to_string()),
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                complete = false;
-                continue;
-            };
-            let path = entry.path();
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let hashed = stem.len() == 64 && stem.bytes().all(|c| c.is_ascii_hexdigit());
-            let named = match name { "dsh/bindings" | "opencode/bindings" => hashed, _ => storage::binding_stem(name, stem) };
-            if path.extension().is_none_or(|s| s != "json") || !named { continue; }
-            let row = (|| -> Result<Option<Value>> {
-                let file = match crate::platform::no_follow(fs::OpenOptions::new().read(true)).open(&path) {
-                    Ok(file) => file,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        complete = false;
-                        return Ok(None);
-                    }
-                    Err(error) => return Err(error.to_string()),
-                };
-                let metadata = file.metadata().map_err(|e| e.to_string())?;
-                let too_large = || format!("larger than {} MiB", limit >> 20);
-                if !metadata.is_file() { return Err("not a regular file".into()); }
-                if metadata.len() > limit { return Err(too_large()); }
-                bytes.clear();
-                file.take(limit + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                if bytes.len() as u64 > limit { return Err(too_large()); }
-                // Parser text may quote private record data; report its position only.
-                let TaskBinding(row) = serde_json::from_slice(&bytes)
-                    .map_err(|e| format!("invalid saved binding at line {} column {}", e.line(), e.column()))?;
-                let row = Value::Object(row);
-                Ok((row["rename_shadow"] != true && !string(&row, "name").is_empty() && !string(&row, "run_id").is_empty()).then_some(row))
-            })();
-            match row {
-                Ok(Some(row)) => rows.push(row),
-                Ok(None) => {}
-                Err(error) => {
-                    complete = false;
-                    eprintln!("hgs: cannot read {} for task routing: {error}", path.display());
-                }
-            }
-        }
-    }
-    Ok(TaskBindingInventory { rows, complete })
 }
 
 /// The public CLI already excluded peer routing before allowing a local

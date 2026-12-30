@@ -18,7 +18,7 @@ mod analytics;
 mod approvals;
 #[cfg(feature = "live")]
 mod child_trust;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod catalog_editor;
 // The path-shared child_environment module must use the linked core gate,
 // never a second copy of unix_spawn.rs and its process-local mutex.
@@ -131,31 +131,31 @@ mod startup_log;
 mod claude_gateway;
 #[cfg(all(feature = "live", any(windows, test)))]
 mod startup_note;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_copy_review;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_details;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_recovery;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_editor;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_executor;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_forms;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_settings;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_start;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod task_team;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod team_drawers;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod team_profile_export;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod team_providers;
-#[cfg(feature = "live")]
+#[cfg(all(feature = "live", feature = "bundled-workflows"))]
 mod teams;
 #[cfg(feature = "live")]
 mod terminal;
@@ -290,6 +290,21 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 /// `--build-info`. It then takes the single-instance socket, or hands the
 /// activation to the running instance and returns, and runs the app.
 pub fn run() {
+    // A reduced live build is for isolated qualification. Refuse before
+    // opening profile files or trying to activate an installed instance.
+    #[cfg(all(feature = "live", not(feature = "bundled-workflows")))]
+    if !["HGS_CONFIG_DIR", "HGS_STATE_DIR"].iter().all(|key| {
+        std::env::var_os(key).is_some_and(|path| std::path::Path::new(&path).is_absolute())
+    }) {
+        let args = std::env::args().skip(1).collect::<Vec<_>>();
+        if !matches!(
+            cli::parse(&args),
+            Ok(cli::Command::Help | cli::Command::BuildInfo | cli::Command::Version)
+        ) {
+            eprintln!("zerus-client: this reduced live build requires an isolated home and explicit absolute HGS_CONFIG_DIR and HGS_STATE_DIR paths");
+            std::process::exit(2);
+        }
+    }
     // This local file operation cannot start or activate a desktop instance.
     // Resolve the promoted bundle's actual identity just as the GUI does.
     #[cfg(feature = "live")]
@@ -847,10 +862,13 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                     }
                 }
                 app.manage(speech_settings::SpeechPage::default());
-                app.manage(teams::Teams::new());
-                app.manage(team_drawers::DrawerReader::default());
-                app.manage(team_profile_export::ProfileExporter::default());
-                app.manage(team_providers::ProviderReader::default());
+                #[cfg(feature = "bundled-workflows")]
+                {
+                    app.manage(teams::Teams::new());
+                    app.manage(team_drawers::DrawerReader::default());
+                    app.manage(team_profile_export::ProfileExporter::default());
+                    app.manage(team_providers::ProviderReader::default());
+                }
                 // The Model servers tab and Settings > Model servers.
                 app.manage(model_servers::ModelServers::new(replay));
                 app.manage(termination_cleanup::TerminationCleanup::default());
@@ -894,12 +912,15 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                 app.manage(actions::ArchiveReads::default());
                 app.manage(content_search::Searches::default());
                 app.manage(native_ui::runtime::NativeUi::default());
-                app.manage(task_details::TaskReads::default());
-                app.manage(task_recovery::ArchiveProbe::default());
-                app.manage(task_details::TaskWrites::default());
-                app.manage(task_editor::TaskEditor::default());
-                app.manage(task_forms::TaskForms::default());
-                app.manage(task_start::TaskStarts::default());
+                #[cfg(feature = "bundled-workflows")]
+                {
+                    app.manage(task_details::TaskReads::default());
+                    app.manage(task_recovery::ArchiveProbe::default());
+                    app.manage(task_details::TaskWrites::default());
+                    app.manage(task_editor::TaskEditor::default());
+                    app.manage(task_forms::TaskForms::default());
+                    app.manage(task_start::TaskStarts::default());
+                }
                 app.manage(actions::ActivityReads::default());
                 let local_read_path = dir.join(actions::attention_file(replay));
                 app.manage(match app.state::<commands::AppState>().local_read_capture() {
@@ -1127,6 +1148,7 @@ fn launch(context: tauri::Context<tauri::Wry>, startup: Startup) {
                     },
                 ));
                 // A write mark shows in the composer at once.
+                #[cfg(feature = "bundled-workflows")]
                 app.manage(task_executor::TaskExecutors::start(app.handle()));
                 let composers = app.state::<composer::Composers>();
                 app.state::<actions::Actions>().on_writes(composers.changed_hook());
@@ -1764,9 +1786,90 @@ fn main_commands(
     }
 }
 
+// Build a single Tauri dispatcher. The reduced client does not register
+// commands whose native modules and service routes are absent.
+#[cfg(feature = "live")]
+macro_rules! live_handler {
+    ($($common:tt)*) => {{
+        #[cfg(not(feature = "bundled-workflows"))]
+        {
+            tauri::generate_handler![$($common)*]
+        }
+        #[cfg(feature = "bundled-workflows")]
+        {
+            tauri::generate_handler![
+                $($common)*
+                desktop_service::task_message_inputs::desktop_service_task_message_inputs,
+                desktop_service::task_message_inputs::desktop_service_task_message_input_release,
+                commands::tasks_follow,
+                teams::teams_follow,
+                teams::teams_hidden,
+                teams::teams_tasks_changed,
+                teams::teams_page,
+                teams::teams_phases,
+                teams::observed::teams_observed,
+                team_drawers::teams_drawer_page,
+                team_profile_export::team_profile_export,
+                team_providers::teams_provider_config,
+                teams::team_action,
+                teams::team_action_again,
+                teams::team_intent_dismiss,
+                teams::teams_catalog,
+                catalog_editor::catalog_editor_load,
+                catalog_editor::catalog_editor_validate,
+                catalog_editor::catalog_editor_import,
+                catalog_editor::catalog_editor_import_file,
+                catalog_editor::catalog_editor_export,
+                catalog_editor::catalog_editor_export_template,
+                catalog_editor::catalog_editor_save,
+                catalog_editor::catalog_editor_receipt,
+                teams::teams_template_save,
+                teams::teams_project,
+                teams::teams_base,
+                teams::teams_task_evidence,
+                teams::teams_preview,
+                task_details::task_details,
+                task_details::task_reference,
+                task_details::task_page,
+                task_details::task_classify_review,
+                task_details::task_quick_review,
+                task_details::task_attachment_read,
+                task_details::task_assign,
+                task_recovery::task_executor_archive,
+                task_details::task_board_action,
+                task_details::task_cancel_execution,
+                task_details::task_cancel_attempt,
+                task_start::task_start_open,
+                task_start::task_start,
+                task_start::task_start_release,
+                task_start::task_start_check,
+                task_start::task_start_discard_check,
+                task_executor::task_executor_open,
+                task_executor::task_executor_submit,
+                task_executor::task_executor_release,
+                task_settings::task_settings,
+                task_editor::task_editor_open,
+                task_editor::task_editor_edit,
+                task_editor::task_editor_files,
+                task_editor::task_editor_pick,
+                task_editor::task_editor_submit,
+                task_editor::task_editor_release,
+                task_forms::task_form_open,
+                task_forms::task_form_edit,
+                task_forms::task_form_files,
+                task_forms::task_form_submit,
+                task_forms::task_form_cancel,
+                task_details::task_attachment_open,
+                task_copy_review::task_copy_review,
+                screens::member_models::team_member_models,
+            ]
+        }
+    }};
+}
+
 #[cfg(feature = "live")]
 fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
-    tauri::generate_handler![
+    live_handler![
         extension_link::take_extension_review,
         extension_link::take_session_link,
         commands::start,
@@ -1812,8 +1915,6 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         desktop_service::desktop_service_question_route_activity,
         desktop_service::desktop_service_question_route_child,
         desktop_service::desktop_service_question_route_child_status,
-        desktop_service::task_message_inputs::desktop_service_task_message_inputs,
-        desktop_service::task_message_inputs::desktop_service_task_message_input_release,
         desktop_service::frontend::desktop_service_maintenance_configure,
         desktop_service::frontend::desktop_service_maintenance_configuration,
         desktop_service::frontend::desktop_service_frontend_result,
@@ -1952,46 +2053,8 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         session_folders::session_folder_open,
         session_folders::session_terminal_open,
         actions::inspect_subagent_activity,
-        commands::tasks_follow,
-        teams::teams_follow,
-        teams::teams_hidden,
-        teams::teams_tasks_changed,
-        teams::teams_page,
-        teams::teams_phases,
-        teams::observed::teams_observed,
-        team_drawers::teams_drawer_page,
-        team_profile_export::team_profile_export,
-        team_providers::teams_provider_config,
-        teams::team_action,
-        teams::team_action_again,
-        teams::team_intent_dismiss,
-        teams::teams_catalog,
-        catalog_editor::catalog_editor_load,
-        catalog_editor::catalog_editor_validate,
-        catalog_editor::catalog_editor_import,
-        catalog_editor::catalog_editor_import_file,
-        catalog_editor::catalog_editor_export,
-        catalog_editor::catalog_editor_export_template,
-        catalog_editor::catalog_editor_save,
-        catalog_editor::catalog_editor_receipt,
-        teams::teams_template_save,
-        teams::teams_project,
-        teams::teams_base,
-        teams::teams_task_evidence,
-        teams::teams_preview,
         agy_preview::agy_preview_status,
         agy_preview::agy_preview_set,
-        task_details::task_details,
-        task_details::task_reference,
-        task_details::task_page,
-        task_details::task_classify_review,
-            task_details::task_quick_review,
-        task_details::task_attachment_read,
-        task_details::task_assign,
-        task_recovery::task_executor_archive,
-        task_details::task_board_action,
-        task_details::task_cancel_execution,
-        task_details::task_cancel_attempt,
         model_servers::model_servers_list,
         model_servers::model_server_status,
         model_servers::model_server_up,
@@ -2005,28 +2068,6 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         model_servers::model_server_test,
         model_servers::model_server_test_logs,
         model_servers::model_server_session,
-        task_start::task_start_open,
-        task_start::task_start,
-        task_start::task_start_release,
-        task_start::task_start_check,
-        task_start::task_start_discard_check,
-        task_executor::task_executor_open,
-        task_executor::task_executor_submit,
-        task_executor::task_executor_release,
-        task_settings::task_settings,
-        task_editor::task_editor_open,
-        task_editor::task_editor_edit,
-        task_editor::task_editor_files,
-        task_editor::task_editor_pick,
-        task_editor::task_editor_submit,
-        task_editor::task_editor_release,
-        task_forms::task_form_open,
-        task_forms::task_form_edit,
-        task_forms::task_form_files,
-        task_forms::task_form_submit,
-        task_forms::task_form_cancel,
-        task_details::task_attachment_open,
-        task_copy_review::task_copy_review,
         actions::pending_read_marks,
         actions::queue_read_marks,
         actions::attention_marks,
@@ -2108,7 +2149,6 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         screens::account_edits::account_edit_open,
         screens::account_edits::account_edit_apply,
         screens::account_edits::account_edit_close,
-        screens::member_models::team_member_models,
         screens::account_edits::account_mark_migrate,
         screens::account_edits::setup::account_setup_open,
         screens::account_edits::setup::account_setup_apply,
@@ -2310,6 +2350,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::git_rows,
         commands::follow,
         commands::unfollow,
+        #[cfg(feature = "bundled-workflows")]
         commands::tasks_follow,
         commands::metrics,
         commands::perf_config,

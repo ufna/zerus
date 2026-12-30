@@ -4,7 +4,7 @@ import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { TeamWorkspace } from "./TeamTab";
 import { openTeamNode, setOpenTeamNode } from "./openNode";
-import { teamPlanPreferences } from "../../store/ui";
+import { teamPlanPreferences } from "../../store/teamPlan";
 import type { TeamView } from "../../store/teams";
 import fixture from "./fixtures/lanes-view.json";
 import graphView from "../../../core/src/teams/fixtures/graph-view.json";

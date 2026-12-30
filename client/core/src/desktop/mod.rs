@@ -40,6 +40,7 @@ pub mod creation_worktree;
 pub mod deferred_answer;
 pub mod deferred_send;
 pub mod drain;
+pub mod legacy_handoff;
 pub mod notification_control;
 pub mod notifications;
 pub mod ownership;
@@ -55,10 +56,15 @@ pub mod service;
 /// The resume-then-send leaf's closed wire (zerus-5wmh.66.4.9, slice 3).
 pub mod session_resume;
 pub mod startup;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_message;
+#[cfg(feature = "bundled-workflows")]
 pub mod task_start_reconcile;
+#[cfg(feature = "bundled-workflows")]
 pub mod team_confirmation;
+#[cfg(feature = "bundled-workflows")]
 pub mod team_person;
+#[cfg(feature = "bundled-workflows")]
 pub mod team_person_actions;
 pub mod termination_outcome;
 pub mod ui_requests;

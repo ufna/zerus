@@ -79,3 +79,5 @@ export const agentTeams = {
     });
   },
 } as const;
+
+export const teamWorkspaces = [agentTeams];

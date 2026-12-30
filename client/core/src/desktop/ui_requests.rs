@@ -40,9 +40,11 @@ pub enum Request {
     CreationLaunch {
         intent: Box<super::creation_launch::Intent>,
     },
+    #[cfg(feature = "bundled-workflows")]
     TaskMessage {
         intent: Box<super::task_message::Intent>,
     },
+    #[cfg(feature = "bundled-workflows")]
     TaskMessageInputRelease {
         release: Box<super::task_message::review::Release>,
     },
@@ -61,12 +63,15 @@ pub enum Request {
     DeferredAnswer {
         intent: Box<super::deferred_answer::Intent>,
     },
+    #[cfg(feature = "bundled-workflows")]
     TeamPersonDecide {
         intent: Box<super::team_person::Intent>,
     },
+    #[cfg(feature = "bundled-workflows")]
     TeamPersonPlanPiece {
         piece: Box<super::team_person_actions::Piece>,
     },
+    #[cfg(feature = "bundled-workflows")]
     TeamPersonAction {
         intent: Box<super::team_person_actions::Intent>,
     },
@@ -76,6 +81,7 @@ pub enum Request {
     SessionResume {
         intent: Box<super::session_resume::Intent>,
     },
+    #[cfg(feature = "bundled-workflows")]
     TaskStartReconcile {
         intent: Box<super::task_start_reconcile::Intent>,
     },
@@ -151,6 +157,33 @@ fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     Option::deserialize(d)
 }
 impl Request {
+    fn requires_service(&self) -> bool {
+        match self {
+            Self::CacheMaintenance { .. }
+            | Self::DesktopOwnershipObserve { .. }
+            | Self::InputAcknowledge { .. }
+            | Self::CreationClone { .. }
+            | Self::CreationWorktree { .. }
+            | Self::CreationLaunch { .. }
+            | Self::DeferredSend { .. }
+            | Self::AdvisorComposerInput { .. }
+            | Self::PersonComposerInput { .. }
+            | Self::VerifiedSend { .. }
+            | Self::DeferredAnswer { .. }
+            | Self::CompactToSend { .. }
+            | Self::SessionResume { .. }
+            | Self::TerminationOutcome { .. } => true,
+            #[cfg(feature = "bundled-workflows")]
+            Self::TaskMessage { .. }
+            | Self::TaskMessageInputRelease { .. }
+            | Self::TeamPersonDecide { .. }
+            | Self::TeamPersonPlanPiece { .. }
+            | Self::TeamPersonAction { .. }
+            | Self::TaskStartReconcile { .. } => true,
+            _ => false,
+        }
+    }
+
     pub fn maintenance_configure(
         request_id: String,
         configuration: crate::maintenance::Configuration,
@@ -169,7 +202,9 @@ impl Request {
             Self::CreationClone { intent } => &intent.clone_request_id,
             Self::CreationWorktree { intent } => &intent.worktree_request_id,
             Self::CreationLaunch { intent } => &intent.launch_id,
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessage { intent } => &intent.request_id,
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessageInputRelease { release } => &release.release_id,
             Self::DeferredSend { intent } => &intent.request_id,
             Self::AdvisorComposerInput { intent } | Self::PersonComposerInput { intent } => {
@@ -177,11 +212,15 @@ impl Request {
             }
             Self::VerifiedSend { intent } => &intent.send.request_id,
             Self::DeferredAnswer { intent } => &intent.request_id,
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonDecide { intent } => &intent.plan.request_id,
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonPlanPiece { piece } => &piece.request_id,
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonAction { intent } => &intent.plan.request_id,
             Self::CompactToSend { intent } => &intent.request_id,
             Self::SessionResume { intent } => &intent.request_id,
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskStartReconcile { intent } => &intent.reconcile_id,
             Self::TerminationOutcome { intent } => &intent.request_id,
             Self::NotificationControl { control, .. } => control.request_id(),
@@ -204,18 +243,24 @@ impl Request {
             Self::CreationClone { .. } => "creation_clone",
             Self::CreationWorktree { .. } => "creation_worktree",
             Self::CreationLaunch { .. } => "creation_launch",
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessage { .. } => "task_message",
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessageInputRelease { .. } => "task_message_input_release",
             Self::DeferredSend { .. } => "deferred_send",
             Self::AdvisorComposerInput { .. } => "advisor_composer_input",
             Self::PersonComposerInput { .. } => "person_composer_input",
             Self::VerifiedSend { .. } => "verified_send",
             Self::DeferredAnswer { .. } => "deferred_answer",
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonDecide { .. } => "team_person_decide",
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonPlanPiece { .. } => "team_person_plan_piece",
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonAction { .. } => "team_person_action",
             Self::CompactToSend { .. } => "compact_to_send",
             Self::SessionResume { .. } => "session_resume",
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskStartReconcile { .. } => "task_start_reconcile",
             Self::TerminationOutcome { .. } => "termination_outcome",
             Self::NotificationControl { control, .. } => control.operation(),
@@ -238,18 +283,24 @@ impl Request {
             Self::CreationClone { intent } => intent.as_ref().clone().verify().is_ok(),
             Self::CreationWorktree { intent } => intent.as_ref().clone().verify().is_ok(),
             Self::CreationLaunch { intent } => intent.as_ref().clone().verify().is_ok(),
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessage { intent } => intent.as_ref().clone().verify().is_ok(),
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskMessageInputRelease { release } => release.valid(),
             Self::DeferredSend { intent } => intent.as_ref().clone().verify().is_ok(),
             Self::AdvisorComposerInput { intent } => intent.valid(),
             Self::PersonComposerInput { intent } => intent.valid_person_input(),
             Self::VerifiedSend { intent } => intent.valid(),
             Self::DeferredAnswer { intent } => intent.as_ref().clone().verify().is_ok(),
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonDecide { intent } => intent.valid(),
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonPlanPiece { piece } => piece.valid(),
+            #[cfg(feature = "bundled-workflows")]
             Self::TeamPersonAction { intent } => intent.valid(),
             Self::CompactToSend { intent } => intent.as_ref().clone().verify().is_ok(),
             Self::SessionResume { intent } => intent.as_ref().clone().verify().is_ok(),
+            #[cfg(feature = "bundled-workflows")]
             Self::TaskStartReconcile { intent } => intent.as_ref().clone().verify().is_ok(),
             Self::TerminationOutcome { intent } => intent.valid(),
             Self::NotificationControl { scope, control } => scope.valid() && control.valid(),
@@ -430,29 +481,7 @@ impl Cache {
             if ownership_mode != Some(action.mode()) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-        } else if matches!(
-            envelope.request,
-            Request::CacheMaintenance { .. }
-                | Request::DesktopOwnershipObserve { .. }
-                | Request::InputAcknowledge { .. }
-                | Request::CreationClone { .. }
-                | Request::CreationWorktree { .. }
-                | Request::CreationLaunch { .. }
-                | Request::TaskMessage { .. }
-                | Request::TaskMessageInputRelease { .. }
-                | Request::DeferredSend { .. }
-                | Request::AdvisorComposerInput { .. }
-                | Request::PersonComposerInput { .. }
-                | Request::VerifiedSend { .. }
-                | Request::DeferredAnswer { .. }
-                | Request::TeamPersonDecide { .. }
-                | Request::TeamPersonPlanPiece { .. }
-                | Request::TeamPersonAction { .. }
-                | Request::CompactToSend { .. }
-                | Request::SessionResume { .. }
-                | Request::TaskStartReconcile { .. }
-                | Request::TerminationOutcome { .. }
-        ) {
+        } else if envelope.request.requires_service() {
             if ownership_mode != Some(super::ownership::Mode::Service) {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
@@ -608,6 +637,7 @@ impl Responder {
                 }
                 Some(super::ownership::Mode::Service)
             }
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskStartReconcile { intent } => {
                 if self.ownership_mode.get() != Some(&super::ownership::Mode::Service)
                     || self.configuration.get() != Some(&intent.scope.configuration)
@@ -642,6 +672,7 @@ impl Responder {
                 }
                 Some(super::ownership::Mode::Service)
             }
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskMessage { intent } => {
                 if self.ownership_mode.get() != Some(&super::ownership::Mode::Service)
                     || self.configuration.get() != Some(&intent.scope.configuration)
@@ -650,6 +681,7 @@ impl Responder {
                 }
                 Some(super::ownership::Mode::Service)
             }
+            #[cfg(feature = "bundled-workflows")]
             Request::TaskMessageInputRelease { release } => {
                 if self.ownership_mode.get() != Some(&super::ownership::Mode::Service)
                     || self.configuration.get() != Some(&release.scope.configuration)
@@ -690,6 +722,7 @@ impl Responder {
                 }
                 Some(super::ownership::Mode::Service)
             }
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonDecide { intent } => {
                 if self.ownership_mode.get() != Some(&super::ownership::Mode::Service)
                     || self.configuration.get() != Some(&intent.scope.configuration)
@@ -698,6 +731,7 @@ impl Responder {
                 }
                 Some(super::ownership::Mode::Service)
             }
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonAction { intent } => {
                 if self.ownership_mode.get() != Some(&super::ownership::Mode::Service)
                     || self.configuration.get() != Some(&intent.scope.configuration)
@@ -706,6 +740,7 @@ impl Responder {
                 }
                 Some(super::ownership::Mode::Service)
             }
+            #[cfg(feature = "bundled-workflows")]
             Request::TeamPersonPlanPiece { piece } => {
                 if self.ownership_mode.get() != Some(&super::ownership::Mode::Service)
                     || self.configuration.get() != Some(&piece.scope.configuration)
@@ -1214,6 +1249,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-workflows")]
     #[test]
     fn task_start_reconcile_keeps_its_original_body_and_cached_service_mode() {
         use crate::desktop::ownership::Mode;
@@ -1252,6 +1288,7 @@ mod tests {
         assert!(serde_json::from_value::<Request>(request).is_err());
     }
 
+    #[cfg(feature = "bundled-workflows")]
     #[test]
     fn task_message_responder_requires_cached_service_mode_and_the_same_configuration() {
         const CASE: &str = "desktop::ui_requests::tests::task_message_responder_requires_cached_service_mode_and_the_same_configuration";
@@ -1333,6 +1370,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-workflows")]
     #[test]
     fn task_message_input_release_responder_requires_cached_service_mode_and_the_same_configuration(
     ) {
@@ -1759,6 +1797,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "bundled-workflows")]
     #[test]
     fn task_start_native_responder_uses_its_cached_configuration_and_mode() {
         const CASE: &str = "desktop::ui_requests::tests::task_start_native_responder_uses_its_cached_configuration_and_mode";

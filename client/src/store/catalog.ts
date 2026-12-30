@@ -1,7 +1,7 @@
 import { reportedSpeed } from "../ui/sessions/speed";
 import { batch, createMemo, createSignal, untrack } from "solid-js";
 import { createCatalogParents } from "./catalogParents";
-import { createTaskTargets } from "./taskTargets";
+import { createSessionTargets } from "./sessionTargets";
 import { checkTerminalReplacement, saveTerminal, terminalParent } from "./discovered";
 import { applyMachines, machineCards } from "./machines";
 import { createStore, produce, reconcile, unwrap } from "solid-js/store";
@@ -282,7 +282,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
   // different batches).
   const replaced = new Map<string, { id: string; at: number }>();
   const replacedListeners = new Set<(oldId: string, newId: string) => void>();
-  const taskTargets = createTaskTargets();
+  const sessionTargets = createSessionTargets();
   // Current named rows, for an upsert/removal split in either arrival order.
   const currentNames = new Map<string, Set<string>>();
   // Marks also cover archived rows. Keep them out of successor matching.
@@ -485,7 +485,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     }
     const previous = unwrap(catalog.rows[id]);
     updateUnread(unreadKey(previous), unreadKey(next));
-    taskTargets.update(previous, next);
+    sessionTargets.update(previous, next);
     checkTerminalReplacement(previous, next);
     parents.update(previous, next);
     if (previous && densityListeners.size) {
@@ -624,7 +624,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
       if (gone.size || fresh.length) {
         for (const id of gone) {
           updateUnread(unreadKey(unwrap(catalog.rows[id])));
-          taskTargets.update(unwrap(catalog.rows[id]), undefined);
+          sessionTargets.update(unwrap(catalog.rows[id]), undefined);
           parents.update(unwrap(catalog.rows[id]), undefined);
           forgetCurrent(id, catalog.rows[id]);
           appearedAfter.delete(id);
@@ -765,11 +765,11 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     return true;
   }
 
-  return { catalog, setTerminalParent, orderChange, lookupParent: parents.lookup, sectionDensity, taskTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, visitCandidates, sessionRowId, gitInterests: git.interests, restoreGit: git.restore };
+  return { catalog, setTerminalParent, orderChange, lookupParent: parents.lookup, sectionDensity, sessionTargets, activityTarget, applyBatch, onReplaced, setDraftKeys, hasDraftKey: (key: string) => drafts.has(key), revision, plainRows, plainComputers, visitCandidates, sessionRowId, gitInterests: git.interests, restoreGit: git.restore };
 }
 
 /** The app's catalog. Tests build their own with `createCatalog`. */
-export const { catalog, setTerminalParent, orderChange, lookupParent, sectionDensity, taskTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, visitCandidates, sessionRowId, gitInterests, restoreGit } = createCatalog(appMarks, applyMachines);
+export const { catalog, setTerminalParent, orderChange, lookupParent, sectionDensity, sessionTargets, activityTarget, revision, applyBatch, onReplaced, setDraftKeys, hasDraftKey, plainRows, plainComputers, visitCandidates, sessionRowId, gitInterests, restoreGit } = createCatalog(appMarks, applyMachines);
 
 // Membership changes replace order. Existing rows reconcile in place, so
 // consumers still get reactive rows without a signal per array slot and id.

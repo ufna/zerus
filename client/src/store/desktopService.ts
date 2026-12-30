@@ -1,3 +1,4 @@
+import { bundledWorkflows } from "../extensions/bundledWorkflows";
 import { batch, createEffect, createRoot, createSignal, on, untrack } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import type { DesktopService, NotificationOwnership, ModeReview, FirstChoiceOffer } from "../types";
@@ -616,7 +617,7 @@ export function ownershipNotice(view: NotificationOwnership | undefined): string
 
 /** Held task message copies the service reports for review; only a connected status counts. */
 export function heldInputsNotice(state: DesktopService | undefined): string {
-  const held = state?.connected ? state.task_message_inputs : undefined;
+  const held = bundledWorkflows && state?.connected ? state.task_message_inputs : undefined;
   if (!held || !(held.review > 0)) return "";
   return held.full
     ? tr("Large task messages are paused: some held message copies need review.")

@@ -274,8 +274,8 @@ fn only_the_team_route_reaches_the_conversation_comparison() {
         [
             "extensions/agent-teams/tasks/delivery/mod.rs",
             "extensions/agent-teams/tasks/delivery/tests.rs",
-            "src/state/input.rs",
-            "src/state/mod.rs"
+            "src/state/input/task_delivery.rs",
+            "src/state/task_delivery.rs"
         ],
         "{found:?}"
     );
@@ -283,7 +283,7 @@ fn only_the_team_route_reaches_the_conversation_comparison() {
         "team-deliver's two base renders and two continuation preparations");
     // A cancel notice has no dispatch to compare; it selects only the
     // hosted preparation branch and cannot continue a task's old dispatch.
-    assert!(include_str!("../../../../src/state/mod.rs").contains("input::task_reply(session, \"\", &uuid::Uuid::new_v4().to_string()"));
+    assert!(include_str!("../../../../src/state/task_delivery.rs").split_whitespace().collect::<String>().contains("input::task_reply(session,\"\",&uuid::Uuid::new_v4().to_string()"));
 }
 
 #[test]

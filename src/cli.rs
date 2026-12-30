@@ -672,11 +672,17 @@ fn unix_only_usage(line: &str) -> bool {
         return true;
     }
     if [
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::team_person::HELP_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::team_person_actions::HELP_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::team_person_actions::PLACEMENT_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::team_person_actions::NEW_TASK_ROUTE_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::team_person_actions::LEAD_CONTACT_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::task_start_reconcile::HELP_MARKER,
         zerus_client_core::worktree_programs::custody::HELP_MARKER,
         zerus_client_core::worktree_programs::presentation::HELP_MARKER,
@@ -742,8 +748,11 @@ fn advertised(usage: Cow<'static, str>, platform: &str) -> Cow<'static, str> {
     let local_actions = [
         zerus_client_core::desktop::creation_clone::HELP_MARKER,
         zerus_client_core::desktop::creation_launch::HELP_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::task_message::HELP_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::task_message::REFERENCE_HELP_MARKER,
+        #[cfg(feature = "bundled-workflows")]
         zerus_client_core::desktop::task_message::review::HELP_MARKER,
         zerus_client_core::desktop::creation_worktree::HELP_MARKER,
         zerus_client_core::desktop::creation_worktree::CONTROL_HELP_MARKER,

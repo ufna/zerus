@@ -52,3 +52,5 @@ export const taskWorkspace = {
     <Show when={taskCancellation()}><Suspense><TaskCancelDialog /></Suspense></Show>
   </>,
 } as const;
+
+export const taskWorkspaces = [taskWorkspace];

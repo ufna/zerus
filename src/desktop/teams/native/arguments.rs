@@ -67,5 +67,18 @@ pub(super) fn launch(plan: &Plan, tree: &Worktree) -> Result<Vec<String>> {
     Ok(args)
 }
 pub(super) fn usage(data: &Value, agent: &str, id: &str) -> Result<AccountUsage> {
-    crate::accounts::priority::usage(data, agent, id).map_err(invalid)
+    let usage = crate::accounts::priority::usage(data, agent, id).map_err(invalid)?;
+    Ok(AccountUsage {
+        id: id.into(),
+        agent: agent.into(),
+        signed_in: usage.signed_in,
+        windows: usage
+            .windows
+            .into_iter()
+            .map(|w| zerus_team_plan::accounts::UsageWindow {
+                used_percent: w.used_percent,
+                resets_at: w.resets_at,
+            })
+            .collect(),
+    })
 }

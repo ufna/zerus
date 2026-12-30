@@ -6124,6 +6124,7 @@
   "Show the Tokens tab in Analytics. Turning it off keeps collection and history unchanged.": "Показывать вкладку «Токены» в аналитике. Отключение не меняет сбор данных и историю.",
   "Show the goal in Plan & agents and its shortcut in Activity. The agent keeps working toward the goal.": "Показывать цель в панели «План и агенты» и ссылку на неё в «Активности». Агент продолжит работать над целью, даже если её скрыть.",
   "Show the sessions in this folder": "Показать сессии в этой папке",
+  "Show the steps reported by the agent in Plan & agents.": "Показывать шаги плана, которые передаёт агент, в панели «План и агенты».",
   "Show the steps reported by the agent in Plan & agents. The Tasks board stays available.": "Показывать шаги плана, которые передаёт агент, в панели «План и агенты». Доска задач остаётся доступной.",
   "Show this account on session cards": "Показывать значок на карточках сессий",
   "Show tool activity and collapsed reasoning alongside messages.": "Показывать вызовы инструментов и свёрнутые рассуждения вместе с сообщениями.",

@@ -3,7 +3,7 @@
 import { For, Show, createEffect, createMemo, createSignal, on } from "solid-js";
 import { tr } from "../../i18n";
 import type { TeamView } from "../../store/teams";
-import { teamPlanPreferences } from "../../store/ui";
+import { teamPlanPreferences } from "../../store/teamPlan";
 import { Icon } from "../lib/icons";
 import { RoleChip, StageChip, TeamAgent } from "./TeamChips";
 import { memberStatus } from "./team-model";

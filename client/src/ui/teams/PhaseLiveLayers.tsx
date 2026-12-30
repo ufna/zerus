@@ -1,7 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { tr } from "../../i18n";
-import { teamPlanPreferences } from "../../store/ui";
-import { sectionCollapsed } from "../../store/teamPlan";
+import { teamPlanPreferences, sectionCollapsed } from "../../store/teamPlan";
 import { openTeamTask } from "./team-task-navigation";
 import type { PhaseDraft, PhaseLiveNode, PhaseNodeSnapshot } from "../../store/team-phases";
 import type { TeamCard } from "../../store/teams";

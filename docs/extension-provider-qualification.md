@@ -89,61 +89,52 @@ work unchanged. A retry of an already accepted result must match exactly.
 
 ## What survives removal of the two implementations?
 
-The CLI has a build-only qualification mode. Distribution builds, installers
-and in-crate Rust tests use the default `bundled-workflows` feature. Never
-install the reduced binary or point it at a live home. It refuses to own
-the desktop service or synchronize a swarm. Its replica handshake reports
-unavailability so a peer cannot treat the missing writer as an empty store.
-The private task routing worker and Teams archive repair are unavailable.
-Ordinary archive refresh and the process checks behind send diagnostics
-and OpenCode still work. Shared types, offline package authoring, native
-session checks and legacy custody data remain in this build.
-Unused helpers can produce compiler warnings in this build.
+The CLI, client core and live Tauri desktop have a build-only qualification
+mode. Distribution builds, installers and the CLI's in-crate Rust tests use
+the default `bundled-workflows` feature. **Never install the qualification
+binaries or open a real profile with them.** Use a disposable home, XDG
+directories, terminal socket directory and private session bus, explicit
+absolute `HGS_CONFIG_DIR` and `HGS_STATE_DIR`, no peers and the matching CLI.
+The reduced desktop requires absolute CLI config and state directories.
+It still searches PATH for the executable. Pass `--hgs "$core"` explicitly
+for a window test. The directory check alone does not isolate a profile.
 
-On Linux, use a clean checkout, a recent desktop and a reusable Cargo
-target directory. The following test copies only committed files. The
-temporary binary name keeps Cargo from replacing a normal debug CLI.
+On Linux, use a clean checkout, an installed regular CLI and desktop,
+the normal desktop build dependencies, `npm ci` in `client` and a reusable
+Cargo target directory. Run from the repository root.
 
 ```bash
-set -euo pipefail
-root=$PWD
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/target}"
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-git archive HEAD -- . ':(top,exclude)src/teams' ':(top,exclude)src/desktop/teams' \
-  ':(top,exclude)src/approval_log/team.rs' ':(top,exclude)src/approval_log/team' \
-  ':(top,exclude)extensions/tasks/cli' ':(top,exclude)extensions/agent-teams' \
-  ':(top,exclude)src/state/task_binding_index.rs' ':(top,exclude)src/state/task_reconcile.rs' \
-  ':(top,exclude)src/state/input/task_refusal.rs' ':(top,exclude)src/state/input/task_refusal' \
-  ':(top,exclude)src/state/archive_catalog/teams.rs' ':(top,exclude)src/state/archive_catalog/teams' \
-  | tar -xf - -C "$scratch"
-(
-  cd "$scratch"
-  sed -i '/^\[\[bin\]\]$/{n;s/^name = "hgs"$/name = "hgs-core-qualification"/;}' Cargo.toml
-  cargo tree --locked --no-default-features --prefix none > "$scratch/depends"
-  if grep -q '^zerus-mobile-task-edit ' "$scratch/depends"; then exit 1; fi
-  cargo build --locked --no-default-features --bin hgs-core-qualification
-)
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+bash scripts/extensions/qualify_workflows.sh
 core="$CARGO_TARGET_DIR/debug/hgs-core-qualification"
-python3 -B scripts/extensions/qualify_cli.py --hgs "$core"
-(cd tests && HGS_TEST_BIN="$core" python3 -B -m unittest test_child_startup.ChildStartup)
-for cli in "$core" "$HOME/.local/bin/hgs"; do
-  python3 -B scripts/extensions/teams_benchmark.py --hgs "$cli" \
-    --desktop "$HOME/.local/bin/hgs-tray" > "$scratch/$(basename "$cli").json"
-done
-cmp "$scratch/hgs-core-qualification.json" "$scratch/hgs.json"
-(cd client && npm exec -- vitest run src/ui/providers)
+(cd client && npm exec -- vitest run src/ui/providers src/extensions/workflows)
 ```
 
-The CLI test checks command discovery, forwarding refusals, service startup,
-replication, the watch handshake and package validation. The isolated child
-suite exercises the ordinary delegated folder and hook policy and its audit
-without the team service. The trace compares
-two packages with different return paths. The UI test bundles the actual
-provider surface separately and checks its emitted imports, selection and
-command recovery. The shipping desktop still links Tasks and Teams. These
-checks do not qualify an unattended worker, replace the desktop background
-service or remove the built-in products from a distribution.
+The [script](../scripts/extensions/qualify_workflows.sh) archives HEAD
+without the two providers, their command handlers, task delivery and
+routing, task control ledgers, team observation, client models, screens,
+stores and IPC adapters.
+Cargo still resolves optional manifests. The missing planner, task board
+and mobile task editor contain only a compile error in this copy. The script
+compares both dependency graphs, including video, then builds a CLI and a
+live desktop with packaged assets. The Vite opt-out applies only to builds.
+The native packager checks that both halves agree. Never pair a reduced
+native client with the ordinary development server.
+
+The CLI checks cover discovery, forwarding, service refusal, swarm refusal,
+watch, package validation and child startup. The two pairs run the same
+data-package trace using each desktop as its CLI's local package helper.
+A matching trace covers those package operations. Opening a window,
+exercising a provider view and running an independent scheduler are separate
+tests. Unused shared Rust helpers can produce warnings in qualification.
+
+The reduced CLI refuses to own or migrate the desktop service store or
+synchronize a swarm. Its replica handshake reports unavailability. It keeps
+ordinary archive refresh, account evidence, native session checks, data
+packages and compatibility readers. The retired package archive decoder
+`zerus-team-planner` is separate from the live `zerus-team-plan` engine.
+There is no in-place conversion of stored tasks or takeover of an active
+writer. Distribution builds retain both products.
 
 ## Native session operator
 

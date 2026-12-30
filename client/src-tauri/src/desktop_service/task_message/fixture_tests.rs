@@ -1,48 +1,12 @@
 //! The send path past the capability probe, against the real service fixture
 //! with a fake `hgs` that records every task message request.
 use super::*;
-use crate::desktop_service::{
-    frontend::tests::native::{responder, CacheServer},
-    tests::{eventually, Fixture},
-};
+use crate::desktop_service::tests::{connected, private_case, Fixture};
 use std::sync::atomic::AtomicUsize;
 use zerus_client_core::tasks_write::{input_digest, message_input, message_intent};
 
 const TASK: &str = "11111111-1111-4111-8111-111111111111";
 
-pub(in crate::desktop_service) fn private_case(case: &'static str) -> bool {
-    const MARKER: &str = "ZERUS_TASK_MESSAGE_CASE";
-    if std::env::var(MARKER).as_deref() == Ok(case) {
-        return true;
-    }
-    let _process = crate::PROCESS_TREE.read().unwrap();
-    let invocation = zerus_client_core::Invocation {
-        args: ["--exact", case, "--nocapture", "--test-threads=1"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-        stdin: None,
-        timeout: Duration::from_secs(60),
-        request_id: None,
-    };
-    match zerus_client_core::run::run_without(
-        &std::env::current_exe().unwrap(),
-        &invocation,
-        &[(MARKER, case)],
-        &["HGS_SESSION", "HGS_RUN_ID"],
-        64 << 10,
-    )
-    .unwrap()
-    {
-        zerus_client_core::Exit::Code {
-            code,
-            stdout,
-            stderr,
-        } => assert_eq!(code, 0, "{}\n{stderr}", String::from_utf8_lossy(&stdout)),
-        other => panic!("{other:?}"),
-    }
-    false
-}
 fn fixture(config: Value) -> Fixture {
     let f = Fixture::new(config);
     std::fs::remove_file(f.0.join("hgs")).unwrap();
@@ -72,18 +36,6 @@ fn count(root: &std::path::Path, op: &str) -> usize {
         .iter()
         .filter(|c| c["value"]["request"]["op"] == op || c["value"]["op"] == op)
         .count()
-}
-pub(in crate::desktop_service) async fn connected(f: &Fixture) -> (Arc<Service>, CacheServer) {
-    let responder = responder();
-    assert!(responder
-        .configure_ownership_mode_once(zerus_client_core::desktop::ownership::Mode::Service));
-    let cache = CacheServer::start(&f.0, responder.clone());
-    let (service, _) = f.start_with_responder(true, Some(responder));
-    eventually("task message service connected", || {
-        service.snapshot().connected
-    })
-    .await;
-    (service, cache)
 }
 /// A canonical record with one attachment of `size` raw bytes.
 fn with_attachment(size: usize) -> Value {
