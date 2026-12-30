@@ -300,15 +300,15 @@ impl Pump {
 
     /// Queues one change and wakes a parked `take`.
     pub fn push(&self, change: Change) {
-        self.push_catalog(change, false);
+        let mut inner = self.lock();
+        inner.publish(change);
+        self.wake(inner);
     }
 
     pub(crate) fn push_catalog(&self, change: Change, journal: bool) {
         let mut inner = self.lock();
-        if journal {
-            if let Change::Upsert { computer, key, .. } = &change {
-                inner.coalescer.prefer_journal_row(computer, key);
-            }
+        if let Change::Upsert { computer, key, .. } = &change {
+            inner.coalescer.hint_catalog_row(computer, key, journal);
         }
         inner.publish(change);
         self.wake(inner);
