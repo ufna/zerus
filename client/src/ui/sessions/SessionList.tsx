@@ -22,15 +22,16 @@ import { rowFolderEntry } from "../../store/sessionFolders";
 import { groupOf } from "../../store/organization";
 import { taskDragOver, taskDrop } from "../../store/taskAssignment";
 import { For, Show, Suspense, batch, createMemo, createEffect, createSignal, lazy, on, onCleanup } from "solid-js";
+import { revealTail } from "./reveal-tail";
 import { anchoredTop, listViewport, revealedTop } from "./list-viewport";
 import { Icon } from "../lib/icons";
 import { tr, trNoop } from "../../i18n";
-import { listRows, hasParents, listedSessionIgnoringCollapse, membersByGroup, listParts, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
+import { listRows, heldNeighbours, holdRevealTail, hasParents, listedSessionIgnoringCollapse, membersByGroup, listParts, shownSummary, machineChoices, projectChoices, filterCounts as counts, pickerCounts, hiddenFormerParentKey, setHiddenFormerParentKey, type Container, type Row } from "./model";
 import { parentBadgeText,
   SessionCard, ChildCard, CompactCard, ContainerCard, teamSummary, AgentBadge, AdvisorMark, StatusBadge, badgeKind, statusCaption, stripCaption,
   emphasis, childStatus, captionText, openCodeAvailabilityCaption, refusalCaption, gitTitle, gitTooltip, paletteIndex, folderOf, ProviderGlyph,
 } from "./SessionCard";
-import { agentKind, catalog, computerConnected, computerFresh, computerOffline, sessionRowId } from "../../store/catalog";
+import { agentKind, catalog, catalogFilling, computerConnected, computerFresh, computerOffline, sessionRowId } from "../../store/catalog";
 import { desktopService, serviceRepairAvailable } from "../../store/desktopService";
 import { servicePausedEmpty } from "../components/DesktopServiceStatus";
 import { CleanupReviewButton } from "../screens/CleanupChip";
@@ -574,16 +575,23 @@ function useRows(strip: boolean) {
   const measured = createMemo(() => measure(parts()));
   const dimensions = createMemo(measured, undefined, { equals: sameLayout });
   const scope = createMemo(() => JSON.stringify([stateFilter(), machineFilter(), projectFilter(), [...accountFilterSet()], speedFilter(), folderFilter(), search().trim()]));
-  const viewport = listViewport(dimensions);
+  const releaseTail = () => holdRevealTail();
+  const viewport = listViewport(dimensions, strip ? undefined : releaseTail);
+  if (!strip) {
+    onCleanup(releaseTail);
+    createEffect(() => { if (dragItem() || stripMode()) releaseTail(); });
+  }
   let restoreOffset: number | undefined;
   let revealed: { key: string; top: number; loading: boolean } | undefined;
   const loading = (key: string) => {
     const row = catalog.rows[key];
-    return !!row && catalog.computers[row.computer]?.status === "reconnecting";
+    return !!row && catalogFilling(row.computer);
   };
   function reveal(key: string, index: number) {
     viewport.scrollToIndex(index, { align: "auto" });
     revealed = { key, top: viewport.offset(), loading: loading(key) };
+    if (!strip) holdRevealTail(revealed.loading && !dragItem() && !stripMode()
+      ? revealTail(measured(), parts(), index, revealed.top) : undefined);
   }
   createEffect(() => {
     const key = selectedKey();
@@ -593,7 +601,7 @@ function useRows(strip: boolean) {
   });
   // Capture from the old layout before changing the spacer.
   // WebKit can otherwise drop its anchor when an insert and removal share a batch.
-  const layout = createMemo(on([dimensions, scope], ([next, scope], previous): ReturnType<typeof dimensions> => {
+  const layout = createMemo(on([dimensions, scope, heldNeighbours], ([next, scope], previous): ReturnType<typeof dimensions> => {
     restoreOffset = undefined;
     play = undefined;
     if (!previous || previous[1] !== scope) { revealed = undefined; viewport.resetBuffer(); motion.cancel(); return next; }
@@ -606,7 +614,16 @@ function useRows(strip: boolean) {
     if ((el.scrollTop > 0 || revealed) && stateFilter() !== "archived") {
       // Only the explicit reveal owns an anchor. Any intervening scroll
       // or navigation gives control back to the ordinary visible neighbours.
-      if (revealed && revealed.key === selectedKey() && revealed.top === el.scrollTop) {
+      const selected = selectedKey();
+      if (selected && previous[2]?.includes(selected)) {
+        // Clicking a temporary neighbour returns it to its real rank. Keep
+        // the clicked card under the pointer through that same commit.
+        const from = old.get(selected), to = next.get(selected);
+        if (from !== undefined && to !== undefined) {
+          restoreOffset = Math.max(0, Math.min(next.total - el.clientHeight, el.scrollTop + next.start(to) - old.start(from)));
+        }
+        revealed = undefined;
+      } else if (revealed && revealed.key === selected && revealed.top === el.scrollTop) {
         restoreOffset = revealedTop(old, next, el.scrollTop, el.clientHeight, revealed.key, revealed.loading);
       }
       if (restoreOffset === undefined) {

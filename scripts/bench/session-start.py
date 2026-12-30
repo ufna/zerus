@@ -107,6 +107,11 @@ def visible_neighbours(sample):
             or sample["otherProject"] > sample["entered"]
             or (not sample["changed"] and sample["entered"])):
         raise RuntimeError("Invalid visible neighbour counters")
+    if "held" in sample or "loading" in sample:
+        held, loading = sample.get("held"), sample.get("loading")
+        if type(held) is not int or type(loading) is not int or not 0 <= held <= loading <= sample["frames"]:
+            raise RuntimeError("Invalid project tail counters")
+        fields += ("held", "loading")
     return {k: sample[k] for k in fields}
 
 
@@ -178,6 +183,20 @@ def window_signal(event, result, state, expected):
     raise RuntimeError("Unexpected pre-launch window signal")
 
 
+def cold_layout(root):
+    """Remove only the previous window's rank file in the disposable fixture."""
+    base = root / ("Library/Application Support" if sys.platform == "darwin" else ".local/share")
+    removed = 0
+    for bundle in ("com.hgdev.hgs-tray", "com.hgdev.hgs-tray.local", "dev.zerus.next"):
+        path = base / bundle / "organization-layout.json"
+        if path.exists():
+            if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink():
+                raise RuntimeError("Layout outside the disposable home")
+            path.unlink()
+            removed += 1
+    return removed
+
+
 def window(args, fixture, tag, count, client):
     if not client:
         return nullcontext((None, None))
@@ -237,6 +256,8 @@ def trial(args, fixture, db, index, children, seen, number, token, reports, tag)
         if control_turn(number):
             client = args.control_gui
         result["client"] = "control" if client == args.control_gui else "candidate"
+    if args.cold_layout:
+        result["removed_layouts"] = cold_layout(fixture.root)
     with window(args, fixture, tag, count, client) as (gui, messages), ThreadPoolExecutor(1) as pool:
         if gui:
             result["window_state"] = args.window_state
@@ -441,6 +462,8 @@ def main():
     control.add_argument("--control-gui", type=Path,
                          help="Alternate two client builds against one warm service (8 or 16 rounds)")
     parser.add_argument("--gui", type=Path)
+    parser.add_argument("--cold-layout", action="store_true",
+                        help="Start each window without saved ranks in the private home")
     parser.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
     parser.add_argument("--isolated-presence", action="store_true",
                         help="Simulate presence writes in the indexed worker's private directory")
@@ -454,6 +477,8 @@ def main():
     parser.add_argument("--hold-receipt-ms", type=int, default=0,
                         help="Withhold the fixture receipt until this long after the idle binding appears")
     args = parser.parse_args()
+    if args.cold_layout and not args.gui:
+        parser.error("--cold-layout requires --gui")
     if args.window_state != "delay" and not args.gui:
         parser.error("--window-state requires --gui")
     if not 0 <= args.settle <= 120:

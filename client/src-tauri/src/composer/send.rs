@@ -6211,6 +6211,7 @@ pub(crate) mod tests {
         *lock(&fake.online) = false;
         c.observe(&Batch {
             computers: vec![zerus_client_core::ComputerOut {
+                catalog_pending: false,
                 computer: ComputerId::from("studio"),
                 status: "reconnecting".into(),
                 attempt: 1,

@@ -33,6 +33,8 @@ export interface ComputerState {
   id: ComputerId;
   /** probing, unsupported, live, polled, reconnecting or ended. */
   status: string;
+  /** The transport is live, but the renderer still has catalog pages to receive. */
+  catalogPending?: boolean;
   /** Restart attempt while reconnecting. */
   attempt: number;
   /** This app's own supervisor's restart schedule, anchored on arrival. */
@@ -527,7 +529,7 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
     batch(() => {
       for (const c of b.computers) {
         const retry = c.status === "ended" ? undefined : catalog.computers[c.computer]?.retry;
-        setCatalog("computers", c.computer, { id: c.computer, status: c.status, attempt: c.attempt ?? 0, retry });
+        setCatalog("computers", c.computer, { id: c.computer, status: c.status, attempt: c.attempt ?? 0, catalogPending: c.catalog_pending, retry });
       }
       const arrived = performance.now();
       for (const r of b.retries ?? []) {
@@ -809,6 +811,12 @@ export function firstComputerRows(state: CatalogState, change: typeof orderChang
 export function computerOffline(computer: ComputerId): boolean {
   const status = catalog.computers[computer]?.status;
   return status === "reconnecting" || status === "ended";
+}
+
+/** Presentation only. Connection and freshness checks are independent. */
+export function catalogFilling(computer: ComputerId): boolean {
+  const state = catalog.computers[computer];
+  return state?.status === "reconnecting" || state?.catalogPending === true;
 }
 
 export function localCatalogDelayed(computer: ComputerId): boolean {

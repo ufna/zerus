@@ -190,7 +190,7 @@ export interface RowOut { computer: ComputerId; key: string; row: ViewRow }
 export interface KeyOut { computer: ComputerId; key: string; reason?: string | null }
 export interface ReplaceOut { computer: ComputerId; rows: RowOut[] }
 export type ComputerStatus = "probing" | "unsupported" | "live" | "polled" | "reconnecting" | "ended";
-export interface ComputerOut { computer: ComputerId; status: ComputerStatus | string; attempt: number }
+export interface ComputerOut { computer: ComputerId; status: ComputerStatus | string; attempt: number; catalog_pending?: boolean }
 /**
  * A connection supervisor's restart schedule (core `RetryOut`): `waiting`
  * carries the delay and the time left, measured from the supervisor's own
