@@ -1,0 +1,120 @@
+# WhiteWh offline Designer
+
+Use the graph to follow a dependency across phases, find a held task, or
+rework a draft before approval. The optional [Designer](designer.py) exports
+one self-contained HTML file. The file works offline in a current desktop
+browser. It contains the plan, stage history and estimates, so keep it and
+downloaded proposals in a private folder.
+
+Install only [whitewh.py](whitewh.py) as a provider. Run the companion from
+a trusted source checkout on the computer with the **source operator**.
+It needs Python 3.9 or later and the normal
+[session provider isolation runtime](../../docs/provider-sessions.md).
+The operator installation must be active, with the same reviewed provider
+bytes. No operator loop, session, model, web server, browser extension or
+third-party JavaScript is needed to edit a saved graph. Desktop-managed
+installations have their own approval and registry. Use the built-in
+[provider views](README.md#run-a-first-phase) there.
+
+## Export a plan
+
+1. Return to the WhiteWh **Plan** page. Close other provider views and
+   suspend the source operator's tick loop during export. The current
+   phase is selected again on success. Its visible page can change.
+2. Set `OPERATOR` to the canonical absolute path of the approved private
+   source-operator directory. Set `GRAPH` to a new file ending in
+   `.html` in your private output directory. From the repository root run
+
+   ```sh
+   python3 -IB examples/whitewh/designer.py export \
+     --operator "$OPERATOR" --output "$GRAPH"
+   ```
+
+3. Open that file in your browser. The graph reflects the revision shown
+   at the top. You can resume the operator now. If the plan advances you
+   will need a fresh export before submitting edits.
+
+**Export changes the navigation state.** The public display API provides
+one page at a time. The companion follows the same navigation controls as
+the operator. It visits each task by number, reads its direct prerequisites
+and walks the history pages. Navigation advances the provider revision,
+retires old forms and consumes entries from the provider's 16,384-decision
+limit. There is no background polling. Reserve exports for actual reviews.
+
+## Read and edit the graph
+
+- Columns show dependency waves. Each lane belongs to the task's work
+  owner. Select a card for its full title, route, acceptance, output lock,
+  findings, attempts and next tasks. The numbered links in task details
+  help trace overlapping lines in dense plans. Search by title or number
+  and press Enter to jump. Use the percentage control to fit the graph.
+- Solid lines are explicit dependencies. The amber path uses planned
+  minutes and includes phase barriers. A dashed amber edge marks an
+  implied wait across a barrier. Actual completion can take longer due to
+  limited workers, output locks, approvals, retries and checks. **Workload**
+  compares work estimates by owner with completed stages and elapsed
+  time, including waiting, from the source snapshot.
+- Choose **Add task** to append to an existing draft phase. New jobs
+  inherit the team's default pipeline and alternating worker assignment.
+  On a draft card, change its title, minutes or prerequisite checkboxes,
+  then choose **Update draft** before switching cards. Select at most
+  eight earlier tasks from the same or earlier phases. **Undo** restores
+  the last local change. Released work is read-only.
+- **Review changes** shows the proposed differences. **Download JSON**
+  saves a proposal. Closing the page discards the in-memory edits and
+  leaves the original HTML unchanged. A proposal can contain instructions
+  that an agent would receive later. Review every field before import.
+
+## Review and apply
+
+Set `CHANGES` to the downloaded JSON file. The review runs offline and
+prints the proposal and its digest. It checks structure, bounds and the
+provider release. Only the subsequent operator check can verify current
+task identity and whether each phase is still editable.
+
+```sh
+python3 -IB examples/whitewh/designer.py review --changes "$CHANGES"
+```
+
+Review the project, generation, revision, original values and proposed
+changes. Set `APPROVAL` to the displayed SHA-256 only after that review.
+With the same operator back on **Plan** and the tick loop suspended, run
+
+```sh
+python3 -IB examples/whitewh/designer.py apply \
+  --operator "$OPERATOR" --changes "$CHANGES" --approve "$APPROVAL"
+```
+
+Import checks the exact approved proposal, installation and revision,
+reads every affected baseline and validates the whole batch before the
+first task change. Every edit uses a one-use display ticket. The provider
+and operator record each decision. Inspect the result in WhiteWh before
+resuming the operator. Approving a phase remains a separate decision
+in WhiteWh.
+
+**Import is a sequence of commands.** A concurrent edit, interrupted
+request or exhausted decision budget can leave earlier edits committed.
+On failure inspect the operator audit and plan. Resolve any unknown
+command by its original outcome, then export again and review remaining
+changes. Never replay a proposal to settle uncertainty.
+
+## Implementation and checks
+
+The trusted companion opens the existing operator with `Host`, checks its
+public installation metadata and uses only `SessionViews.request` for
+views, navigation, draft edits and outcome lookup. It never reads the
+provider database, pumps effects, approves a phase or supplies a build
+verdict. The browser has no command connection and exports no session
+handles, tickets or credentials. Its renderer uses text nodes for task
+data and has a content security policy that blocks network resources.
+See [designer.html](designer.html), [designer.css](designer.css) and
+[designer.js](designer.js) for the embedded renderer.
+
+Run the suite from the repository root. The Linux opt-in exercises the
+real isolated display worker with a simulated owner grant and checks
+that the session effect log stays empty.
+
+```sh
+ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover \
+  -s examples/whitewh -p test_designer.py -v
+```

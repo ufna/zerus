@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>WhiteWh Teams — Designer</title>
+  <style>/*STYLE*/</style>
+</head>
+<body>
+  <header>
+    <svg class="brand" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <path d="M3 8l6 17 7-16 7 16 6-17" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+      <circle cx="16" cy="8" r="4" fill="currentColor"/>
+    </svg>
+    <strong>WhiteWh Teams</strong><span class="slash">/</span>Designer
+    <span class="snapshot" id="snapshot"></span>
+    <div class="grow"></div>
+    <button id="undo" disabled>Undo</button>
+    <button id="add">Add task</button>
+    <button id="review" class="primary" disabled>Review changes</button>
+  </header>
+  <main>
+    <section class="summary">
+      <div class="intro">
+        <div class="eyebrow" id="team"></div>
+        <h1 id="goal"></h1>
+        <p id="phases"></p>
+      </div>
+      <div class="metrics" id="metrics"></div>
+    </section>
+    <section class="workspace">
+      <section class="canvas" aria-label="Team plan">
+        <nav>
+          <div class="switch">
+            <button id="flow" aria-pressed="true">Graph</button>
+            <button id="load" aria-pressed="false">Workload</button>
+          </div>
+          <input type="search" id="search" placeholder="Find a task" aria-label="Find a task by title or number">
+          <div class="grow"></div>
+          <button id="critical" aria-pressed="true" title="Highlight the longest path by planned minutes">Critical path</button>
+          <button id="finished" aria-pressed="false">Dim finished</button>
+        </nav>
+        <div id="viewport" tabindex="0" aria-label="Scrollable dependency graph">
+          <div id="scene">
+            <svg id="edges" aria-hidden="true"></svg>
+            <div id="nodes"></div>
+          </div>
+        </div>
+        <section id="workload" hidden></section>
+        <footer>
+          <span class="key accepted">Accepted</span><span class="key active">Active</span>
+          <span class="key draft">Draft</span><span class="key attention">Attention</span>
+          <span id="edgeCount"></span>
+          <div class="grow"></div>
+          <div id="scale">
+            <button id="minus" aria-label="Zoom out">−</button>
+            <button id="fit" title="Fit graph to window">Fit</button>
+            <button id="plus" aria-label="Zoom in">+</button>
+          </div>
+        </footer>
+      </section>
+      <aside id="inspector" aria-label="Selected task"></aside>
+    </section>
+    <div id="note" role="status">Offline copy. Only a separate operator approval can change the team plan.</div>
+  </main>
+  <dialog id="dialog">
+    <div id="contents"></div>
+    <div class="buttons"><button id="cancel">Cancel</button><button id="confirm" class="primary"></button></div>
+  </dialog>
+  <script type="application/json" id="data">/*PLAN*/</script>
+  <script>/*SCRIPT*/</script>
+</body>
+</html>

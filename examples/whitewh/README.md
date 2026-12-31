@@ -12,6 +12,12 @@ for the scope of the port. The fork's databases, CodeLore records, account
 switching, native workflow canvas, build infrastructure and merge automation
 are outside this package.
 
+The [optional offline Designer](designer.md) shows a whole plan across
+pages and phases. You can edit draft tasks and review the exact changes
+before applying them through the source operator. The [archive companion](#check-a-source-archive-with-the-operator)
+verifies a selected commit for a release step. Both tools stay outside
+the installed file.
+
 ## Choose a project and sessions
 
 1. Review the Python file. In **Settings → Extensions → My extensions →

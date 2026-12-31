@@ -441,6 +441,26 @@ This tests reversible placement of unrouted queue tasks through an existing
 lead. Keep the independent product test open until the complete deployment
 and failure matrix passes.
 
+## Existing sessions and a parked roster
+
+On Linux, set `HGS_TEST_BIN` to an absolute bundled CLI path and
+`HGS_TEAMS_PERSON_BIN` to its unit test executable. Run
+
+```bash
+export ZERUS_LAB_BWRAP=1 ZERUS_TEST_BWRAP=1
+python3 -B tests/test_provider_roster.py -v
+python3 -B tests/test_workroom_roster.py -v
+```
+
+The first suite includes sender death and a stopped child, contention,
+corrupt state and identity conflicts. The second runs the ordinary park
+and return commands against three established scripted sessions. The
+private fixture supplies creation, intake and member bindings. Require
+refusal before parking and during an active loan, the original sessions
+after return, retained person holds and no duplicate deliveries after lost
+responses. The [WhiteWh provider](whitewh-qualification.md) uses ordinary
+sessions independently of this Workroom transfer adapter.
+
 ## Independent provider test
 
 1. Freeze CLI and desktop hashes per computer. Give a separate author only

@@ -1,0 +1,253 @@
+"""WhiteWh graph projection and draft-only import through the display protocol."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import uuid
+
+import designer as d
+import whitewh
+from test_whitewh import Operator
+from scripts.extensions.provider_lab import session_host, session_views, views
+
+
+PROGRAM = sha256(d.PROGRAM.read_bytes()).hexdigest()
+
+
+def changes(data, *items):
+    return dict(format=d.FORMAT, changes=list(items),
+                **{k: data[k] for k in ("project", "generation", "program", "revision")})
+
+
+def edit(task, **changes):
+    before = {k: task[k] for k in ("title", "minutes", "deps")}
+    return dict(id=task["id"], phase=task["phase"], before=before, after=dict(before, **changes))
+
+
+class Fixture:
+    """The provider's ordinary view/command callbacks against a fresh test file."""
+
+    def __init__(self, path):
+        self.path = path
+        self.scope = dict(program=PROGRAM, generation=str(uuid.uuid4()), project=str(uuid.uuid4()))
+        self.sent = []
+        self.owner = Operator()
+
+    def request(self, req):
+        assert all(req[k] == v for k, v in d.PAGE.items())
+        if req["op"] == "view":
+            view = whitewh.view(self.path, d.PAGE)
+            views.validate(view)
+            self.revision = view["revision"]
+            self.token = uuid.uuid4().hex
+            return dict(view=view, token=self.token)
+        assert req["token"] == self.token
+        if req["op"] == "outcome":
+            return whitewh.outcome(self.path, dict(request=self.token))
+        assert req["op"] == "command"
+        self.sent.append(req["id"])
+        return whitewh.command(self.path, dict(req, request=self.token, revision=self.revision))
+
+    def click(self, action, value=None):
+        token = self.request(dict(d.PAGE, op="view"))["token"]
+        req = dict(d.PAGE, op="command", token=token, id=action)
+        if value is not None:
+            req["value"] = str(value)
+        assert self.request(req) == {"status": "applied"}
+
+    def until(self, state):
+        for _ in range(100):
+            self.owner.reset()
+            if whitewh.native_step(self.path, self.owner)["status"] == state:
+                return
+        raise AssertionError(state)
+
+    def export(self):
+        return d.Pages(self.request).snapshot(self.scope)
+
+    def apply(self, proposal):
+        d.apply_edits(d.Pages(self.request), self.scope, proposal, d.validate(proposal))
+
+
+class Designer(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.fixture = Fixture(Path(tmp.name) / "checkpoint")
+        self.click = self.fixture.click
+
+    def test_graph_spans_pages_phases_and_returned_attempts(self):
+        self.click("designer")
+        self.click("goal", "Publish a reference")
+        self.click("members")
+        self.click("role", "2 Author")
+        self.click("home")
+        self.click("add", "Prepare draft")
+        self.click("approve")
+        f = self.fixture
+        f.owner.votes["review-1-1"] = 4
+        f.until("done")
+        self.click("phases")
+        self.click("extend", "Examples")
+        for i in range(2, 12):
+            self.click("add", f"[{i-1}] Example {i}")
+        self.click("add", "[1,2,3,4,5,6,7,8] Publish")
+        data = f.export()
+        self.assertEqual(len(data["tasks"]), 12)
+        self.assertEqual(data["goal"], "Publish a reference")
+        first, last = data["tasks"][0], data["tasks"][-1]
+        self.assertEqual((first["owner"], first["attempt"], first["state"]), ("Author", 2, "Accepted"))
+        self.assertIn("failing tests", first["history"][1]["value"])
+        self.assertEqual((last["deps"], last["phase"]), (list(range(1, 9)), 2))
+        proposal = changes(data, edit(last, title="Publish examples", deps=[1, 7, 9, 10, 11], minutes=42))
+        f.sent.clear()
+        f.apply(proposal)
+        self.assertFalse({"approve", "pause", "resume", "retry", "suggest", "accept"}.intersection(f.sent))
+        with self.assertRaisesRegex(d.Refused, "Stale"):
+            f.apply(proposal)
+        after = f.export()["tasks"]
+        self.assertEqual(after[:-1], data["tasks"][:-1])
+        self.assertEqual(after[-1], dict(last, **proposal["changes"][0]["after"]))
+
+    def test_all_64_tasks_and_embedded_markup(self):
+        for n in range(1, 65):
+            self.click("add", f"[1,{n-1}] Item {n}" if n > 2 else "</script><img src=x>")
+        data = self.fixture.export()
+        self.assertEqual(data["tasks"][-1]["deps"], [1, 63])
+        html = d.render(data)
+        self.assertNotIn(b"<img src=x>", html)
+        self.assertIn(b"Content-Security-Policy", html)
+        self.assertNotIn(b"innerHTML", html)
+        self.assertNotIn(b"request_id", html)
+
+    def test_untrusted_changes_and_bad_scope_are_rejected(self):
+        self.click("add", "One")
+        self.click("add", "Two")
+        f = self.fixture
+        data = f.export()
+        change = edit(data["tasks"][1], deps=[1])
+        proposal = changes(data, change)
+        for key in ("generation", "project"):
+            with self.assertRaises(d.Refused):
+                f.apply(dict(proposal, **{key: str(uuid.uuid4())}))
+        for invalid in (dict(change, action="approve"), dict(change, phase=True), dict(change, id=1),
+                        dict(change, after=dict(change["after"], minutes=False)),
+                        dict(change, after=dict(change["after"], title="\u202ehello")),
+                        dict(change, after=dict(change["after"], deps=[1, 1]))):
+            with self.assertRaises(ValueError):
+                f.apply(changes(data, invalid))
+        with self.assertRaises(d.Refused):
+            d.apply_edits(d.Pages(f.request), f.scope, proposal, "a" * 64)
+        self.assertEqual(d.Pages(f.request).revision, data["revision"])
+        self.assertEqual(f.export()["tasks"], data["tasks"])
+
+    def test_preflight_validates_entire_batch_before_editing(self):
+        self.click("add", "First")
+        self.click("open", 1)
+        self.click("criteria", "Check the output on disk")
+        self.click("home")
+        self.click("phases")
+        self.click("extend", "Next")
+        self.click("add", "Second")
+        self.click("phases")
+        self.click("select", 1)
+        self.click("add", "Third")
+        f = self.fixture
+        data = f.export()
+        first, _, third = data["tasks"]
+        for invalid in (edit(third, deps=[2]), edit(first, title="A"*96)):
+            with self.assertRaises(d.Refused):
+                d.preflight(data, [invalid])
+        invalid = edit(third, title="Changed")
+        invalid["before"]["title"] = "Pretend"
+        with self.assertRaisesRegex(d.Refused, "Original task"):
+            f.apply(changes(data, edit(first, title="Do not apply"), invalid))
+        self.assertEqual(f.export()["tasks"], data["tasks"])
+        self.click("approve")
+        released = f.export()
+        with self.assertRaisesRegex(d.Refused, "draft"):
+            f.apply(changes(released, edit(released["tasks"][0], title="No")))
+
+    def test_lost_reply_looks_up_original_and_intervening_writer_stops_navigation(self):
+        f = self.fixture
+        def request(req):
+            result = f.request(req)
+            if req["op"] == "command":
+                return {"status": "unknown"}
+            return result
+        pages = d.Pages(request)
+        pages.click("phases")
+        self.assertEqual(f.sent, ["phases"])
+        self.click("select", 1)
+        with self.assertRaises(d.Refused):
+            pages.click("approve")
+        def race(req):
+            result = f.request(req)
+            if req["op"] == "command":
+                f.click("select", 1)
+            return result
+        with self.assertRaisesRegex(d.Refused, "Concurrent"):
+            d.Pages(race).click("phases")
+
+    @unittest.skipUnless(sys.platform == "linux" and os.environ.get("ZERUS_TEST_BWRAP") == "1",
+                         "isolated SessionViews and bubblewrap")
+    def test_offline_cli_and_isolated_display(self):
+        root = self.fixture.path.parent.resolve()
+        operator = root / "operator"
+        output = root / "plan.html"
+        change_file = root / "changes.json"
+        def native(args, data):
+            if args[-1] == "version":
+                return b"hgs"
+            if args[-1] == "--describe":
+                return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+            if args[-2] == "authorize":
+                approved = json.loads(data)
+                return json.dumps(dict(owner=approved["owner"], key=approved["key"],
+                                       grant=str(uuid.uuid4()))).encode()
+            self.fail("unexpected native request")
+
+        def cli(*args, expected=0):
+            proc = subprocess.run([sys.executable, "-IB", d.HERE / "designer.py", *args],
+                                  timeout=45, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, expected, proc.stderr)
+            return proc.stdout
+
+        machine = str(uuid.uuid4())
+        target = dict(machine=machine, slots=[dict(agent="codex", folder=str(root))])
+        review = dict(package=d.PAGE["provider"], project=str(uuid.uuid4()), sha256=PROGRAM,
+                      expires=int(time.time()) + 600, limit=128, targets=[target] * 4)
+        with patch.object(session_host.Host, "_run", side_effect=native):
+            host = session_host.Host.install(operator, d.PROGRAM, review, cli="/usr/bin/false")
+        self.addCleanup(host.close)
+        scope = d.identity(host, PROGRAM)
+        host.close()
+        cli("export", "--operator", operator, "--output", output)
+        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        data = json.loads(output.read_text().split('id="data">')[1].split("</script>")[0])
+        entries = [dict(id=i, phase=1, before=None, after=dict(
+            title=f"Example {i}", deps=[1] if i > 1 else [], minutes=30)) for i in (1, 2)]
+        proposed = changes(data, *entries)
+        change_file.write_text(json.dumps(proposed))
+        approval = cli("review", "--changes", change_file).split()[-1]
+        command = ("apply", "--operator", operator, "--changes", change_file, "--approve")
+        cli(*command, "a"*64, expected=2)
+        cli(*command, approval)
+        cli(*command, approval, expected=2)
+        reopened = session_host.Host(operator, cli="/usr/bin/false")
+        self.addCleanup(reopened.close)
+        result = d.Pages(session_views.SessionViews([reopened]).request).snapshot(scope)
+        self.assertEqual(result["tasks"][1]["deps"], [1])
+        self.assertEqual(result["tasks"][0]["minutes"], 30)
+        self.assertEqual(reopened.audit(), [])
+        self.assertTrue(any(row["action"] == "command" for row in reopened.control()))
+
+
+if __name__ == "__main__":
+    unittest.main()
