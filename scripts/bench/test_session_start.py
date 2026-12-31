@@ -12,6 +12,19 @@ bench = runpy.run_path(str(Path(__file__).with_name("session-start.py")))
 
 
 class SessionStart(unittest.TestCase):
+    def test_journal_hint_matches_only_the_new_session(self):
+        hint = bench["journal_hint"]
+        with contextlib.closing(sqlite3.connect(":memory:")) as db:
+            db.executescript("""
+                CREATE TABLE events(seq INTEGER PRIMARY KEY, name TEXT, conversation TEXT);
+                CREATE INDEX events_session ON events(name, conversation, seq);
+                INSERT INTO events VALUES(1, 'launch', 'session:launch'),
+                                         (2, 'session:launch2', 'other');
+            """)
+            self.assertFalse(hint(db, "launch"))
+            db.execute("INSERT INTO events VALUES(3, 'session:launch', 'other')")
+            self.assertTrue(hint(db, "launch"))
+
     def test_cold_layout_only_resets_disposable_ranks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "fixture"

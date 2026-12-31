@@ -124,6 +124,7 @@ impl Stamp {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Scan {
     pub(super) global: Stamp,
+    pub(super) launch_entries: usize,
     pub(super) bindings: HashMap<PathBuf, u64>,
 }
 
@@ -203,7 +204,11 @@ fn scan_with_bindings(root: &Path, config_dir: &Path, bindings: bool) -> Scan {
         if !bindings && INDEXED_FOLDERS.contains(&folder) {
             continue;
         }
+        let before = scan.global.entries;
         scan.folder(&root.join(folder), ordinary, folder == BINDINGS);
+        if folder == "launches" {
+            scan.launch_entries = scan.global.entries - before;
+        }
     }
     // Legacy bindings can also live at the root. In indexed mode stat only
     // the fixed inputs there, so quiet pulses never enumerate those bindings.
@@ -357,8 +362,14 @@ mod tests {
         assert_ne!(global(root), before);
         let before = global(root);
         fs::create_dir(root.join("launches")).unwrap();
+        fs::write(root.join("launches/.hgs-pending"), "{}").unwrap();
+        fs::write(root.join("launches/file.lock"), "{}").unwrap();
+        assert_eq!(global(root), before);
+        assert_eq!(before.launch_entries, 0);
         fs::write(root.join("launches/launch.json"), "{}").unwrap();
-        assert_ne!(global(root), before);
+        let after = global(root);
+        assert_ne!(after.global, before.global);
+        assert_eq!(after.launch_entries, 1);
     }
 
     #[cfg(target_os = "linux")]
