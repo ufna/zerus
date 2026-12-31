@@ -20,6 +20,9 @@ switching or native workflow canvas.
 | Select changed files automatically in a shared working folder | [Limit the overlay](selection.md) |
 | More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
 | Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
+| Start a fresh draft from pending work | [Compare two quiet backups](continuity.md) |
+| Integrate a feature after the target branch moved | [Prepare and measure the combined commit](candidate.md) |
+| Supply large local resources to the build | [Review a private asset pack](assets.md) |
 | Urgent intake from a health monitor | [Delegate one action](operator.md#give-a-monitor-one-urgent-action) |
 | Worktrees, branches and a local release queue | [Prepare working folders](operator.md#separate-work-areas) |
 | Run a real build and selected or full suites | [Review a recipe and its inputs](runner.md) |

@@ -253,8 +253,8 @@ def decode(db, team, digest):
     return data
 
 
-def read_snapshot(path, team):
-    """Open only the private, bounded snapshot copy. Never attach the original."""
+def read_snapshot(path, team, *, audit=None):
+    """Open only a private copy. An optional local audit reads the same verified bytes."""
     text(team)
     path = Path(path).absolute()
     check(path == path.resolve(strict=True), "Select a regular file, without links")
@@ -286,6 +286,7 @@ def read_snapshot(path, team):
                     db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_ROW + 65536)
                 ticks = iter(range(20000))
                 db.set_progress_handler(lambda: next(ticks, None) is None, 1000)
-                return decode(db, team, digest.hexdigest())
+                data = decode(db, team, digest.hexdigest())
+                return data if audit is None else audit(db, data)
         except (sqlite3.Error, TypeError, AttributeError, KeyError, RecursionError, OverflowError) as error:
             raise ValueError("Unreadable or inconsistent team snapshot") from error

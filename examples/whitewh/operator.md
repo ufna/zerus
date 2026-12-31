@@ -241,7 +241,10 @@ Operate in an **exclusive checkout window**. Nobody else should switch,
 create, remove or rebase a worktree during the update. A Git ref lock alone
 cannot prevent an independent checkout. The target must be an existing
 direct local branch checked out nowhere. The candidate must have exactly
-one parent equal to the current tip. The reserved ticket is single use.
+one parent equal to the current tip by default. For diverged histories,
+[prepare a two-parent candidate](candidate.md) and pass
+`--merge-from "$FEATURE"` to both `plan` and `queue`. This still advances
+the target to an already measured descendant. The reserved ticket is single use.
 
 ```sh
 tool=examples/whitewh/integration.py

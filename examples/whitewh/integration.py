@@ -14,6 +14,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import runner
+    from candidate import combined
     from runner import workspace, source
     from source_archive import (ReviewError, _sha, _require, canonical, git, identity_of, repository,
                                 session_host, validate_ticket)
@@ -165,8 +166,8 @@ def _direct(repo, scope):
     return True
 
 
-def _proposal(host, repo, ticket, ref):
-    """The tested head must descend directly from the exact selected old tip."""
+def _proposal(host, repo, ticket, ref, merge_from=None):
+    """Only a measured direct child or an explicitly named, verified merge."""
     validate_ticket(ticket)
     admin = workspace._checkout(repo)
     check_update_hooks(repo)
@@ -174,18 +175,29 @@ def _proposal(host, repo, ticket, ref):
     head = proof["head"]
     old = tracked(repo, ref)
     _require(repository(repo)[1] == proof["repository"] and old != head, "wrong_repository_or_tip")
-    _require(git(repo, "rev-list", "--parents", "--max-count=1", head).split() ==
-             [head.encode(), old.encode()], "need_rebased_candidate")
+    parents = git(repo, "rev-list", "--parents", "--max-count=1", head).split()
     _require(git(repo, "rev-parse", "--verify", head + "^{tree}").strip() == proof["tree"].encode(),
              "changed_tree")
     scope = dict(build=proof, branch=ref, old=old, head=head, admin=admin)
+    if merge_from is None:
+        _require(parents == [head.encode(), old.encode()], "need_rebased_candidate")
+    else:
+        # Never infer the second parent from a candidate supplied at landing.
+        # Reconstruct the permitted changes even for an externally made merge.
+        _require(isinstance(merge_from, str) and len(merge_from) == len(head)
+                 and re.fullmatch("[0-9a-f]+", merge_from)
+                 and parents == [head.encode(), old.encode(), merge_from.encode()], "wrong_merge_parents")
+        expected, details = combined(repo, old, merge_from)
+        _, actual = source.manifest(repo, head, require_head=False)
+        _require(expected == sorted(actual) and details["tree"] == proof["tree"], "unverified_merge_tree")
+        scope.update(mergeFrom=merge_from, merge=details)
     _direct(repo, scope)
     return approval(scope)
 
 
-def plan(host, repo, ticket, ref):
+def plan(host, repo, ticket, ref, *, merge_from=None):
     with host._lock(seconds=1):
-        return _proposal(host, repo, ticket, ref)
+        return _proposal(host, repo, ticket, ref, merge_from)
 
 
 def find(db, ticket):
@@ -213,14 +225,15 @@ def _put(db, ticket, scope, state):
     return find(db, ticket)
 
 
-def enqueue(host, repo, ticket, ref, expected):
+def enqueue(host, repo, ticket, ref, expected, *, merge_from=None):
     with host._lock(seconds=1), host.db as db:
         db.execute("BEGIN IMMEDIATE")
         row = find(db, ticket)
         if row["status"] != "absent":
-            _require(expected == row["scopeSha256"] and row["scope"].get("branch") == ref, "different_proposal")
+            _require(expected == row["scopeSha256"] and row["scope"].get("branch") == ref
+                     and row["scope"].get("mergeFrom") == merge_from, "different_proposal")
             return row
-        proposed = _proposal(host, repo, ticket, ref)
+        proposed = _proposal(host, repo, ticket, ref, merge_from)
         _require(proposed["scopeSha256"] == expected, "different_proposal")
         return _put(db, ticket, proposed["scope"], "queued")
 
@@ -267,7 +280,12 @@ def advance(host, repo, ticket):
             scope = row["scope"]
 
             def recheck():
-                _require(_proposal(host, repo, ticket, scope["branch"]) == approval(scope), "changed_proposal")
+                current = _proposal(host, repo, ticket, scope["branch"], scope.get("mergeFrom"))
+                _require(current == approval(scope), "changed_proposal")
+                # Tree validation can outlast the remaining approval. Check
+                # the deadline again while Git still has the update prepared.
+                _require(runner.verified(host, ticket) ==
+                         {k: v for k, v in scope["build"].items() if k != "landing"}, "changed_proposal")
                 return True
 
             recheck()
@@ -333,6 +351,8 @@ def main():
             cmd.add_argument("--ticket", required=True)
         if name in ("area", "create", "plan", "queue"):
             cmd.add_argument("--branch", required=True)
+        if name in ("plan", "queue"):
+            cmd.add_argument("--merge-from", help="Exact reviewed feature commit for a two-parent candidate")
         if name in ("create", "queue", "cancel"):
             cmd.add_argument("--scope", required=True)
     args = parser.parse_args()
@@ -347,9 +367,9 @@ def main():
             session_host._private(args.operator / "operator.db")
             with closing(session_host.Host(args.operator, cli="/usr/bin/false")) as host:
                 if args.action == "plan":
-                    reply = plan(host, args.repo, args.ticket, args.branch)
+                    reply = plan(host, args.repo, args.ticket, args.branch, merge_from=args.merge_from)
                 elif args.action == "queue":
-                    reply = enqueue(host, args.repo, args.ticket, args.branch, args.scope)
+                    reply = enqueue(host, args.repo, args.ticket, args.branch, args.scope, merge_from=args.merge_from)
                 elif args.action == "cancel":
                     reply = cancel(host, args.ticket, args.scope)
                 elif args.action == "decline":

@@ -20,8 +20,11 @@ The desktop registry is private to Zerus.
    needs one free entry. Adding this preset updates the saved format of
    this team to 201 or 202. Earlier programs cannot run that checkpoint.
 2. Arrange access to the candidate for the assigned sessions. Check the
-   work and commit it on a separate branch. The candidate must be a direct
-   single-parent child of the target. Preserve any unrelated work.
+   work and commit it on a separate branch. The ordinary candidate is a
+   direct single-parent child of the target. If both branches advanced,
+   [prepare a combined candidate](candidate.md) first. Review and build
+   that exact commit, then pass `--merge-from "$FEATURE"` to both
+   integration `plan` and `queue`. Preserve any unrelated work.
 3. Run until Build. Keep the **original Build ticket** in a private file.
    Run [the full recipe](runner.md) with `--full`, without overlay files.
    A partial run, source archive or reused artifact cannot pass this gate.

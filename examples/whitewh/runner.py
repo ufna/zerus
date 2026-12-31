@@ -1,7 +1,7 @@
 """Review, measure and attest a single WhiteWh build gate from the trusted operator."""
 
 import argparse
-from contextlib import closing, contextmanager, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import dataclass
 from itertools import islice
 import json
@@ -24,6 +24,7 @@ if sys.platform == "linux":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
+    import assets
     import runner_sandbox as sandbox
     import source_archive as source
     import workspace
@@ -51,6 +52,7 @@ class Job:
     slots: int = 1
     wait: int = 0
     recheck: bool = False
+    assets: Path = None
 
 
 def _digest(value):
@@ -265,7 +267,7 @@ def _selection(job):
     return selection, edits
 
 
-def _inputs(job, root):
+def _inputs(job, root, approved_assets=None):
     """Keep local paths, command arguments and source bytes out of the evidence."""
     _require(type(job.recheck) is bool and (not job.recheck or job.full is True and not job.files),
              "recheck_needs_full_commit")
@@ -288,8 +290,10 @@ def _inputs(job, root):
         suites = [dict(s, retries=0) for s in suites]
     steps = [spec["build"], *suites]
     platform = sandbox.toolchain(steps)
-    runtime = _digest([_sha(Path(p).read_bytes()) for p in
-                       (__file__, sandbox.__file__, source.__file__, workspace.__file__)])
+    modules = [__file__, sandbox.__file__, source.__file__, workspace.__file__]
+    if job.assets is not None:
+        modules.append(assets.__file__)
+    runtime = _digest([_sha(Path(p).read_bytes()) for p in modules])
     summary = [dict(name=s.get("name", "build"), seconds=s["seconds"], memoryMiB=s["memoryMiB"],
                     tool=Path(s["argv"][0]).name, retries=s.get("retries", 0),
                     argvSha256=_digest(s["argv"]), expected=s.get("sha256", s.get("stdoutSha256"))) for s in steps]
@@ -304,6 +308,9 @@ def _inputs(job, root):
         scope["resource"] = pool_info(job.pool, count=job.slots, wait=job.wait)
     if job.recheck:
         scope["recheck"] = True
+    if approved_assets is not None:
+        assets.check(job.assets, approved_assets)
+        scope["assets"] = approved_assets
     return scope, (entries, edits, steps, platform)
 
 
@@ -330,6 +337,8 @@ def _cache_key(scope):
            scope["snapshotSha256"], scope["steps"]]
     if scope.get("suiteResets"):
         key.append(scope["suiteResets"])
+    if "assets" in scope:
+        key.append(["assets", scope["assets"]])
     return _digest(key)
 
 
@@ -347,10 +356,13 @@ def _store_identity(root):
 def _build_key(scope):
     # Only the checkout identity varies across linked worktrees of one commit.
     source_id = {k: v for k, v in scope["source"].items() if k != "checkout"}
-    return _digest(["whitewh.build/1", scope["buildStore"], scope["installation"], scope["project"],
-                    scope["generation"], scope["program"], source_id, scope["snapshotSha256"],
-                    scope["recipeSha256"], scope["runner"], scope["platformSha256"],
-                    scope["steps"][0], scope["output"], scope["buildCacheSeconds"]])
+    key = ["whitewh.build/1", scope["buildStore"], scope["installation"], scope["project"],
+           scope["generation"], scope["program"], source_id, scope["snapshotSha256"],
+           scope["recipeSha256"], scope["runner"], scope["platformSha256"],
+           scope["steps"][0], scope["output"], scope["buildCacheSeconds"]]
+    if "assets" in scope:
+        key.append(scope["assets"])
+    return _digest(key)
 
 
 def _cache_build(scope):
@@ -578,6 +590,8 @@ def verified(host, ticket):
     info = {key: scope[key] for key in ("installation", "project", "generation", "program", "ticket",
             "task", "attempt", "selected", "full", "snapshotSha256", "recipeSha256")}
     info.update({key: scope["source"][key] for key in ("repository", "head", "tree")})
+    if "assets" in scope:
+        info["assetsSha256"] = scope["assets"]["manifestSha256"]
     return dict(info, artifactSha256=result["receipt"]["artifactSha256"], evidenceSha256=result["evidenceSha256"])
 
 
@@ -593,7 +607,7 @@ def _reuse(db, scope):
             return dict(ticket=row[0], evidenceSha256=prior["evidenceSha256"])
 
 
-def _prepare(host, job):
+def _prepare(host, job, stack=None):
     _require(sys.platform == "linux", "unsupported_host")
     with host._lock(seconds=1):
         gate = source.gate(host, job.ticket, measured=True)
@@ -601,6 +615,9 @@ def _prepare(host, job):
         _require(job.full is True and not job.files, "need_full_committed_run")
     inputs, data = _inputs(job, host.root)
     _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
+    handles = {}
+    if job.assets is not None:
+        inputs["assets"], handles = assets.review(job, host.root, stack)
     scope = dict(gate, **inputs)
     with host._lock(seconds=1):
         _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
@@ -614,7 +631,7 @@ def _prepare(host, job):
             scope["suiteResets"] = resets
         scope["reuse"] = _reuse(host.db, scope)
         scope["buildReuse"], _ = _build_offer(host.db, scope)
-    return dict(scope=scope, scopeSha256=_digest(scope)), gate, inputs, data
+    return dict(scope=scope, scopeSha256=_digest(scope)), gate, inputs, data, handles
 
 
 def plan(host, job):
@@ -673,7 +690,7 @@ def _attempts(step, execute):
     return dict(state=state, attempts=attempts, durationMs=int((time.monotonic() - started) * 1000)), b""
 
 
-def _measure(host, job, gate, inputs, data, cached):
+def _measure(host, job, gate, inputs, data, cached, handles):
     entries, edits, steps, platform = data
     measured = dict(verdict="fail", steps=[], artifactSha256=None, artifactBytes=0, measuredAt=int(time.time()))
     with tempfile.TemporaryDirectory(prefix="whitewh-run-", dir="/tmp") as scratch:
@@ -700,6 +717,9 @@ def _measure(host, job, gate, inputs, data, cached):
 
         def execute(**options):
             _check_inputs(job, host.root, inputs, steps)
+            if handles:
+                assets.check(job.assets, inputs["assets"])
+                options["assets"] = handles
             with host._lock(seconds=1):
                 _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
             if i:
@@ -739,26 +759,29 @@ def _measure(host, job, gate, inputs, data, cached):
 
 
 def run(host, job, expected, *, authorize=None):
-    if job.pool is None:
-        return _run(host, job, expected, authorize=authorize)
-    review = plan(host, job)
-    _require(review["scopeSha256"] == expected, "different_proposal")
-    # Wait outside every operator lock. After admission to the local pool,
-    # recompute the complete proposal before reserving this gate or starting a tool.
-    with slots(job.pool, count=job.slots, wait=job.wait) as lease:
-        waited = lease.pop("waitedMs")
-        _require(lease == review["scope"]["resource"], "changed_pool")
-        return _run(host, job, expected, waited, authorize=authorize)
+    with ExitStack() as stack:
+        waited = None
+        if job.pool is not None:
+            review = plan(host, job)
+            _require(review["scopeSha256"] == expected, "different_proposal")
+            # Wait without holding operator locks or allocating any staged assets.
+            lease = stack.enter_context(slots(job.pool, count=job.slots, wait=job.wait))
+            waited = lease.pop("waitedMs")
+            _require(lease == review["scope"]["resource"], "changed_pool")
+        return _run(host, job, expected, stack, waited, authorize=authorize)
 
 
-def _run(host, job, expected, waited=None, *, authorize=None):
-    proposal, gate, inputs, data = _prepare(host, job)
+def _run(host, job, expected, stack, waited=None, *, authorize=None):
+    proposal, gate, inputs, data, handles = _prepare(host, job, stack)
     _require(proposal["scopeSha256"] == expected, "different_proposal")
     scope = proposal["scope"]
-    sandbox.execute(data[-1])  # Probe isolation without a project, before admission.
+    # Exercise the actual descriptor transport without loading any project code.
+    sandbox.execute(data[-1], **({"assets": handles} if handles else {}))
     _check_inputs(job, host.root, inputs, data[2])
     if authorize is not None:
         authorize()
+    if handles:
+        assets.check(job.assets, scope["assets"])
     request, cached = _reserve(host, scope, expected, gate)
     if scope["reuse"]:
         prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)
@@ -766,8 +789,8 @@ def _run(host, job, expected, waited=None, *, authorize=None):
                  "changed_measurement")
         record = dict(prior["receipt"], steps=[])
     else:
-        record, output = _measure(host, job, gate, inputs, data, cached)
-    _require(_inputs(job, host.root)[0] == inputs, "changed_inputs")
+        record, output = _measure(host, job, gate, inputs, data, cached, handles)
+    _require(_inputs(job, host.root, scope.get("assets"))[0] == inputs, "changed_inputs")
     record.pop("resourceWaitMs", None)  # A reused verdict cannot inherit another ticket's queue time.
     if waited is not None:
         record["resourceWaitMs"] = waited
@@ -898,6 +921,7 @@ def main(argv=None):
             cmd.add_argument("--repo", required=True, type=Path)
             cmd.add_argument("--head", required=True)
             cmd.add_argument("--recipe", required=True, type=Path)
+            cmd.add_argument("--assets", type=Path)
             cmd.add_argument("--file", dest="files", action="append", default=[])
             cmd.add_argument("--fresh", action="store_true")
             cmd.add_argument("--recheck", action="store_true")
@@ -928,7 +952,8 @@ def main(argv=None):
                     result = recover(host, args.ticket)
                 else:
                     job = Job(args.ticket, args.repo, args.head, args.recipe, tuple(args.files),
-                              args.base, args.full, args.fresh, args.pool, args.slots, args.wait, args.recheck)
+                              args.base, args.full, args.fresh, args.pool, args.slots, args.wait, args.recheck,
+                              args.assets)
                     result = plan(host, job) if args.action == "plan" else run(host, job, args.scope)
     except ReviewError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
