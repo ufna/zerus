@@ -63,7 +63,7 @@ class Assets(unittest.TestCase):
             self.review()
         self.pack.chmod(0o700)
         before = self.index.read_bytes()
-        for index in (b"", before * 2, b"../secret\n", b".git/config\n", b"/home/file\n",
+        for index in (b"", before * 2, b"../secret\n", b".git/config\n", b"/fixtures/texture.bin\n",
                       b"p/q/r/s/t.bin\n", b"dir\\escape\n", b"\xff\n",
                       b"".join(f"a{i}.bin\n".encode() for i in range(33))):
             self.index.write_bytes(index)
