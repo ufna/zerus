@@ -20,10 +20,10 @@ import tarfile
 import tempfile
 
 if __package__:
-    from .configure import recognized
+    from .configure import recognized, checkpoint_team
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from configure import recognized
+    from configure import recognized, checkpoint_team
     sys.path.pop(0)
 
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -198,6 +198,13 @@ def exportable(host, ticket):
     _inspect(host, ticket, measured=True, allow_landing=True)
 
 
+def checked_team(db, program, *, minimum=1):
+    try:
+        return checkpoint_team(db, program, minimum=minimum)
+    except (ValueError, KeyError, TypeError, IndexError):
+        raise ReviewError("unsupported_checkpoint") from None
+
+
 def _inspect(host, ticket, *, measured, allow_landing):
     validate_ticket(ticket)
     host._current()
@@ -214,9 +221,7 @@ def _inspect(host, ticket, *, measured, allow_landing):
     with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602),
-                 "unsupported_checkpoint")
-        team = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+        team = checked_team(db, program)
         current = team["gate"]
         _require(current and ((current["kind"] == "build" and current["ticket"] == ticket)
                               or (allow_landing and current["kind"] == "land")), "stale_gate")

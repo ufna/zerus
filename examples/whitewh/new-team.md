@@ -1,0 +1,103 @@
+# Plan a new team
+
+Open **new-team.html** at the top level of the extracted kit. Choose a
+template or open a plan a Lead prepared. Edit the goal, members, phases,
+tasks and dependencies. Review and download the draft to a private folder.
+The page works offline. Closing the page loses unsaved edits.
+
+On the review page, **Download provider** saves the same Python program
+as the CLI below. Check the SHA-256 against the file you install. This
+needs a browser that supports local file downloads and Web Crypto.
+Save the JSON separately if you want to edit it again. The extension
+starts with a draft when enabled. Opening the page grants no access.
+
+An agent can also write the same JSON directly. The plan carries no host
+name, account, model, folder, executable, permission or approval. Keep it
+private because task text can contain sensitive instructions. Review every
+assignment before enabling a program. Only the task and its acceptance
+criteria reach its worker. Include enough context in each title.
+
+## Plan format for people and agents
+
+For example, save this as `team.json` in a private folder.
+
+```json
+{
+  "format": "whitewh.team/1",
+  "name": "Documentation",
+  "goal": "Check the installation instructions",
+  "members": ["Lead", "Writer", "Reviewer"],
+  "phases": [
+    {
+      "name": "First pass",
+      "barrier": true,
+      "tasks": [
+        {"text":"Read README.md and identify missing prerequisites","criteria":"No edits","owner":2,"pipeline":"docs","minutes":10,"deps":[]},
+        {"text":"Propose a short example in the session","criteria":"No edits","owner":2,"pipeline":"check","minutes":15,"deps":[1]}
+      ]
+    }
+  ]
+}
+```
+
+This format creates a Standard plan. Use the exact fields shown, once each,
+in one UTF-8 JSON file up to 65,536
+bytes. Use printable, trimmed strings. Numeric fields are integers. The
+first slot is the Lead. The last slot reviews. Names are labels only.
+
+| Field | Accepted values |
+| --- | --- |
+| `name`, phase `name` | 1–48 characters each |
+| `goal` | 1–96 characters and at most 120 UTF-8 bytes |
+| `members` | 3–16 unique labels of 1–24 characters each |
+| `phases` | 1–8 nonempty draft phases with 1–64 tasks in total |
+| `barrier` | Boolean. True for the first phase. True waits for all earlier phases. |
+| `text`, `criteria` | 1–96 and 0–96 characters, at most 108 UTF-8 bytes together. Leading brackets are literal. |
+| `owner` | A worker slot, from 2 through the penultimate slot |
+| `pipeline` | `docs`, `code`, `check`, `release`, `desktop`, `solo` or `none` |
+| `minutes` | 1–1440 |
+| `deps` | Up to eight distinct earlier task numbers in ascending order. Count from 1 across all phases. |
+
+`docs` ends after independent Review. `check` asks the Lead. `code` uses
+Review, Test and Lead. `release` needs Review, a measured Build and Lead.
+`desktop` replaces the measured Build with a human decision.
+`solo` uses the author's self-check followed by a human decision.
+**A worker pass accepts a task with pipeline `none` immediately.**
+
+## Review and install
+
+Run these commands from the kit. Use a private, new output path.
+
+```sh
+python3 -IB examples/whitewh/configure.py --plan "$PLAN"
+python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
+  --output "$PROGRAM" --expect "$REVIEWED_SHA256"
+```
+
+1. Review the first command's JSON. Compare `plan` with the intended work
+   and check `onePass`. Its estimate counts one start per distinct assigned
+   session and every planned send across all phases. It excludes retries
+   and optional later changes. A smaller installation budget applies first.
+   If `overBudget` is true the command allows review only. Split the work.
+2. Set `REVIEWED_SHA256` to the reviewed program's `sha256` and use the
+   second command to write it. Equivalent JSON formatting gives the same
+   program. A changed assignment requires a fresh review. Keep the plan and
+   generated Python program together. Do not mix a new plan with an older
+   team's history or use a plan as an update to an existing installation.
+3. If any task uses `release`, run the whole plan with the private Linux
+   [source operator](control.md). The measured Build must belong to that
+   same installation. For a manual build decision in the [desktop](README.md),
+   change each such task to `desktop` before generating the program.
+   Map slots in order to the approved
+   accounts, sessions and folders. Verify the digest and limits. Avoid
+   duplicate installations on the same work. Only one WhiteWh program can
+   occupy the desktop entry at a time.
+4. Open **Plan**. Review the actual workers and check routes. Initializing
+   the program creates editable drafts with no session requests. Release
+   each phase with **Approve and run** when ready. The original seed
+   applies only when creating the checkpoint. Later edits persist.
+
+For a Lead-assisted start, give an ordinary agent this document and the
+goal, ask it to propose the file, then open its JSON in the offline editor.
+Choosing **Import** and reviewing the plan do not start a team. Agents can
+use the same CLI for preview and generation under the owner's instructions.

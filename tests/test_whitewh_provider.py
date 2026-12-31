@@ -379,6 +379,41 @@ class WhiteWh(workflow.Workflow):
         self.assertEqual(self.origin(self.chosen[2]["name"]), self.chosen[2])
         self.check_effects(history)
 
+    def test_desktop_imports_the_reviewed_plan_before_session_access(self):
+        with patch.object(sys, "path", [str(workflow.test_pause.REPO), str(SOURCE.parent), *sys.path]):
+            from scripts.extensions.provider_lab import session_desktop
+            import configure
+
+        def dispatch(op, **args):
+            return session_desktop.dispatch(self.root / "providers", dict(op=op, **args), cli=self.cli)
+
+        folder = self.owner.project
+        self.enterContext(chdir(folder))
+        plan = dict(format="whitewh.team/1", name="Manual", goal="Review the changes",
+                    members=["Lead", "Writer", "Reviewer"], phases=[
+                        dict(name="Check", barrier=True, tasks=[
+                            dict(text="Read the first chapter", criteria="Explain the result",
+                                 minutes=6, owner=2, pipeline="docs", deps=[])])])
+        code = configure.render(3, plan=plan)
+        ready, = dispatch("add", source=code.decode())["providers"]
+        self.assertEqual(ready["digest"], sha256(code).hexdigest())
+        self.assertEqual(self.owner.cli("access", {})["entries"], [])
+        info = folder.stat()
+        targets = [dict(computer="", agent="codex", folder=str(folder), device=str(info.st_dev),
+                        inode=str(info.st_ino)) for _ in plan["members"]]
+        enabled, = dispatch("enable", id=PACKAGE, generation=ready["generation"], digest=ready["digest"],
+                            scope=dict(targets=targets))["providers"]
+        pin = dict(id=PACKAGE, generation=enabled["generation"])
+        for _ in range(2):
+            self.assertTrue(dispatch("tick", **pin)["idle"])
+            page = dispatch("display", request=dict(self.page, op="view"))["view"]
+            self.assertEqual(page["title"], "Manual / Plan")
+            self.assertEqual([x["id"] for x in page["graph"]], ["t1"])
+            self.assertIn("approve", {a["id"] for a in page["actions"]})
+        self.assertFalse(self.test.admissions)
+        ended, = dispatch("disable", **pin)["providers"]
+        self.assertEqual(dispatch("remove", id=PACKAGE, generation=ended["generation"]), {"providers": []})
+
     def test_desktop_manager_with_selected_members(self):
         # Enter just below the native picker. The desktop manager must resolve
         # the reviewed IDs itself before it can request an owner grant.

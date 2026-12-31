@@ -1,0 +1,761 @@
+"use strict";
+// This page prepares a draft in memory. It has no connection to a team or an operator.
+(() => {
+  const $ = id => document.getElementById(id);
+  const bytes = value => new TextEncoder().encode(value).length;
+  const length = value => [...value].length;
+  const format = "whitewh.team/1", limit = 65536;
+  const pipelines = ["code", "docs", "check", "release", "none", "solo", "desktop"];
+  const steps = ["start", "members", "plan", "review"];
+  let language = /^ru(-|$)/i.test(navigator.language) ? "ru" : "en";
+  const t = (en, ru) => language === "ru" ? ru : en;
+  const pipelineHelp = value => ({
+    code: t("Review → Test → Lead. Test records a session’s report.", "Рецензия → Тест → Руководитель. Тест фиксирует ответ участника."),
+    docs: t("Review. A passing review accepts the work.", "Рецензия. Положительная оценка означает приёмку."),
+    check: t("Lead. The lead makes the final decision.", "Руководитель. Решение принимает руководитель."),
+    release: t("Review → Build → Lead. Requires a separate source operator.", "Рецензия → Сборка → Руководитель. Нужен отдельный оператор из исходного комплекта."),
+    none: t("No checks. The worker’s pass accepts the task immediately.", "Без проверок. Задача принимается сразу после положительного ответа исполнителя."),
+    solo: t("Self-check → Your decision. One session completes both steps.", "Самопроверка → Ваше решение. Исполнитель сам проверяет работу."),
+    desktop: t("Review → Manual build evidence → Lead. You record the result.", "Рецензия → Ручное подтверждение сборки → Руководитель. Вы вносите результат.")
+  })[value];
+  const options = () => ({
+    blank: [t("Blank plan", "Чистый план"), t("Start with one task", "Начните с одной задачи"), "M5 12h14M12 5v14"],
+    feature: [t("Feature", "Новая функция"), t("Build, test and document", "Код, тесты и описание"), "M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"],
+    docs: [t("Documentation", "Документация"), t("Research and peer review", "Исследование и рецензия"), "M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h6"],
+    release: [t("Release", "Выпуск"), t("Review with build evidence", "Рецензия и результат сборки"), "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5"]
+  });
+  const task = (text = "", owner = 2, pipeline = "docs", minutes = 30, deps = [], criteria = "") =>
+    ({text, criteria, owner, pipeline, minutes, deps});
+  const phase = (name, ...tasks) => ({name, barrier: true, tasks});
+  function template(id) {
+    const lead = t("Lead", "Руководитель"), reviewer = t("Reviewer", "Рецензент");
+    const members = [lead, t("Worker A", "Исполнитель А"), t("Worker B", "Исполнитель Б"), reviewer];
+    const create = (name, goal, ...phases) => ({format, name, goal, members, phases});
+    if (id === "blank") return create("", "", phase(t("First phase", "Первый этап"), task()));
+    if (id === "feature") {
+      members[1] = t("Developer", "Разработчик");
+      members[2] = t("Writer", "Автор");
+      return create(t("Search team", "Команда поиска"),
+        t("Help readers find a saved note by title", "Дать читателям поиск заметок по заголовку"),
+        phase(t("Implementation", "Разработка"),
+          task(t("Add title search", "Добавить поиск по заголовку"), 2, "code", 45, [],
+               t("Cover an empty query", "Учесть пустой запрос")),
+          task(t("Draft the search guide", "Написать инструкцию по поиску"), 3, "docs", 20)),
+        phase(t("Hand-off", "Передача"),
+          task(t("Verify the guide against the new search", "Сверить инструкцию с новым поиском"), 3, "check", 15, [1, 2])));
+    }
+    if (id === "docs") {
+      members[1] = t("Researcher", "Исследователь");
+      members[2] = t("Editor", "Редактор");
+      return create(t("Field notes", "Заметки"), t("Prepare a short reference with checked sources", "Подготовить справку с проверенными источниками"),
+        phase(t("Research", "Исследование"),
+          task(t("Gather three examples", "Собрать три примера"), 2, "docs", 25, [],
+               t("Cite each source", "Указать источники")),
+          task(t("Write the reference", "Подготовить справку"), 3, "docs", 35, [1]),
+          task(t("Check the final citations", "Проверить все ссылки"), 2, "check", 15, [2])));
+    }
+    return create(t("Release team", "Команда выпуска"), t("Review one release candidate and its build evidence", "Проверить кандидат на выпуск и результат сборки"),
+      phase(t("Preparation", "Подготовка"),
+        task(t("Summarize changes for this release", "Описать изменения выпуска"), 3, "docs", 20)),
+      phase(t("Verification", "Проверка"),
+        task(t("Prepare the candidate commit", "Подготовить коммит для выпуска"), 2, "release", 40, [1],
+             t("Record the exact version", "Указать версию"))));
+  }
+
+  let selected = "feature", data = template(selected);
+  let step = 0, group = 0, current = 0, dirty = false, pristine = true, reviewed = null;
+  const tasks = plan => plan.phases.flatMap(p => p.tasks);
+  const all = () => tasks(data);
+  const names = () => t(["Team", "Members", "Tasks", "Review"], ["Команда", "Участники", "Задачи", "Проверка"]);
+  const role = i => i === 0 ? t("Lead", "Руководитель") :
+    i === data.members.length - 1 ? t("Reviewer", "Рецензент") : t("Worker", "Исполнитель");
+  const phaseLabel = n => t("Phase ", "Этап ") + n;
+  const workerName = slot => slot + "  /  " + data.members[slot - 1];
+  const untitled = () => t("Untitled task", "Задача без названия");
+  const mins = n => n + t(" min", " мин");
+  const sizeText = (n, max) => n + " / " + max + t(" bytes", " байт");
+  const fail = () => { throw new Error("plan"); };
+  const require = ok => { if (!ok) fail(); };
+  const integer = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
+  const plain = (s, max, empty = false) => typeof s === "string" && (empty || s.length > 0) &&
+    s.trim() === s && length(s) <= max && !/[\p{C}\p{Z}]/u.test(s.replaceAll(" ", ""));
+  const shape = (obj, keys) => obj && typeof obj === "object" && !Array.isArray(obj) &&
+    Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj, key));
+  // Validate structure before binding a file to any UI fields.
+  function decode(raw) {
+    const value = JSON.parse(raw);
+    require(shape(value, ["format", "name", "goal", "members", "phases"]) && value.format === format);
+    require(Array.isArray(value.members) && integer(value.members.length, 3, 16));
+    require(Array.isArray(value.phases) && integer(value.phases.length, 1, 8));
+    let count = 0;
+    for (const p of value.phases) {
+      require(shape(p, ["name", "barrier", "tasks"]) && typeof p.barrier === "boolean" &&
+        Array.isArray(p.tasks) && integer(p.tasks.length, 1, 64 - count));
+      for (const item of p.tasks) {
+        require(shape(item, ["text", "criteria", "owner", "pipeline", "minutes", "deps"]));
+        require(Array.isArray(item.deps) && item.deps.length <= 8);
+        count++;
+      }
+    }
+    // JSON.parse collapses duplicate keys and converts floats to Numbers.
+    // In this fixed schema each field contributes exactly one unquoted colon.
+    const tokens = raw.replace(/"(?:\\.|[^"\\])*"/g, "");
+    require(tokens.split(":").length - 1 === 5 + value.phases.length * 3 + count * 6);
+    require((tokens.match(/-?[0-9][.eE0-9+-]*/g) || []).every(n => /^[1-9][0-9]{0,3}$/.test(n)));
+    require(!issues(value).length);
+    return value;
+  }
+
+  function issues(plan) {
+    const list = [];
+    let section = 0, p = 0, k = 0, n = 0;
+    const check = (ok, field, reason) => { if (!ok) list.push({section, p, k, field, reason}); };
+    const valid = max => t("Use 1–", "Введите 1–") + max + t(" printable characters without outer spaces.",
+      " печатных символов без пробелов по краям.");
+    check(plain(plan.name, 48), "name", valid(48));
+    check(plain(plan.goal, 96) && bytes(plan.goal) <= 120, "goal",
+      t("Use a short goal of 1–96 characters and up to 120 UTF-8 bytes.", "Цель должна занимать 1–96 символов и до 120 байт в UTF-8."));
+    section = 1;
+    plan.members.forEach((name, i) => {
+      check(plain(name, 24), "member-" + i, valid(24));
+      check(plan.members.indexOf(name) === i, "member-" + i,
+        t("Give every slot a different label.", "У каждого слота должно быть своё название."));
+    });
+    section = 2;
+    for (const item of plan.phases) {
+      k = 0;
+      check(plain(item.name, 48), "phaseName", valid(48));
+      check(p !== 0 || item.barrier === true, "barrier", t("The first phase has a barrier.", "Первый этап начинается с барьера."));
+      for (const job of item.tasks) {
+        n++;
+        check(plain(job.text, 96), "text", valid(96));
+        check(plain(job.criteria, 96, true), "criteria", t("Use up to 96 printable characters.", "Укажите до 96 печатных символов."));
+        check(typeof job.text === "string" && typeof job.criteria === "string" && bytes(job.text + job.criteria) <= 108,
+          typeof job.text === "string" && bytes(job.text) <= 108 ? "criteria" : "text",
+          t("Task and acceptance together must fit in 108 UTF-8 bytes.", "Задача и критерий вместе должны занимать до 108 байт в UTF-8."));
+        check(integer(job.owner, 2, plan.members.length - 1), "owner", t("Choose a worker slot.", "Выберите исполнителя."));
+        check(pipelines.includes(job.pipeline), "pipeline", t("Choose a pipeline.", "Выберите процесс."));
+        check(integer(job.minutes, 1, 1440), "minutes", t("Use 1–1440 whole minutes.", "Введите целое число от 1 до 1440 минут."));
+        check(job.deps.length <= 8 && job.deps.every((id, i) => integer(id, 1, n - 1) && (!i || job.deps[i-1] < id)),
+          "deps", t("Choose up to eight earlier tasks.", "Выберите до восьми предыдущих задач."));
+        k++;
+      }
+      p++;
+    }
+    check(bytes(JSON.stringify(plan)) <= limit, "name", t("The plan exceeds 64 KiB.", "План превышает 64 КиБ."));
+    return list;
+  }
+
+  // All proposal values go through text nodes or native form properties.
+  function el(parent, tag, value, cls) {
+    const node = document.createElement(tag);
+    if (value !== undefined) node.textContent = value;
+    if (cls) node.className = cls;
+    parent.append(node);
+    return node;
+  }
+  function button(parent, label, action, cls) {
+    const node = el(parent, "button", label, cls);
+    node.onclick = action;
+    return node;
+  }
+  function icon(parent, d) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    svg.append(path);
+    parent.append(svg);
+  }
+  function alertUser(reason = "") {
+    $("alert").hidden = !reason;
+    $("alert").textContent = reason;
+  }
+  function change() {
+    pristine = false;
+    dirty = true;
+    reviewed = null;
+    alertUser();
+    update();
+  }
+  function label(parent, caption, id) {
+    const field = el(parent, "div", undefined, "field");
+    el(field, "label", caption).htmlFor = id;
+    return field;
+  }
+  function input(parent, caption, id, value, commit, numeric = false) {
+    const field = label(parent, caption, id);
+    const node = el(field, "input");
+    node.id = id;
+    node.autocomplete = "off";
+    node.required = id !== "criteria";
+    if (numeric) {
+      node.type = "number";
+      node.min = 1;
+      node.max = 1440;
+      node.step = 1;
+    } else {
+      node.type = "text";
+      node.maxLength = 256;
+    }
+    node.value = value ?? "";
+    node.oninput = () => {
+      commit(numeric ? node.valueAsNumber : node.value);
+      change();
+    };
+    return node;
+  }
+  function select(parent, caption, id, values, value, commit) {
+    const field = label(parent, caption, id);
+    const node = el(field, "select");
+    node.id = id;
+    for (const [key, name] of values) el(node, "option", name).value = String(key);
+    node.value = String(value);
+    node.onchange = () => {
+      commit(node.value);
+      change();
+    };
+    return node;
+  }
+  function counter(node, id) {
+    const span = el(node.parentNode, "small", "", "counter");
+    span.id = id;
+    node.setAttribute("aria-describedby", id);
+  }
+  function ask(question, reason, action, onYes) {
+    $("question").textContent = question;
+    $("reason").textContent = reason;
+    $("choice").replaceChildren();
+    $("accept").textContent = action;
+    $("accept").onclick = () => {
+      $("confirm").close();
+      onYes();
+    };
+    $("confirm").showModal();
+  }
+  function usePlan(plan, source, index = 0) {
+    pristine = !!source;
+    selected = source;
+    data = plan;
+    group = current = 0;
+    dirty = false;
+    go(index);
+  }
+  function pick(id) {
+    if (selected === id && pristine) return;
+    const apply = () => usePlan(template(id), id);
+    if (pristine) apply();
+    else ask(t("Replace this draft?", "Заменить черновик?"),
+      t("The template replaces the team, members and all tasks in this tab.",
+        "Шаблон заменит команду, участников и все задачи в этой вкладке."),
+      t("Use template", "Выбрать шаблон"), apply);
+  }
+  function start(area) {
+    const panel = el(area, "section", undefined, "panel");
+    el(panel, "h2", t("Choose a starting point", "Выберите шаблон"));
+    const grid = el(panel, "div", undefined, "templates");
+    for (const [key, [title, detail, path]] of Object.entries(options())) {
+      const tile = button(grid, "", () => pick(key), "template");
+      tile.id = "template-" + key;
+      tile.setAttribute("aria-pressed", String(selected === key));
+      icon(tile, path);
+      const label = el(tile, "span");
+      el(label, "strong", title);
+      el(label, "small", detail);
+    }
+    const name = input(panel, t("Team name", "Название команды"), "name", data.name, v => data.name = v);
+    name.placeholder = t("Give the team a short name", "Короткое название команды");
+    counter(name, "nameSize");
+    const goal = input(panel, t("Goal", "Цель"), "goal", data.goal, v => data.goal = v);
+    goal.placeholder = t("What should be ready when the work is done?", "Какой результат должна получить команда?");
+    counter(goal, "goalSize");
+    el(panel, "p", t("The goal gives members context. Write exact instructions on each task.",
+      "Цель задаёт контекст. Конкретные инструкции добавьте в задачи."), "hint");
+    overview(area);
+  }
+  function overview(parent) {
+    const aside = el(parent, "aside", undefined, "panel side");
+    const bar = el(aside, "div", undefined, "line");
+    el(bar, "h2", t("Plan overview", "Обзор плана"));
+    el(bar, "span", selected ? options()[selected][0] : t("Imported", "Из файла"), "badge");
+    const totals = el(aside, "div", undefined, "totals");
+    const jobs = all();
+    for (const [label, value] of [
+      [t("Members", "Участники"), data.members.length], [t("Phases", "Этапы"), data.phases.length],
+      [t("Tasks", "Задачи"), jobs.length], [t("Planned work", "Оценка"), mins(jobs.reduce((sum,j) => sum + (j.minutes || 0), 0))]
+    ]) {
+      const box = el(totals, "div");
+      el(box, "strong", value);
+      el(box, "small", label);
+    }
+    el(aside, "h3", t("Phase order", "Порядок этапов"));
+    const order = el(aside, "ol", undefined, "order");
+    data.phases.forEach((p, i) => {
+      const row = el(order, "li");
+      el(row, "span", p.name || phaseLabel(i + 1));
+      el(row, "small", String(p.tasks.length) + t(p.tasks.length === 1 ? " task" : " tasks", " зад."));
+    });
+    let note = t("Only labels and tasks go into this plan. Keep passwords and account details out.",
+      "В плане нужны названия и задачи. Не указывайте пароли или данные аккаунтов.");
+    if (step === 1) note = t("Slot order matters. Check that the selected workers can see each other’s outputs before approving.",
+      "Порядок слотов важен. Перед одобрением проверьте, доступны ли участникам результаты работы друг друга.");
+    if (jobs.some(job => job.pipeline === "release")) note = pipelineHelp("release");
+    el(aside, "p", note, "callout");
+  }
+  function workers(except) {
+    return data.members.slice(1, -1).map((_, i) => [i+2, workerName(i+2)]).filter(([slot]) => slot !== except);
+  }
+  function removeWorker(slot) {
+    const assigned = all().filter(job => job.owner === slot).length;
+    const other = workers(slot);
+    let move = other[0][0];
+    const reason = t("Later slots will be renumbered.", "Номера следующих слотов изменятся.") +
+      (assigned ? t(" Tasks to reassign: ", " Задач для переназначения: ") + assigned : "");
+    ask(t("Remove worker ", "Удалить исполнителя ") + workerName(slot) + "?", reason,
+      t("Remove worker", "Удалить исполнителя"), () => {
+        for (const job of all()) {
+          if (job.owner === slot) job.owner = move;
+          if (job.owner > slot) job.owner--;
+        }
+        data.members.splice(slot - 1, 1);
+        refresh("member-" + (slot - 1));
+      });
+    if (assigned) {
+      const field = el($("choice"), "div", undefined, "field");
+      el(field, "label", t("Assign these tasks to", "Передать эти задачи")).htmlFor = "reassign";
+      const choice = el(field, "select");
+      choice.id = "reassign";
+      for (const [n, name] of other) el(choice, "option", name).value = n;
+      choice.onchange = () => { move = Number(choice.value); };
+    }
+  }
+  function members(area) {
+    const panel = el(area, "section", undefined, "panel members");
+    const line = el(panel, "div", undefined, "line");
+    el(line, "h2", t("Ordered slots", "Порядок слотов"));
+    el(line, "small", data.members.length + " / 16");
+    el(panel, "p", t("Give each slot a unique label of up to 24 characters. Keep at least one worker.",
+      "Дайте каждому слоту уникальное название до 24 символов. Нужен хотя бы один исполнитель."), "hint");
+    data.members.forEach((name, i) => {
+      const row = el(panel, "div", undefined, "member");
+      el(row, "span", String(i+1).padStart(2, "0"), "slot");
+      el(row, "label", role(i)).htmlFor = "member-" + i;
+      const node = input(row, role(i) + " " + (i+1), "member-" + i, name, v => data.members[i] = v);
+      node.setAttribute("aria-label", role(i) + " " + (i+1));
+      if (i && i < data.members.length - 1) {
+        const remove = button(row, "×", () => removeWorker(i+1), "remove");
+        remove.disabled = data.members.length <= 3;
+        remove.title = t("Remove worker ", "Удалить исполнителя ") + (i+1);
+        remove.setAttribute("aria-label", remove.title);
+      }
+    });
+    const add = button(panel, t("+ Add worker", "+ Добавить исполнителя"), () => {
+      let i = data.members.length - 1;
+      let name;
+      do { name = t("Worker ", "Исполнитель ") + i++; } while (data.members.includes(name));
+      data.members.splice(data.members.length - 1, 0, name);
+      refresh("member-" + (data.members.length-2));
+    }, "add");
+    add.id = "addWorker";
+    add.disabled = data.members.length >= 16;
+    overview(area);
+  }
+
+  // Numbering is positional. Move references with the task objects, never with old row numbers.
+  function restructure(edit) {
+    const before = all();
+    edit();
+    const ids = new Map(all().map((job, i) => [job, i + 1]));
+    for (const job of before) {
+      if (ids.has(job)) job.deps = job.deps.map(n => ids.get(before[n-1])).filter(Boolean);
+    }
+    data.phases[0].barrier = true;
+    refresh("text");
+  }
+  function erase(whole) {
+    const jobs = all(), phase = data.phases[group];
+    const removed = new Set(whole ? phase.tasks : [phase.tasks[current]]);
+    const affected = jobs.flatMap((job, i) => !removed.has(job) && job.deps.some(id => removed.has(jobs[id - 1])) ? ["#" + (i+1)] : []);
+    const question = whole ? t("Remove this phase and its tasks?", "Удалить этап и его задачи?") :
+      t("Remove task #", "Удалить задачу №") + (jobs.indexOf(phase.tasks[current]) + 1) + "?";
+    const reason = t("Later tasks will be renumbered.", "Номера следующих задач изменятся.") +
+      (affected.length ? t(" This removes prerequisites from ", " Зависимости изменятся у задач ") + affected.join(", ") + "." : "");
+    ask(question, reason, t("Remove", "Удалить"), () => restructure(() => {
+      if (whole) {
+        data.phases.splice(group, 1);
+        group = Math.min(group, data.phases.length - 1);
+        current = 0;
+      } else {
+        phase.tasks.splice(current, 1);
+        current = Math.min(current, phase.tasks.length - 1);
+      }
+    }));
+  }
+  function outline(area, jobs) {
+    const panel = el(area, "section", undefined, "panel outline");
+    const line = el(panel, "div", undefined, "line");
+    el(line, "h2", t("Phases", "Этапы"));
+    el(line, "small", data.phases.length + " / 8");
+    const list = el(panel, "div", undefined, "task-list");
+    let id = 0;
+    data.phases.forEach((phase, i) => {
+      const row = el(list, "div", undefined, "branch");
+      const heading = el(row, "h3");
+      el(heading, "span", "P" + (i+1));
+      el(heading, "b", phase.name || phaseLabel(i+1)).id = "phase-" + i;
+      phase.tasks.forEach((job, j) => {
+        id++;
+        const node = button(row, "", () => {
+          group = i;
+          current = j;
+          draw();
+          $("text").focus({preventScroll: true});
+          $("editor").scrollIntoView({block: "nearest"});
+        });
+        node.id = "task-" + id;
+        if (group === i && current === j) node.setAttribute("aria-current", "true");
+        el(node, "small", "#" + id);
+        el(node, "span", job.text || untitled());
+      });
+      const more = button(row, t("+ Add task", "+ Добавить задачу"), () => restructure(() => {
+        group = i;
+        current = phase.tasks.length;
+        phase.tasks.push(task("", 2 + jobs.length % (data.members.length-2)));
+      }), "more");
+      more.id = "addTask-" + i;
+      more.disabled = jobs.length >= 64;
+    });
+    const add = button(panel, t("+ Add phase", "+ Добавить этап"), () => restructure(() => {
+      group = data.phases.length;
+      current = 0;
+      data.phases.push(phase(phaseLabel(group+1), task()));
+    }), "add");
+    add.id = "addPhase";
+    add.disabled = jobs.length >= 64 || data.phases.length >= 8;
+  }
+  function prerequisites(panel, job, prior) {
+    const field = el(panel, "fieldset");
+    field.id = "deps";
+    el(field, "legend", t("Prerequisites", "Предшественники"));
+    if (!prior.length) {
+      el(field, "small", t("The first task has no prerequisites.", "У первой задачи нет предшественников."));
+      return;
+    }
+    const note = el(field, "small");
+    const area = el(field, "div", undefined, "links");
+    const boxes = [];
+    function sync() {
+      note.textContent = t("Choose up to eight earlier tasks. ", "Выберите до восьми предыдущих задач. ") + job.deps.length + " / 8";
+      for (const box of boxes) box.disabled = job.deps.length === 8 && !box.checked;
+    }
+    prior.forEach((item, i) => {
+      const row = el(area, "label");
+      const box = el(row, "input");
+      box.type = "checkbox";
+      box.value = String(i+1);
+      box.checked = job.deps.includes(i+1);
+      boxes.push(box);
+      el(row, "span", "#" + (i+1) + "  " + (item.text || untitled()));
+      box.onchange = () => {
+        job.deps = boxes.filter(b => b.checked).map(b => Number(b.value));
+        sync();
+        change();
+      };
+    });
+    sync();
+  }
+  function plan(area) {
+    const jobs = all(), phase = data.phases[group], job = phase.tasks[current], id = jobs.indexOf(job)+1;
+    outline(area, jobs);
+    const panel = el(area, "section", undefined, "panel editor");
+    panel.id = "editor";
+    let line = el(panel, "div", undefined, "line");
+    el(line, "h2", phaseLabel(group+1));
+    button(line, t("Remove phase", "Удалить этап"), () => erase(true), "remove").disabled = data.phases.length <= 1;
+    input(panel, t("Phase name", "Название этапа"), "phaseName", phase.name, v => phase.name = v);
+    const row = el(panel, "label", undefined, "barrier");
+    const barrier = el(row, "input");
+    barrier.type = "checkbox";
+    barrier.id = "barrier";
+    barrier.checked = phase.barrier;
+    barrier.disabled = !group;
+    barrier.onchange = () => { phase.barrier = barrier.checked; change(); };
+    el(row, "span", !group ? t("First phase always starts with a barrier.", "Первый этап всегда начинается с барьера.") :
+      t("Wait for all earlier phases. Clear for parallel work.", "Ждать все предыдущие этапы. Снимите отметку для параллельной работы."));
+    line = el(panel, "div", undefined, "line divider");
+    el(line, "h2", t("Task #", "Задача №") + id);
+    const eraseTask = button(line, t("Remove task", "Удалить задачу"), () => erase(false), "remove");
+    eraseTask.disabled = phase.tasks.length === 1;
+    if (eraseTask.disabled) eraseTask.title = t("Keep one task per phase.", "На каждом этапе нужна хотя бы одна задача.");
+    const title = input(panel, t("Assignment", "Задание"), "text", job.text, v => job.text = v);
+    title.placeholder = t("What should the worker do?", "Что нужно сделать?");
+    const criteria = input(panel, t("Acceptance criteria (optional)", "Критерий приёмки (необязательно)"), "criteria",
+      job.criteria, v => job.criteria = v);
+    criteria.placeholder = t("How can someone verify it?", "Как проверить результат?");
+    el(panel, "small", "", "hint").id = "budget";
+    title.setAttribute("aria-describedby", "budget");
+    criteria.setAttribute("aria-describedby", "budget");
+    const controls = el(panel, "div", undefined, "controls");
+    select(controls, t("Worker", "Исполнитель"), "owner", workers(), job.owner, v => job.owner = Number(v));
+    input(controls, t("Minutes", "Минуты"), "minutes", job.minutes, v => job.minutes = v, true);
+    select(controls, t("Pipeline", "Процесс"), "pipeline", pipelines.map(p => [p,p]), job.pipeline, v => job.pipeline = v);
+    el(panel, "p", "", "hint").id = "meaning";
+    prerequisites(panel, job, jobs.slice(0, id-1));
+  }
+  function review(area) {
+    const panel = el(area, "section", undefined, "panel review");
+    el(panel, "h2", data.name);
+    el(panel, "p", data.goal);
+    const members = el(panel, "div", undefined, "roster");
+    data.members.forEach((name, i) => {
+      const label = name === role(i) ? name : role(i) + "  /  " + name;
+      el(members, "span", (i+1) + "  /  " + label);
+    });
+    let n = 0;
+    for (const [i, p] of data.phases.entries()) {
+      const caption = el(panel, "div", undefined, "line divider");
+      el(caption, "h2", "P" + (i+1) + "  /  " + p.name);
+      el(caption, "span", p.barrier ? t("Barrier", "Барьер") : t("Parallel", "Параллельно"), "badge");
+      for (const job of p.tasks) {
+        const card = el(panel, "article");
+        el(card, "strong", "#" + (++n) + "  " + job.text);
+        if (job.criteria) el(card, "p", t("Accept when  /  ", "Критерий  /  ") + job.criteria);
+        el(card, "small", [workerName(job.owner), mins(job.minutes), job.pipeline].join("  /  "));
+        if (job.deps.length) el(card, "small", t("After ", "После ") + job.deps.map(id => "#" + id).join(", "));
+        el(card, "p", pipelineHelp(job.pipeline), job.pipeline === "none" || job.pipeline === "release" ? "warn" : "hint");
+      }
+    }
+    reviewed = JSON.stringify(data);
+    const side = el(area, "aside", undefined, "panel side");
+    const measured = all().some(job => job.pipeline === "release");
+    el(side, "h2", measured ? t("Use a Linux operator", "Нужен оператор на Linux")
+      : t("Install in Zerus", "Установка в Zerus"));
+    const cost = onePass(data);
+    el(side, "p", t("One pass takes ", "На один проход нужно ") + cost.operations +
+      t(" operations out of 128. Reserve extra for retries.", " из 128 операций. Оставьте запас на повторные попытки."));
+    if (cost.operations > 128) {
+      el(side, "p", t("Split this plan into smaller teams before installing.",
+        "План превышает лимит. Разделите его между несколькими командами."), "warn");
+    } else {
+      offerProgram(side, reviewed);
+      const list = el(side, "ol", undefined, "instructions");
+      if (measured) {
+        el(list, "li", t("The release pipeline requires a measured Build. Run this whole plan with the private source operator in the kit. See examples/whitewh/control.md.",
+          "Для release требуется проверенная сборка. Запустите весь план через оператора из комплекта. Инструкция в examples/whitewh/control.md."), "warn");
+        el(list, "li", t("To run from the desktop instead, change each release task to desktop and review its build manually. Install only once.",
+          "Для запуска из приложения замените release на desktop в каждой такой задаче и проверьте сборку вручную. Установите план только один раз."));
+      } else {
+        el(list, "li", t("Open Settings → Extensions → My extensions → Local providers. Choose Add provider and select the downloaded Python file.",
+          "Откройте Настройки → Расширения → Мои расширения → Локальные модули. Нажмите «Добавить модуль» и выберите скачанный файл Python."));
+      }
+      el(list, "li", t("Verify the file, permissions, accounts and folders. Enable only if you trust this kit.",
+        "Сверьте файл, права, аккаунты и папки участников. Включайте расширение, только если доверяете комплекту."));
+      el(list, "li", t("Open WhiteWh, check the draft and approve each phase when ready.",
+        "Откройте WhiteWh, проверьте черновик и одобрите каждый этап отдельно, когда будете готовы."));
+    }
+    el(side, "p", t("Downloading starts no sessions. Save the JSON privately to edit the plan later.",
+      "Скачивание не запускает сессии. Сохраните JSON в закрытой папке, чтобы позже изменить план."), "callout");
+    const details = el(panel, "details");
+    el(details, "summary", t("Inspect JSON", "Просмотреть JSON"));
+    el(details, "pre", JSON.stringify(data, null, 2));
+  }
+
+  function explain(field, reason) {
+    const id = field.id + "-error";
+    if (!reason) {
+      $(id)?.remove();
+      field.removeAttribute("aria-errormessage");
+      return;
+    }
+    const note = $(id) || el(field.parentNode, "small", "", "problem");
+    note.id = id;
+    note.textContent = reason;
+    field.setAttribute("aria-errormessage", id);
+  }
+  function update() {
+    const errors = issues(data);
+    const jobs = all();
+    if (step === 0) {
+      $("nameSize").textContent = length(data.name) + " / 48";
+      $("goalSize").textContent = length(data.goal) + t(" / 96 chars   ", " / 96 симв.   ") + sizeText(bytes(data.goal), 120);
+    }
+    if (step === 2) {
+      const phase = data.phases[group], job = phase.tasks[current];
+      $("phase-" + group).textContent = phase.name || phaseLabel(group+1);
+      $("task-" + (jobs.indexOf(job)+1)).querySelector("span").textContent = job.text || untitled();
+      $("budget").textContent = t("Assignment and acceptance  /  ", "Задание и критерий  /  ") + sizeText(bytes(job.text + job.criteria), 108);
+      $("budget").classList.toggle("warn", bytes(job.text + job.criteria) > 108);
+      $("meaning").textContent = pipelineHelp(job.pipeline);
+      $("meaning").classList.toggle("warn", job.pipeline === "none" || job.pipeline === "release");
+    }
+    for (const field of $("stage").querySelectorAll(".field input, .field select")) {
+      const error = errors.find(e => e.section === step && e.field === field.id &&
+        (step !== 2 || (e.p === group && (field.id === "phaseName" || e.k === current))));
+      field.setAttribute("aria-invalid", String(!!error));
+      field.title = error?.reason || "";
+      if (document.activeElement === field || field.hasAttribute("aria-errormessage")) explain(field, error?.reason);
+    }
+    $("notice").textContent = [
+      t("Members ", "Участники ") + data.members.length,
+      t("Phases ", "Этапы ") + data.phases.length,
+      t("Tasks ", "Задачи ") + jobs.length + t(" of 64", " из 64")
+    ].join("    /    ");
+  }
+  function draw() {
+    alertUser();
+    reviewed = null;
+    document.documentElement.lang = language;
+    document.title = "WhiteWh Teams — " + t("New team", "Новая команда");
+    $("product").textContent = t("New team", "Новая команда");
+    $("offline").textContent = t("Offline", "Локально");
+    $("languages").setAttribute("aria-label", t("Language", "Язык"));
+    $("en").setAttribute("aria-pressed", String(language === "en"));
+    $("ru").setAttribute("aria-pressed", String(language === "ru"));
+    $("importText").textContent = t("Import JSON", "Загрузить JSON");
+    $("cancel").textContent = t("Cancel", "Отмена");
+    $("steps").setAttribute("aria-label", t("Setup steps", "Шаги настройки"));
+    steps.forEach((id, i) => {
+      const control = $(id);
+      control.replaceChildren();
+      el(control, "span", step > i ? "✓" : String(i+1)).setAttribute("aria-hidden", "true");
+      control.append(names()[i]);
+      control.classList.toggle("done", step > i);
+      if (step === i) control.setAttribute("aria-current", "step");
+      else control.removeAttribute("aria-current");
+    });
+    $("heading").textContent = t(["Plan a new team", "Choose your team", "Map out the work", "Review the plan"],
+      ["Создайте команду", "Настройте состав", "Распределите работу", "Проверьте план"])[step];
+    $("subtitle").textContent = t([
+      "Start from an example or import a draft from your lead. Nothing leaves this page until you download the plan.",
+      "Name the slots in order. You’ll choose actual agents and accounts during desktop approval.",
+      "Select a task to edit its instructions, owner and prerequisites. Each phase needs at least one task.",
+      "Read every assignment as a future agent instruction. Go back to edit any detail before downloading."
+    ], [
+      "Выберите пример или загрузите черновик руководителя. До скачивания плана данные остаются на этой странице.",
+      "Назовите слоты по порядку. Агентов и аккаунты вы выберете при одобрении в приложении.",
+      "Выберите задачу, чтобы задать инструкции, исполнителя и связи. На каждом этапе нужна хотя бы одна задача.",
+      "Прочтите каждую задачу как будущую инструкцию агенту. Перед скачиванием можно вернуться и внести правки."
+    ])[step];
+    $("back").hidden = !step;
+    $("back").textContent = t("← Back", "← Назад");
+    $("download").textContent = t("Download JSON ↓", "Скачать JSON ↓");
+    $("download").hidden = step !== 3;
+    $("next").hidden = step === 3;
+    $("next").textContent = (names()[step+1] || "") + " →";
+    const area = $("stage");
+    area.replaceChildren();
+    area.className = steps[step];
+    [start, members, plan, review][step](area);
+    update();
+    if (step === 2) {
+      const list = area.querySelector(".task-list");
+      const active = list.querySelector("[aria-current]");
+      list.scrollTop = active.offsetTop - list.clientHeight / 2;
+    }
+  }
+  function go(target) {
+    const issue = issues(data).find(item => item.section < target);
+    if (issue) {
+      step = issue.section;
+      if (step === 2) { group = issue.p; current = issue.k; }
+      draw();
+      alertUser(issue.reason);
+      const field = $(issue.field);
+      explain(field, issue.reason);
+      field.focus();
+      field.scrollIntoView({block: "center"});
+      return;
+    }
+    step = target;
+    draw();
+    $("heading").focus({preventScroll: true});
+    window.scrollTo(0, 0);
+  }
+  function refresh(focus) {
+    pristine = false;
+    dirty = true;
+    draw();
+    $(focus).focus();
+  }
+  function translate(lang) {
+    if (lang === language) return;
+    language = lang;
+    // Localize sample text only while choosing an untouched template.
+    if (step === 0 && pristine) data = template(selected);
+    draw();
+  }
+  async function loadFile() {
+    const file = $("importFile").files[0];
+    $("importFile").value = "";
+    if (!file) return;
+    $("import").disabled = true;
+    try {
+      require(file.size > 0 && file.size <= limit);
+      const raw = await file.slice(0, limit + 1).arrayBuffer();
+      require(raw.byteLength === file.size);
+      const plan = decode(new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw));
+      const info = [plan.name, plan.members.length + t(" members", " уч."), tasks(plan).length + t(" tasks", " зад.")];
+      ask(t("Open this proposal?", "Открыть предложение?"), info.join("  /  ") + ". " +
+        t("It will replace the current draft. Review each instruction before use.",
+          "Оно заменит текущий черновик. Перед использованием проверьте каждую инструкцию."),
+        t("Open for review", "Открыть для проверки"), () => usePlan(plan, null, 3));
+    } catch {
+      alertUser(t("Could not import. Choose a valid whitewh.team/1 JSON file up to 64 KiB. Your draft is unchanged.",
+        "Не удалось загрузить файл. Выберите корректный JSON в формате whitewh.team/1 до 64 КиБ. Черновик сохранён без изменений."));
+      $("alert").scrollIntoView({block: "nearest"});
+    } finally {
+      $("import").disabled = false;
+    }
+  }
+  function saveFile(content, type, name) {
+    const url = URL.createObjectURL(new Blob([content], {type}));
+    const link = el(document.body, "a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+  async function offerProgram(side, snapshot) {
+    try {
+      const program = makeTeamProgram(data);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", program));
+      if (!side.isConnected || snapshot !== reviewed) return;
+      const pin = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+      const action = button(side, t("Download provider ↓", "Скачать расширение ↓"), () => {
+        if (step !== 3 || reviewed !== snapshot || snapshot !== JSON.stringify(data) || issues(data).length) return;
+        saveFile(program, "application/octet-stream", "whitewh-team.py");
+        $("notice").textContent = t("Provider download requested. Save the JSON too.", "Расширение подготовлено. Сохраните и JSON.");
+      }, "primary");
+      action.id = "provider";
+      const detail = el(side, "details");
+      el(detail, "summary", t("Verify SHA-256", "Проверить SHA-256"));
+      el(detail, "code", pin).id = "fingerprint";
+      side.querySelector("ol").before(action, detail);
+    } catch {
+      el(side, "p", t("Save JSON and use configure.py --plan FILE to prepare the program.",
+        "Сохраните JSON и подготовьте расширение командой configure.py --plan FILE."), "warn");
+    }
+  }
+  function download() {
+    if (step !== 3 || !reviewed || reviewed !== JSON.stringify(data) || issues(data).length) return;
+    saveFile(reviewed, "application/json", "whitewh-team.json");
+    dirty = false;
+    $("notice").textContent = t("Download requested. Keep the file private.", "Скачивание запрошено. Храните файл в закрытой папке.");
+  }
+  steps.forEach((id, i) => $(id).onclick = () => go(i));
+  $("en").onclick = () => translate("en");
+  $("ru").onclick = () => translate("ru");
+  $("import").onclick = () => $("importFile").click();
+  $("importFile").onchange = loadFile;
+  $("cancel").onclick = () => $("confirm").close();
+  $("next").onclick = () => go(step+1);
+  $("back").onclick = () => go(step-1);
+  $("download").onclick = download;
+  window.addEventListener("beforeunload", event => {
+    if (dirty) { event.preventDefault(); event.returnValue = true; }
+  });
+  draw();
+})();

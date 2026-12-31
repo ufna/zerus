@@ -8,6 +8,17 @@ maintenance. See [the comparison matrix](../../docs/whitewh-qualification.md)
 for the scope of the port. The [scenario guide](examples/whitewh/compatibility.md)
 compares each workflow with the fork.
 
+## Create a team
+
+Open [New team](new-team.html) from this folder. Pick a template or open a
+JSON proposal from an agent. Review the team and each assignment, then
+download the Python provider. The page works offline. Save the JSON too
+if you want to edit the plan later. See [the agent format and CLI](examples/whitewh/new-team.md)
+to prepare or verify the exact same program from a terminal.
+For plans that include a measured `release` pipeline, use the private
+Linux source operator for the entire plan. Select `desktop` instead for
+a manual build decision in the app.
+
 ## Install the extension
 
 For a complete command-line workflow from the extracted kit, start a
@@ -17,7 +28,8 @@ can require a [confirmed branch update](examples/whitewh/publication.md)
 before the task is accepted. A [foreground watch](examples/whitewh/auto.md)
 can drive approved work and measure one named attempt on Linux.
 
-Select **examples/whitewh/whitewh.py** in **Settings → Extensions → My
+Select the generated program or, for an empty four-slot team,
+**examples/whitewh/whitewh.py** in **Settings → Extensions → My
 extensions → Local providers → Add provider**. It is the only file to
 install. Review the program and digest before enabling it. Check for
 `sessionAuthority.existingSession` with `hgs extension provider --describe`

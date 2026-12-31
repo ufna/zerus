@@ -47,8 +47,11 @@ def parse(argv):
 def attempt(host, args):
     """Pin the approved task until the gate, allowing only execution progress."""
     with host._lock(seconds=1):
-        require(host.active(host.generation) and not host.unsettled()
+        active = host.active(host.generation)
+        require(active and not host.unsettled()
                 and not control.session_update.pending(host), "inactive")
+        program = host.db.execute("SELECT program FROM installation").fetchone()[0]
+        require(control.digest(program) == active["digest"] and control.recognized(program), "wrong_program")
         path = host.state_dir / "checkpoint"
         require(not path.is_symlink() and path.is_file()
                 and path.with_name("checkpoint.initialized").is_file(), "missing_plan")
@@ -58,7 +61,7 @@ def attempt(host, args):
             row = db.execute("SELECT data FROM task WHERE number=?", (args.task,)).fetchone()
             require(row, "missing_task")
             task = json.loads(row[0])
-            team = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+            team = runner.source.checked_team(db, program)
         stages = team["catalog"][task["pipeline"]]
         require(task["n"] == args.task and task["ordinal"] == args.attempt
                 and task["state"] in ("queued", "running", "starting", "gate")

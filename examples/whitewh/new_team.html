@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>WhiteWh Teams — New team</title>
+  <style>/*NEW_TEAM_CSS*/</style>
+</head>
+<body spellcheck="false">
+  <header>
+    <div class="brand">
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <path d="M3 8l6 17 7-16 7 16 6-17" stroke="currentColor" stroke-width="3" stroke-linejoin="round"/>
+        <circle cx="16" cy="8" r="4" fill="currentColor"/>
+      </svg>
+      <strong>WhiteWh Teams</strong><span class="slash">/</span><span id="product"></span>
+    </div>
+    <div class="actions">
+      <span class="offline" id="offline"></span>
+      <input id="importFile" type="file" accept=".json,application/json" hidden>
+      <button id="import">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+             stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7" aria-hidden="true">
+          <path d="M10 13V2M6 6l4-4 4 4M3 11v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5"/>
+        </svg><span id="importText"></span>
+      </button>
+      <div id="languages" role="group">
+        <button id="en" lang="en" aria-label="English">EN</button>
+        <button id="ru" lang="ru" aria-label="Русский">RU</button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <nav id="steps">
+      <button id="start"></button><button id="members"></button><button id="plan"></button><button id="review"></button>
+    </nav>
+    <div class="heading">
+      <h1 id="heading" tabindex="-1"></h1>
+      <p id="subtitle"></p>
+    </div>
+    <div id="alert" role="alert" hidden></div>
+    <div id="stage"></div>
+  </main>
+  <footer>
+    <div class="foot">
+      <span id="notice" role="status"></span>
+      <button id="back"></button>
+      <button id="next" class="primary"></button>
+      <button id="download" class="primary" hidden></button>
+    </div>
+  </footer>
+  <dialog id="confirm" aria-labelledby="question" aria-describedby="reason">
+    <h2 id="question"></h2>
+    <p id="reason"></p>
+    <div id="choice"></div>
+    <div class="actions">
+      <button id="cancel" autofocus></button>
+      <button id="accept"></button>
+    </div>
+  </dialog>
+  <script>/*NEW_TEAM_JS*/</script>
+</body>
+</html>
