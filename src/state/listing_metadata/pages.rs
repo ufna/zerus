@@ -520,7 +520,7 @@ impl Reader {
     }
 
     pub fn revisions(&self, since: i64, cursor: Option<&RevisionCursor>) -> anyhow::Result<RevisionPage> {
-        self.revision_page(since, cursor, &mut std::collections::BTreeSet::new())
+        self.revision_page(since, cursor, &mut std::collections::BTreeSet::new(), true)
     }
 
     // Watch may carry unmatched source keys across one page boundary on
@@ -529,6 +529,7 @@ impl Reader {
     pub fn revision_page(
         &self, since: i64, cursor: Option<&RevisionCursor>,
         unmatched: &mut std::collections::BTreeSet<String>,
+        allow_membership_scan: bool,
     ) -> anyhow::Result<RevisionPage> {
         self.0.verify()?;
         let version: i64 = self.0.db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -699,7 +700,13 @@ impl Reader {
                 && current_revision == cursor.through
                 && page_current
                 && ready
-                && repair::directories_match(&current, &dirs)?
+                // A queued replacement can prove membership later. Never
+                // certify a changed namespace from its stamp alone.
+                && (if allow_membership_scan {
+                    repair::directories_match(&current, &dirs)?
+                } else {
+                    repair::directories(&current)? == dirs
+                })
                 && repair::gap_stamp(&current)? == gap
                 && current.active_cut()?.is_some_and(|cut| current.covers(&cut)))
         })()

@@ -666,7 +666,7 @@ function useRows(strip: boolean) {
     return Math.abs(viewport.offset() - next) < 1;
   });
   const totalSize = () => layout().total;
-  return { ref: viewport.ref, rows, parts, rowAt, reveal, scrollToIndex: viewport.scrollToIndex, byId, keys, gitKeys, startOf, layout, heightOf, indexOf, totalSize };
+  return { ref: viewport.ref, element: viewport.element, rows, parts, rowAt, reveal, scrollToIndex: viewport.scrollToIndex, byId, keys, gitKeys, startOf, layout, heightOf, indexOf, totalSize };
 }
 
 /** The panel slide in flight, and the timer that ends it. */
@@ -757,18 +757,28 @@ export function SessionList() {
     });
   });
   onCleanup(() => publishDemand(null));
-  // Reveal the selected row once it exists. A creation card can be replaced
-  // by its live session before the frame, invalidating the earlier scroll.
+  // Let the batch replace a creation card and settle its rank before
+  // scrolling. Only an unmeasured viewport needs to wait for a frame.
   createEffect(on([revealing, selectedKey, () => revealing() ? list.indexOf(revealing()!) : undefined], ([id, selected, index]) => {
     if (!id) return;
     if (selected !== id) { setRevealing(undefined); return; }
     if (index === undefined) return;
-    const frame = requestAnimationFrame(() => {
-      if (revealing() !== id || selectedKey() !== id) return;
+    let cancelled = false;
+    let frame: number | undefined;
+    const reveal = () => {
+      if (cancelled || revealing() !== id || selectedKey() !== id || list.indexOf(id) !== index) return;
+      if (frame === undefined && !list.element()?.clientHeight) {
+        frame = requestAnimationFrame(reveal);
+        return;
+      }
       setRevealing(undefined);
       list.reveal(id, index);
+    };
+    queueMicrotask(reveal);
+    onCleanup(() => {
+      cancelled = true;
+      if (frame !== undefined) cancelAnimationFrame(frame);
     });
-    onCleanup(() => cancelAnimationFrame(frame));
   }));
   let panel: HTMLDivElement | undefined;
   let section: HTMLElement | undefined;

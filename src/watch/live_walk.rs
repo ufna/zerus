@@ -24,6 +24,8 @@ pub(super) struct Progress {
     exposed: BTreeSet<String>,
     launches: BTreeSet<String>,
     launch_version: Option<i64>,
+    peek_version: Option<i64>,
+    next_peek: Option<Instant>,
 }
 
 impl Progress {
@@ -38,6 +40,8 @@ impl Progress {
         // walk. Keep it across pending admissions until a complete result
         // consumes the guard. The launch roster bounds this set.
         self.launch_version = None;
+        self.peek_version = None;
+        self.next_peek = None;
     }
 
     pub(super) fn track_launch(&mut self, key: &str) {
@@ -155,6 +159,54 @@ impl Watch<'_> {
             && self.out.writer.backlog() <= DEFER_BYTES
     }
 
+    // A replacement may already be paging when a receipt is created.
+    // Only borrow the free live slot between pulses of a visible walk.
+    pub(super) fn walk_launch_due(&self, now: Instant, pulse: Instant) -> Option<Instant> {
+        if !self.walk_rows_ready()
+            || self.walk_live.reading.is_some()
+            || self.journal.is_none()
+            || !self.launches.room_for_launch()
+        {
+            return None;
+        }
+        let due = self
+            .walk_live
+            .next_peek
+            .unwrap_or(self.listed_at? + launches::CHECK)
+            .max(now);
+        (due + launches::CHECK_BUDGET <= pulse).then_some(due)
+    }
+
+    fn peek_walk_launches(&mut self, now: Instant) -> Option<Vec<uuid::Uuid>> {
+        // Back off on contention or a candidate batch. Neither a failed
+        // proof nor a busy read consumes the next ordinary sample or retry.
+        self.walk_live.next_peek = Some(now + PULSE);
+        let db = self.journal.as_ref()?;
+        let version = Some(source::data_version(db).ok()?);
+        if version != self.data_version
+            && version != self.walk_live.launch_version
+            && version != self.walk_live.peek_version
+        {
+            let names = source::launch_hints(db, self.journal_max).ok()?;
+            self.walk_live.peek_version = version;
+            let ids = self.launches.candidates(&Journal::Names(names));
+            if !ids.is_empty() {
+                return Some(ids);
+            }
+        }
+        self.walk_live.next_peek = Some(now + launches::CHECK);
+        None
+    }
+
+    pub(super) fn check_walk_launch(&mut self, now: Instant) {
+        let Some(walk) = self.listed_at else { return };
+        if let Some(ids) = self.peek_walk_launches(now) {
+            if self.spawn_launches(ids, Some(walk)) {
+                self.walk_live.reading = Some(walk);
+            }
+        }
+    }
+
     pub(super) fn sample_walk_rows(&mut self, now: Instant) {
         if !self.walk_rows_ready()
             || self.walk_live.reading.is_some()
@@ -165,6 +217,7 @@ impl Watch<'_> {
             return;
         }
         let Some(walk) = self.listed_at else { return };
+        self.walk_live.next_peek = Some(now + launches::CHECK);
         // One sample covers activity already consumed before dispatch. Later
         // samples need a new hint. Never move the ordinary journal cursor.
         let version = self

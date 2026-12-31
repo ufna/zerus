@@ -1930,13 +1930,13 @@ fn a_newer_binding_can_supersede_a_mismatch_on_the_next_revision_page() {
     assert!(!first.fresh && !second.fresh);
 
     let mut unmatched = std::collections::BTreeSet::new();
-    let first = reader.revision_page(0, None, &mut unmatched).unwrap();
+    let first = reader.revision_page(0, None, &mut unmatched, true).unwrap();
     assert_eq!(unmatched.len(), 1);
     let next = first.next.as_ref().unwrap();
     let mut other = unmatched.clone();
     other.insert("another-binding.json".into());
-    assert!(!reader.revision_page(0, Some(next), &mut other).unwrap().invalidations_fresh);
-    let last = reader.revision_page(0, Some(next), &mut unmatched).unwrap();
+    assert!(!reader.revision_page(0, Some(next), &mut other, true).unwrap().invalidations_fresh);
+    let last = reader.revision_page(0, Some(next), &mut unmatched, true).unwrap();
     assert!(unmatched.is_empty() && last.invalidations_fresh && !last.fresh);
     assert_eq!(first.through, last.through);
 
@@ -1944,8 +1944,8 @@ fn a_newer_binding_can_supersede_a_mismatch_on_the_next_revision_page() {
     // both pages even when the new binding has the same display name.
     value["prompt"] = json!("Not published");
     fs::write(&selected, value.to_string()).unwrap();
-    let first = reader.revision_page(0, None, &mut unmatched).unwrap();
-    let last = reader.revision_page(0, first.next.as_ref(), &mut unmatched).unwrap();
+    let first = reader.revision_page(0, None, &mut unmatched, true).unwrap();
+    let last = reader.revision_page(0, first.next.as_ref(), &mut unmatched, true).unwrap();
     assert!(!last.invalidations_fresh && !unmatched.is_empty());
 }
 
@@ -2083,6 +2083,17 @@ fn empty_revision_pages_require_fresh_namespace_gap_and_write_witnesses() {
     certify();
     let reader = pages::Reader::open_index(root.path(), store::Index::Certified).unwrap();
     let current = reader.revision().unwrap();
+    assert!(reader.revisions(current, None).unwrap().fresh);
+
+    let quick = || reader.revision_page(current, None, &mut Default::default(), false).unwrap();
+    assert!(quick().fresh);
+    // Force a new stamp without changing membership. Only a reader
+    // willing to verify the whole namespace can accept it.
+    let stamp = fs::metadata(root.path()).unwrap().modified().unwrap();
+    fs::File::open(root.path()).unwrap()
+        .set_modified(stamp - std::time::Duration::from_secs(2)).unwrap();
+    let page = quick();
+    assert!(!page.publication_current && !page.invalidations_fresh && !page.fresh);
     assert!(reader.revisions(current, None).unwrap().fresh);
 
     assert!(root.path().join("renames").is_dir());

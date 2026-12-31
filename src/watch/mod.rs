@@ -185,7 +185,7 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
     loop {
         let now = Instant::now();
         let catalog_due = if watch.catalog_job.is_some() {
-            None
+            watch.walk_launch_due(now, next_pulse)
         } else if watch.snapshot_page.is_some() {
             let delay = if watch.out.writer.backlog() > DEFER_BYTES { Duration::from_millis(5) } else { Duration::ZERO };
             Some(now + delay)
@@ -259,6 +259,8 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             }
         } else if watch.launch_check_due(now).is_some_and(|due| now >= due) {
             watch.check_launch_hint(now);
+        } else if watch.walk_launch_due(now, next_pulse).is_some_and(|due| now >= due) {
+            watch.check_walk_launch(now);
         }
         if watch.catalog_idle() && watch.listing_due.is_some_and(|due| now >= due) {
             watch.list(now);
@@ -2012,8 +2014,11 @@ impl<'a> Watch<'a> {
         let mut cursor = None;
         let mut unmatched = BTreeSet::new();
         let mut lookahead = false;
+        // Avoid holding up a verified launch to enumerate the namespace
+        // synchronously. A stamp mismatch pins the cut until the queued walk.
+        let allow_scan = self.listing_due.is_none() || !self.launches.prioritizing_launch();
         let through = loop {
-            match reader.revision_page(self.source_revision, cursor.as_ref(), &mut unmatched) {
+            match reader.revision_page(self.source_revision, cursor.as_ref(), &mut unmatched, allow_scan) {
                 // A burst can straddle the first 128-row or byte boundary.
                 // Stage names only. Allow one more current page to prove
                 // that every mismatched binding was superseded. No names

@@ -77,6 +77,89 @@ fn held_walk_with(count: usize, run: impl FnOnce(&mut Watch<'_>, &Sink)) {
     run(&mut watch, &sink)
 }
 
+#[test]
+fn only_an_open_replacement_with_a_free_slot_can_schedule_launch_checks() {
+    held_walk(|watch, _| {
+        let start = watch.listed_at.unwrap();
+        let pulse = start + PULSE;
+        let due = start + launches::CHECK;
+        assert_eq!(watch.walk_launch_due(start, pulse), None);
+        watch.journal = Some(rusqlite::Connection::open_in_memory().unwrap());
+        assert_eq!(watch.walk_launch_due(start, pulse), Some(due));
+        assert_eq!(
+            watch.walk_launch_due(due, due + launches::CHECK_BUDGET),
+            Some(due)
+        );
+        assert_eq!(
+            watch.walk_launch_due(pulse - launches::CHECK, pulse - launches::CHECK),
+            None
+        );
+        watch.snapshot_sent = false;
+        assert_eq!(watch.walk_launch_due(start, pulse), None);
+        watch.snapshot_sent = true;
+        watch.walk_live.reading = Some(start);
+        assert_eq!(watch.walk_launch_due(start, pulse), None);
+        watch.walk_live.reading = None;
+        watch.walk_live.window = Window::Confirming;
+        assert_eq!(watch.walk_launch_due(start, pulse), None);
+        watch.walk_live.begin();
+        watch.catalog_job = None;
+        assert_eq!(watch.walk_launch_due(start, pulse), None);
+    });
+}
+
+#[test]
+fn walk_peeks_keep_the_journal_and_regular_launch_retry_independent() {
+    held_walk(|watch, _| {
+        let path = watch.root.join("walk.sqlite3");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             CREATE TABLE events(seq INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO events VALUES(72,'first');",
+        )
+        .unwrap();
+        let reader = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let version = source::data_version(&reader).unwrap();
+        watch.data_version = Some(version);
+        watch.journal = Some(reader);
+        let prior = uuid::Uuid::new_v4();
+        let hint = Journal::Names(BTreeSet::from([format!("session:{prior}")]));
+        assert_eq!(watch.launches.next(&hint), [prior]);
+
+        let start = watch.listed_at.unwrap();
+        let first = start + launches::CHECK;
+        assert_eq!(watch.peek_walk_launches(first), None);
+        let next = first + launches::CHECK;
+        assert_eq!(watch.walk_launch_due(first, start + PULSE), Some(next));
+        let id = uuid::Uuid::new_v4();
+        db.execute(
+            "INSERT INTO events VALUES(73,?1)",
+            [format!("session:{id}")],
+        )
+        .unwrap();
+        assert_eq!(watch.peek_walk_launches(next), Some(vec![id]));
+        assert_eq!(watch.walk_launch_due(next, start + PULSE), None);
+        assert_eq!(watch.peek_walk_launches(next + PULSE), None);
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(watch.peek_walk_launches(next + PULSE * 2), None);
+        assert_eq!(watch.walk_live.next_peek, Some(next + PULSE * 3));
+        db.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(watch.walk_live.launch_version, None);
+        assert_eq!((watch.data_version, watch.journal_max), (Some(version), 72));
+        watch.walk_live.begin();
+        assert_eq!(watch.walk_live.next_peek, None);
+        assert_eq!(watch.walk_live.peek_version, None);
+        let journal = watch.poll_journal();
+        assert_eq!(watch.launches.next(&journal), [id, prior]);
+        assert_eq!(watch.journal_max, 73);
+    });
+}
+
 fn observed(rows: Vec<Value>) -> Sample {
     Sample {
         started: Instant::now(),
