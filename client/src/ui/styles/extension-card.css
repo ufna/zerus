@@ -85,12 +85,15 @@
   }
   .provider-slot {
     display: grid;
-    grid-template-columns: auto minmax(0, 0.7fr) minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 0.65fr) minmax(0, 1fr) minmax(0, 1.35fr);
     gap: 8px;
     align-items: center;
   }
   .provider-folder { display: grid; gap: 4px; }
   .provider-setup .field { width: 100%; max-width: none; min-width: 0; }
+  /* Keep the profile ID visible even when two accounts share a label. */
+  .provider-slot .dropdown-trigger { height: auto; min-height: var(--control-h); padding-block: 5px; }
+  .provider-slot .dropdown-label { display: block; white-space: normal; overflow-wrap: anywhere; }
   .provider-setup [role=alert] { color: var(--z-color-danger); }
   .local-provider .provider-setup p, .local-provider .provider-setup .set-actions { margin: 0; padding: 0; }
   .adapter-scope { font-size: var(--fs-sm); color: var(--z-color-text-2); }
