@@ -6,6 +6,7 @@ import { composer } from "../../store/composer";
 import { setDetailTab } from "../../store/ui";
 import { askedTimeOf, zonedTimeOf } from "../lib/dates";
 import { Icon } from "../lib/icons";
+import { QueueIndex, queuedDate } from "./InspectorQueue";
 import { statusMotion } from "./row-motion";
 import type { ActivityItem, OutboxItem } from "./types";
 
@@ -16,9 +17,6 @@ export const OutboxScope = createContext<{
   removed?: (id: string) => void;
   leave?: () => void;
 }>();
-
-const queuedDate = (at?: number) =>
-  at !== undefined && at > 0 && at < 253_402_300_800 ? new Date(at * 1000) : undefined;
 
 export const outboxStamp = (item: OutboxItem) => {
   if (item.terminal_wait) return tr("Waiting for Terminal");
@@ -37,7 +35,14 @@ const terminalHint = () => tr("Zerus could not confirm an empty Codex prompt. Ch
  * The queue actions still disappear as soon as the composer releases them. */
 export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxItem; review?: boolean }) {
   const scope = useContext(OutboxScope);
+  const queue = useContext(QueueIndex);
   const it: Partial<ActivityItem> = "item" in props ? props.item : props;
+  const position = () => {
+    const item = it.outbox;
+    if (!queue || !item || !("item" in props) || queue.rows().length < 2) return;
+    const index = queue.rows().findIndex(({ original }) => original.handle === item.handle && original.requestId === item.request_id);
+    if (index >= 0) return tr("%1 of %2", index + 1, queue.rows().length);
+  };
   const queued = () => queuedDate(it.queuedAt ?? it.outbox?.queued_at);
   const cold = () => !("review" in props && props.review) && it.outbox?.state === "waiting"
     && composer.view()?.cold_queue?.request_id === it.outbox.request_id;
@@ -97,6 +102,10 @@ export function DeliveryHeader(props: { item: ActivityItem } | { outbox: OutboxI
               composer.reviewColdQueue(id);
             }}>{text()}</button>
         </Show>
+        <Show when={position()}>{value => <>
+          <span class="act-queue-position">{value()}</span>
+          <Show when={queue?.oldestTime()}>{at => <span class="queue-since">{tr("Oldest — %1", at())}</span>}</Show>
+        </>}</Show>
       </span>
     }</Show>
   </>;
@@ -143,6 +152,16 @@ function QueueReview(props: {
 
 export function OutboxActions(props: { item: OutboxItem; panel?: boolean; children?: JSX.Element }) {
   const scope = useContext(OutboxScope);
+  const queue = useContext(QueueIndex);
+  const blocker = () => {
+    const first = queue?.rows()[0]?.original;
+    return first && first.handle === props.item.handle && first.requestId === props.item.blockedBy?.requestId ? first : undefined;
+  };
+  const waitingHint = () => {
+    const head = props.item.blockedBy;
+    if (head?.state === "failed") return blocker() ? tr("Queue paused") : tr("Review the first message before the others can be sent.");
+    if (head?.state === "unknown") return tr("Waiting on the first queued message (delivery not confirmed): %1", head.preview || tr("Message with files"));
+  };
   const [review, setReview] = createSignal<{
     handle: number; requestId: string; binding?: QueueBinding; discard?: QueueBinding; skipScope?: string; skipBinding?: QueueBinding; cleared?: ClearedWaiting;
   }>();
@@ -248,9 +267,14 @@ export function OutboxActions(props: { item: OutboxItem; panel?: boolean; childr
     <Show when={!cleared() && !props.item.discard && props.item.terminal_wait}>
       <p class="act-inbox-hint">{terminalHint()}</p>
     </Show>
-    <Show when={!props.panel && !props.item.discard && props.item.blockedBy?.state !== "terminal" && props.item.blockedBy}>{(head) => (
-      <p class="act-inbox-hint">{head().state === "failed" ? tr("Review the first message before the others can be sent.")
-        : tr("Waiting on the first queued message (delivery not confirmed): %1", head().preview || tr("Message with files"))}</p>
+    <Show when={!props.panel && !props.item.discard && props.item.blockedBy}>{(head) => (
+      <p class="act-inbox-hint">{waitingHint()}
+        <Show when={blocker()}>{first =>
+          <button type="button" class="act-show-first" disabled={queue?.previewing()} onClick={() => queue?.open(first())}>
+            {head().state === "failed" ? tr("Review first message") : tr("Show first message")}<Icon name="arrow-up" size={13} />
+          </button>
+        }</Show>
+      </p>
     )}</Show>
     <Show when={props.item.state === "unknown" && current()?.can_check_terminal}>
       <p class="act-error">{tr("Delivery unknown. Check Terminal before removing this message.")}</p>
