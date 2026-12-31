@@ -1,6 +1,11 @@
 // Input has already passed the editor's complete whitewh.team/1 validation.
-// The only configurable source lines are the two slot counts and the inert
-// string consumed by json.loads. Keep this byte-identical to configure.py.
+function extendedMessages(plan) {
+  const encoder = new TextEncoder();
+  return plan.phases.some(p => p.tasks.some(job =>
+    Object.hasOwn(job, "details") || encoder.encode(job.text + job.criteria).length > 108));
+}
+
+// Keep the manifest, slot count and inert plan byte-identical to configure.py.
 function makeTeamProgram(plan) {
   const slots = plan.members.length;
   if (!Number.isInteger(slots) || slots < 3 || slots > 16) throw new Error("slots");
@@ -11,7 +16,8 @@ function makeTeamProgram(plan) {
   const ascii = JSON.stringify(plan, sorted).replace(/[\x7f-\uffff]/g,
     c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
   // Replacement callbacks keep literal $&, $' and $-backtick in task text.
-  const program = source.replace('"targets":"4"', () => '"targets":"' + slots + '"')
+  const extra = extendedMessages(plan) ? ',"maxTextBytes":"1024"' : "";
+  const program = source.replace('"targets":"4"', () => '"targets":"' + slots + '"' + extra)
     .replace("\nTARGET_COUNT = 4\n", () => "\nTARGET_COUNT = " + slots + "\n")
     .replace("\nPLAN = None\n", () => "\nPLAN = json.loads(" + JSON.stringify(ascii) + ")\n");
   if (!program.includes("\nPLAN = json.loads(")) throw new Error("template");

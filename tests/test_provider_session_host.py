@@ -42,7 +42,10 @@ pending = b""
 sys.stdin = iter(lambda: os.read(0, 4096), b"")
 '''
 
-ANSWER = '    value = {"Add 19 and 23": 42, "Classify plum as fruit (1) or vegetable (2)": 1}[item]'
+QUESTION = "Classify plum as fruit (1) or vegetable (2)"
+BRIEF = "Контекст " + "каталог " * 60
+BRIEF += "a" * (1024 - len((BRIEF + QUESTION).encode())) + QUESTION
+ANSWER = '    value = ' + repr({"Add 19 and 23": 42, QUESTION: 1, BRIEF: 1}) + '[item]'
 
 PROBE = r'''
     # A single typed character can win the race with a guarded send.
@@ -269,6 +272,17 @@ class SessionHost(unittest.TestCase):
         send = self.calls[-1]
         self.assertEqual((send["op"], send["id"]), ("send", "b"))
         return send
+
+    def test_long_catalog_instruction_round_trips_as_one_exact_native_input(self):
+        header = '# zerus-provider: {"id":"test.catalog","name":"Catalog","api":"provider.session/1",' \
+                 '"targets":"1","maxTextBytes":"1024"}\n'
+        source = header + CATALOG.replace('f"Classify {fruit} as fruit (1) or vegetable (2)"', repr(BRIEF))
+        with closing(self.install("catalog", "claude", source)) as host:
+            request = self.enqueue_send(host)
+            self.assertEqual(len(request["text"].encode()), 1024)
+            self.check_recovery(host, request, {"plum": "fruit"})
+            self.wait_for_result("claude")
+            self.assertEqual(len(self.sends), 1)
 
     def check_recovery(self, host, request, result):
         self.calls.clear()

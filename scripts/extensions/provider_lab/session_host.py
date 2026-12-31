@@ -20,9 +20,10 @@ import time
 import uuid
 
 if __package__:
-    from . import channel, lab, session_update
+    from . import channel, desktop, lab, session_update
 else:
     import channel
+    import desktop
     import lab
     import session_update
 
@@ -310,6 +311,18 @@ class _OwnerCLI:
 
 
 class Host(_OwnerCLI):
+    @staticmethod
+    def text_bytes(program):
+        # Source-only operators can also install a headerless program. Keep
+        # its existing allowance. Do not parse headers on open or revoke.
+        if not program.startswith(desktop.HEADER.encode()):
+            return 256
+        try:
+            record = desktop._header(program.partition(b"\n")[0].decode())
+            return desktop.session_text_bytes(record) if "maxTextBytes" in record else 256
+        except (desktop.Failure, UnicodeError) as error:
+            raise ValueError("invalid session header") from error
+
     @classmethod
     def prepare(cls, root, program, review, *, cli):
         """Create a recoverable operator journal without contacting any owner."""
@@ -319,6 +332,7 @@ class Host(_OwnerCLI):
             code = source.read(channel.SESSION_PROGRAM_BYTES + 1)
         _check(0 < len(code) <= channel.SESSION_PROGRAM_BYTES
                and _hash(code) == review["sha256"], "unapproved program")
+        cls.text_bytes(code)
         generation = _uuid()
         approvals = [(m, alias, _approval(review, targets, generation, m)) for m, alias in owners.items()]
         root.mkdir(mode=0o700)
@@ -666,7 +680,9 @@ class Host(_OwnerCLI):
         def dispatch(q):
             if not self.active(generation):
                 return lab.refused("inactive")
-            if not lab.valid_request(q):
+            # A matching historical receipt still works after a downgrade.
+            # Restrict new reservations under the current generation below.
+            if not lab.valid_request(q, text_bytes=desktop.SESSION_TEXT_BYTES):
                 return lab.refused("invalid")
             if q["op"] == "targets":
                 return {"targets": list(self.targets)}
@@ -691,6 +707,11 @@ class Host(_OwnerCLI):
                     if prior["result"] is not None:
                         reply["result"] = prior["result"]
                     return reply
+                if effect["op"] == "send" and len(effect["text"].encode()) > 256:
+                    row = self.db.execute("SELECT digest,program FROM installation").fetchone()
+                    if (_hash(row["program"]) != row["digest"]
+                            or len(effect["text"].encode()) > self.text_bytes(row["program"])):
+                        return lab.refused("invalid")
                 if q["op"] == "receipt":
                     return {"status": "absent"}
                 if session_update.pending(self):

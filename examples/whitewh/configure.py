@@ -91,7 +91,8 @@ def render(count, transfer=None, *, plan=None):
         whitewh.validate_plan(plan)
         check(transfer is None and len(plan["members"]) == count)
     source = BASE.read_bytes()
-    for before, after in ((b'"targets":"4"', f'"targets":"{count}"'.encode()),
+    extra = b',"maxTextBytes":"1024"' if whitewh.extended_messages(plan) else b""
+    for before, after in ((b'"targets":"4"', f'"targets":"{count}"'.encode() + extra),
                           (b"\nTARGET_COUNT = 4\n", f"\nTARGET_COUNT = {count}\n".encode())):
         check(source.count(before) == 1, "Unknown kit version")
         source = source.replace(before, after)

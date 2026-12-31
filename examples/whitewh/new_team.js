@@ -87,12 +87,16 @@
     require(shape(value, ["format", "name", "goal", "members", "phases"]) && value.format === format);
     require(Array.isArray(value.members) && integer(value.members.length, 3, 16));
     require(Array.isArray(value.phases) && integer(value.phases.length, 1, 8));
-    let count = 0;
+    let count = 0, fields = 5;
     for (const p of value.phases) {
       require(shape(p, ["name", "barrier", "tasks"]) && typeof p.barrier === "boolean" &&
         Array.isArray(p.tasks) && integer(p.tasks.length, 1, 64 - count));
+      fields += 3;
       for (const item of p.tasks) {
-        require(shape(item, ["text", "criteria", "owner", "pipeline", "minutes", "deps"]));
+        const keys = ["text", "criteria", "owner", "pipeline", "minutes", "deps"];
+        if (Object.hasOwn(item, "details")) keys.push("details");
+        require(shape(item, keys));
+        fields += keys.length;
         require(Array.isArray(item.deps) && item.deps.length <= 8);
         count++;
       }
@@ -100,7 +104,7 @@
     // JSON.parse collapses duplicate keys and converts floats to Numbers.
     // In this fixed schema each field contributes exactly one unquoted colon.
     const tokens = raw.replace(/"(?:\\.|[^"\\])*"/g, "");
-    require(tokens.split(":").length - 1 === 5 + value.phases.length * 3 + count * 6);
+    require(tokens.split(":").length - 1 === fields);
     require((tokens.match(/-?[0-9][.eE0-9+-]*/g) || []).every(n => /^[1-9][0-9]{0,3}$/.test(n)));
     require(!issues(value).length);
     return value;
@@ -130,9 +134,18 @@
         n++;
         check(plain(job.text, 96), "text", valid(96));
         check(plain(job.criteria, 96, true), "criteria", t("Use up to 96 printable characters.", "Укажите до 96 печатных символов."));
-        check(typeof job.text === "string" && typeof job.criteria === "string" && bytes(job.text + job.criteria) <= 108,
-          typeof job.text === "string" && bytes(job.text) <= 108 ? "criteria" : "text",
-          t("Task and acceptance together must fit in 108 UTF-8 bytes.", "Задача и критерий вместе должны занимать до 108 байт в UTF-8."));
+        const short = typeof job.text === "string" && typeof job.criteria === "string"
+          ? bytes(job.text + job.criteria) : Infinity;
+        check(short <= 384, "criteria", t("Assignment and acceptance together must fit in 384 UTF-8 bytes.",
+          "Задание и критерий вместе должны занимать до 384 байт в UTF-8."));
+        if (Object.hasOwn(job, "details")) {
+          check(plain(job.details, 480) && bytes(job.details) <= 480, "details",
+            t("Use one printable line with no outer spaces, up to 480 UTF-8 bytes.",
+              "Введите одну строку без пробелов по краям, до 480 байт в UTF-8."));
+          check(typeof job.details === "string" && short + bytes(job.details) <= 768, "details",
+            t("Assignment, acceptance and details together must fit in 768 UTF-8 bytes.",
+              "Задание, критерий и подробности вместе должны занимать до 768 байт в UTF-8."));
+        }
         check(integer(job.owner, 2, plan.members.length - 1), "owner", t("Choose a worker slot.", "Выберите исполнителя."));
         check(pipelines.includes(job.pipeline), "pipeline", t("Choose a pipeline.", "Выберите процесс."));
         check(integer(job.minutes, 1, 1440), "minutes", t("Use 1–1440 whole minutes.", "Введите целое число от 1 до 1440 минут."));
@@ -142,7 +155,10 @@
       }
       p++;
     }
-    check(bytes(JSON.stringify(plan)) <= limit, "name", t("The plan exceeds 64 KiB.", "План превышает 64 КиБ."));
+    if (bytes(JSON.stringify(plan)) > limit) {
+      list.push({section: 2, p: 0, k: 0, field: "text", reason: t("Shorten the plan to fit in 64 KiB.",
+        "Сократите план до 64 КиБ.")});
+    }
     return list;
   }
 
@@ -190,7 +206,7 @@
     const node = el(field, "input");
     node.id = id;
     node.autocomplete = "off";
-    node.required = id !== "criteria";
+    node.required = true;
     if (numeric) {
       node.type = "number";
       node.min = 1;
@@ -206,6 +222,24 @@
       change();
     };
     return node;
+  }
+  function instruction(parent, caption, id, job, placeholder) {
+    // Keep pasted line breaks and overlong text visible for correction.
+    // A single-line input would silently remove newlines.
+    const node = el(label(parent, caption, id), "textarea");
+    node.id = id;
+    node.autocomplete = "off";
+    node.rows = id === "details" ? 3 : 1;
+    node.required = id === "text";
+    node.placeholder = placeholder;
+    node.value = job[id] ?? "";
+    node.oninput = () => {
+      if (id === "details" && !node.value) delete job.details;
+      else job[id] = node.value;
+      change();
+    };
+    counter(node, id + "Size");
+    node.setAttribute("aria-describedby", id + "Size " + (id === "details" ? "totalBudget" : "budget"));
   }
   function select(parent, caption, id, values, value, commit) {
     const field = label(parent, caption, id);
@@ -489,14 +523,14 @@
     const eraseTask = button(line, t("Remove task", "Удалить задачу"), () => erase(false), "remove");
     eraseTask.disabled = phase.tasks.length === 1;
     if (eraseTask.disabled) eraseTask.title = t("Keep one task per phase.", "На каждом этапе нужна хотя бы одна задача.");
-    const title = input(panel, t("Assignment", "Задание"), "text", job.text, v => job.text = v);
-    title.placeholder = t("What should the worker do?", "Что нужно сделать?");
-    const criteria = input(panel, t("Acceptance criteria (optional)", "Критерий приёмки (необязательно)"), "criteria",
-      job.criteria, v => job.criteria = v);
-    criteria.placeholder = t("How can someone verify it?", "Как проверить результат?");
+    instruction(panel, t("Assignment", "Задание"), "text", job,
+      t("What should the worker do?", "Что нужно сделать?"));
+    instruction(panel, t("Acceptance criteria (optional)", "Критерий приёмки (необязательно)"), "criteria", job,
+      t("How can someone verify it?", "Как проверить результат?"));
     el(panel, "small", "", "hint").id = "budget";
-    title.setAttribute("aria-describedby", "budget");
-    criteria.setAttribute("aria-describedby", "budget");
+    instruction(panel, t("Details (optional)", "Подробности (необязательно)"), "details", job,
+      t("Add context, files or constraints in one line", "Укажите контекст, файлы или ограничения в одну строку"));
+    el(panel, "small", "", "hint").id = "totalBudget";
     const controls = el(panel, "div", undefined, "controls");
     select(controls, t("Worker", "Исполнитель"), "owner", workers(), job.owner, v => job.owner = Number(v));
     input(controls, t("Minutes", "Минуты"), "minutes", job.minutes, v => job.minutes = v, true);
@@ -520,8 +554,9 @@
       el(caption, "span", p.barrier ? t("Barrier", "Барьер") : t("Parallel", "Параллельно"), "badge");
       for (const job of p.tasks) {
         const card = el(panel, "article");
-        el(card, "strong", "#" + (++n) + "  " + job.text);
-        if (job.criteria) el(card, "p", t("Accept when  /  ", "Критерий  /  ") + job.criteria);
+        el(card, "strong", "#" + (++n) + "  " + job.text, "instruction");
+        if (job.criteria) el(card, "p", t("Accept when  /  ", "Критерий  /  ") + job.criteria, "instruction");
+        if (job.details) el(card, "p", t("Details  /  ", "Подробности  /  ") + job.details, "instruction");
         el(card, "small", [workerName(job.owner), mins(job.minutes), job.pipeline].join("  /  "));
         if (job.deps.length) el(card, "small", t("After ", "После ") + job.deps.map(id => "#" + id).join(", "));
         el(card, "p", pipelineHelp(job.pipeline), job.pipeline === "none" || job.pipeline === "release" ? "warn" : "hint");
@@ -532,6 +567,10 @@
     const measured = all().some(job => job.pipeline === "release");
     el(side, "h2", measured ? t("Use a Linux operator", "Нужен оператор на Linux")
       : t("Install in Zerus", "Установка в Zerus"));
+    if (extendedMessages(data)) {
+      el(side, "p", t("This team uses longer instructions. Before installation, update Zerus or your source operator to a version that supports them.",
+        "В этой команде есть длинные задания. Перед установкой обновите Zerus или оператор из комплекта до версии с поддержкой длинных сообщений."), "callout");
+    }
     const cost = onePass(data);
     el(side, "p", t("One pass takes ", "На один проход нужно ") + cost.operations +
       t(" operations out of 128. Reserve extra for retries.", " из 128 операций. Оставьте запас на повторные попытки."));
@@ -587,12 +626,21 @@
       const phase = data.phases[group], job = phase.tasks[current];
       $("phase-" + group).textContent = phase.name || phaseLabel(group+1);
       $("task-" + (jobs.indexOf(job)+1)).querySelector("span").textContent = job.text || untitled();
-      $("budget").textContent = t("Assignment and acceptance  /  ", "Задание и критерий  /  ") + sizeText(bytes(job.text + job.criteria), 108);
-      $("budget").classList.toggle("warn", bytes(job.text + job.criteria) > 108);
+      const short = bytes(job.text + job.criteria), extra = bytes(job.details ?? "");
+      for (const id of ["text", "criteria"]) {
+        $(id + "Size").textContent = length(job[id]) + " / 96";
+        $(id + "Size").classList.toggle("warn", length(job[id]) > 96);
+      }
+      $("detailsSize").textContent = sizeText(extra, 480);
+      $("detailsSize").classList.toggle("warn", extra > 480);
+      $("budget").textContent = t("Assignment and acceptance  /  ", "Задание и критерий  /  ") + sizeText(short, 384);
+      $("budget").classList.toggle("warn", short > 384);
+      $("totalBudget").textContent = t("All three fields  /  ", "Все три поля  /  ") + sizeText(short + extra, 768);
+      $("totalBudget").classList.toggle("warn", short + extra > 768);
       $("meaning").textContent = pipelineHelp(job.pipeline);
       $("meaning").classList.toggle("warn", job.pipeline === "none" || job.pipeline === "release");
     }
-    for (const field of $("stage").querySelectorAll(".field input, .field select")) {
+    for (const field of $("stage").querySelectorAll(".field input, .field select, .field textarea")) {
       const error = errors.find(e => e.section === step && e.field === field.id &&
         (step !== 2 || (e.p === group && (field.id === "phaseName" || e.k === current))));
       field.setAttribute("aria-invalid", String(!!error));

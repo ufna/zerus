@@ -51,8 +51,17 @@ installation can independently choose that same ID.
 | --- | --- |
 | `{"op":"targets"}` | Returns `targets` in the exact approved order. |
 | `{"op":"start","id":"a","target":"..."}` | Reserves the next unused slot of that target. A confirmed launch or attachment returns an opaque `session` handle. |
-| `{"op":"send","id":"b","session":"...","text":"..."}` | One pending message per handle, 1–256 UTF-8 bytes, plain text. Slash and shell commands and terminal controls are refused. |
+| `{"op":"send","id":"b","session":"...","text":"..."}` | One pending message per handle, 1–256 UTF-8 bytes by default. Slash and shell commands and terminal controls are refused. |
 | `{"op":"receipt","request":{...}}` | Pass the exact original object. A confirmed send can later include `result`, an unsigned 32-bit integer including zero. |
+
+To send up to 1,024 UTF-8 bytes in a single request, declare
+`"maxTextBytes":"1024"` in the [session header](provider-sdk.md#install-a-session-provider).
+The operator checks the installed program before reserving a larger message.
+Source programs without a header retain the default. Rolling back to a
+shorter limit preserves exact receipt lookups, including a zero result.
+New requests above that program's limit are refused before admission.
+Keep the full request through recovery. Never split a refused instruction
+into multiple sends. The simulator still uses 256 bytes.
 
 Use `"result" in reply`. A successful send alone cannot advance work. No
 event stream, general interruption, cancellation flag, terminal input or

@@ -178,6 +178,43 @@ class Updates(unittest.TestCase):
             for table in ("installation", "owners", "control"):
                 self.assertIsNone(db.execute(f"SELECT 1 FROM {table}").fetchone())
 
+    def test_instruction_size_is_pinned_to_the_program_and_old_receipts_survive(self):
+        prefix = '# zerus-provider: {"id":"fixture.demo","name":"Reporter","api":"provider.session/1","targets":"2",'
+        h = self.install(limit=7)
+        old = h.connect(h.generation)
+        job = dict(op="send", id="long", session="1"*32, text="ы"*512)
+        for size in ('1024', 'false', '"01024"', '"256"', '"1024","maxTextBytes":"1024"'):
+            self.two.write_text(prefix + '"maxTextBytes":' + size + '}\n' + V2)
+            with self.assertRaisesRegex(ValueError, "invalid session header"):
+                update.upgrade(h, self.two, digest(self.two))
+            self.assertFalse(update.pending(h))
+        invalid = dict(status="refused", reason="invalid")
+        self.assertEqual(old(job), invalid)
+        self.assertEqual(old(dict(op="receipt", request=job)), invalid)
+        self.two.write_text(prefix + '"maxTextBytes":"1024"}\n' + V2)
+        self.assertEqual(update.upgrade(h, self.two, digest(self.two)), "active")
+        self.assertEqual(old(job)["reason"], "inactive")
+        first = self.send(h, "first")
+        self.settle(h, 1)
+        port = self.reopen().connect(h.generation)
+        job["session"] = first["session"]
+        self.assertEqual(port(dict(job, text=job["text"]+"x")), invalid)
+        for marker in (" !", "/", "\x00"):
+            self.assertEqual(port(dict(job, text=marker+"a"*400))["reason"], "text")
+        self.assertEqual(port(job), {"status": "unknown"})
+        self.fail = self.a, "send"
+        h.pump()
+        self.assertEqual(len(self.sends), 2)
+        self.assertEqual(update.rollback(h, digest(self.one)), "pending")
+        self.settle(h, 0)
+        current = h.connect(h.generation)
+        self.assertEqual(current(dict(op="receipt", request=job)), dict(status="confirmed", result=0))
+        self.assertEqual(current(job), dict(status="confirmed", result=0))
+        self.assertEqual(current(dict(job, text="x"*350))["reason"], "conflict")
+        self.assertEqual(current(dict(job, id="new", text="x"*257)), invalid)
+        self.assertEqual(len(h.audit()), 3)
+        self.assertEqual(len(self.sends), 2)
+
     def reopen(self):
         h = Host(self.root, cli=self.cli)
         self.addCleanup(h.close)

@@ -121,7 +121,7 @@ class NewTeam(unittest.TestCase):
                           list("abcdefghijklmnopq")], phases=[[], plan()["phases"][:1] * 9],
                  targets=[["host"]], commands=[[dict(id="approve")]]),
             dict(name=["", "x" * 49], barrier=[False, 1, None], tasks=[[], {}], released=[True], auto=[True]),
-            dict(text=["", "x\ny", "x" * 97, "é" * 54 + "x"], criteria=[False, "x" * 97, "é" * 47],
+            dict(text=["", "x\ny", "x" * 97], criteria=[False, "x" * 97],
                  owner=[True, 1, 3, 2.0], minutes=[False, True, 0, 1441, 1.0], pipeline=["land", []],
                  deps=["1", [True], [1.0], [0], [1, 1], [2, 1], [3], [4]], state=["accepted"], routes=[[2]])]
         for level, fields in enumerate(bad):
