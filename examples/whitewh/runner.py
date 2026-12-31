@@ -27,6 +27,9 @@ finally:
     sys.path.pop(0)
 
 
+BUILD_CACHE_SLOTS = 4
+
+
 @dataclass(frozen=True)
 class Job:
     ticket: str
@@ -66,11 +69,14 @@ def _recipe(job, root):
     recipe_id = _digest([str(path), workspace._stamp(pin)])
     raw = _read(path, 32768, pin)
     spec = json.loads(raw, object_pairs_hook=_unique)
-    _require(type(spec) is dict and set(spec) == {"version", "build", "suites", "cacheSeconds"}
+    _require(type(spec) is dict and set(spec) - {"buildCacheSeconds"} == {"version", "build", "suites", "cacheSeconds"}
              and type(spec["version"]) is int and spec["version"] == 1
              and type(spec["suites"]) is list and 1 <= len(spec["suites"]) <= 8
              and type(spec["cacheSeconds"]) is int and 0 <= spec["cacheSeconds"] <= 86400,
              "invalid_recipe")
+    lifetime = spec.get("buildCacheSeconds", 0)
+    _require(type(lifetime) is int and 0 <= lifetime <= 86400 and not (lifetime and spec["cacheSeconds"]),
+             "invalid_build_cache")
     names = {"build"}
     for i, step in enumerate([spec["build"], *spec["suites"]]):
         fields = {"argv", "seconds", "memoryMiB"} | ({"name", "paths"} if i else {"output"})
@@ -79,7 +85,7 @@ def _recipe(job, root):
                  and type(step["seconds"]) is int and 1 <= step["seconds"] <= 300
                  and type(step["memoryMiB"]) is int and 64 <= step["memoryMiB"] <= 2048,
                  "invalid_limits")
-        if spec["cacheSeconds"] or pin_key in step:
+        if spec["cacheSeconds"] or (lifetime and not i) or pin_key in step:
             _require(_hex(step.get(pin_key)), "output_pin_required")
         argv = step["argv"]
         _require(type(argv) is list and 1 <= len(argv) <= 48
@@ -157,12 +163,16 @@ def _inputs(job, root):
                  snapshotSha256=snapshot, base=job.base, full=job.full, fresh=job.full or job.fresh,
                  changed=len(changed), changedSha256=_digest(changed), recipeSha256=recipe, recipeFile=recipe_id,
                  output=spec["build"]["output"], platformSha256=_digest(platform), cacheSeconds=spec["cacheSeconds"],
-                 steps=summary)
+                 buildCacheSeconds=spec.get("buildCacheSeconds", 0), steps=summary)
+    if scope["buildCacheSeconds"]:
+        scope["buildStore"] = _store_identity(root)
     return scope, (entries, edits, steps, platform)
 
 
 def _check_inputs(job, root, approved, steps):
     """Recheck mutable inputs before launching any project tool or trusting a cached measurement."""
+    if approved["buildCacheSeconds"]:
+        _require(_store_identity(root) == approved["buildStore"], "changed_build_store")
     _, recipe, recipe_id = _recipe(job, root)
     _require(recipe == approved["recipeSha256"] and recipe_id == approved["recipeFile"]
              and workspace._checkout(job.repo) == approved["admin"]
@@ -178,6 +188,79 @@ def _cache_key(scope):
     return _digest([scope["generation"], scope["program"], scope["source"]["repository"],
                     scope["runner"], scope["recipeSha256"], scope["platformSha256"],
                     scope["snapshotSha256"], scope["steps"]])
+
+
+def _store_identity(root):
+    # Store bytes as bounded SQLite blobs in the existing private journal.
+    # A repository never supplies a cache path, and no cache directory is mounted.
+    _require(root.resolve(strict=True) == root, "noncanonical_operator")
+    pins = []
+    for path in (root, root / "operator.db"):
+        source.session_host._private(path)
+        pins.append(workspace.identity_of(path, path.lstat()))
+    return _digest(pins)
+
+
+def _build_key(scope):
+    # Only the checkout identity varies across linked worktrees of one commit.
+    source_id = {k: v for k, v in scope["source"].items() if k != "checkout"}
+    return _digest(["whitewh.build/1", scope["buildStore"], scope["installation"], scope["project"],
+                    scope["generation"], scope["program"], source_id, scope["snapshotSha256"],
+                    scope["recipeSha256"], scope["runner"], scope["platformSha256"],
+                    scope["steps"][0], scope["output"], scope["buildCacheSeconds"]])
+
+
+def _cache_build(scope):
+    return bool(scope.get("buildCacheSeconds") and not scope["cacheSeconds"]
+                and not scope["full"] and not scope["selected"])
+
+
+def _build_reference(db, scope, ticket):
+    """Check original evidence independently of mutable cache storage, also after eviction."""
+    prior = _read_result(db, ticket, original=True)
+    _require(prior["status"] == "applied" and prior["receipt"]["verdict"] == "pass"
+             and _cache_build(prior["scope"]) and _build_key(prior["scope"]) == _build_key(scope),
+             "invalid_build_origin")
+    receipt = prior["receipt"]
+    _require(receipt["artifactSha256"] == scope["steps"][0]["expected"], "invalid_build_origin")
+    return dict(ticket=ticket, evidenceSha256=prior["evidenceSha256"], measuredAt=receipt["measuredAt"],
+                artifactSha256=receipt["artifactSha256"], artifactBytes=receipt["artifactBytes"])
+
+
+def _build_offer(db, scope):
+    if not _cache_build(scope) or scope["fresh"] or not _exists(db, "whitewh_builds"):
+        return None, None
+    row = db.execute("""SELECT ticket, CASE WHEN typeof(artifact)='blob'
+        AND length(artifact) BETWEEN 1 AND ? THEN artifact END FROM whitewh_builds WHERE key=?""",
+        (sandbox.MAX_ARTIFACT, _build_key(scope))).fetchone()
+    if not row:
+        return None, None
+    ticket, raw = row
+    ref = _build_reference(db, scope, ticket)
+    if not 0 <= time.time() - ref["measuredAt"] <= scope["buildCacheSeconds"]:
+        return None, None
+    _require(raw and len(raw) == ref["artifactBytes"] and _sha(raw) == ref["artifactSha256"],
+             "corrupt_build_cache")
+    return ref, raw
+
+
+def _store_build(db, scope, record, raw):
+    """Publish with the receipt. Only an applied notification makes the entry usable."""
+    _require(raw and len(raw) == record["artifactBytes"] <= sandbox.MAX_ARTIFACT
+             and _sha(raw) == record["artifactSha256"] == scope["steps"][0]["expected"], "changed_artifact")
+    db.execute("""CREATE TABLE IF NOT EXISTS whitewh_builds(
+        key TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, artifact BLOB NOT NULL)""")
+    db.execute("INSERT INTO whitewh_builds VALUES(?,?,?)", (_build_key(scope), scope["ticket"], raw))
+    db.execute("""DELETE FROM whitewh_builds WHERE rowid NOT IN
+        (SELECT rowid FROM whitewh_builds ORDER BY rowid DESC LIMIT ?)""", (BUILD_CACHE_SLOTS,))
+
+
+def clear_build_cache(host):
+    with host._lock(seconds=1), host.db:
+        _store_identity(host.root)
+        host.db.execute("BEGIN IMMEDIATE")
+        count = host.db.execute("DELETE FROM whitewh_builds").rowcount if _exists(host.db, "whitewh_builds") else 0
+        return dict(cleared=count)
 
 
 def _exists(db, name):
@@ -198,6 +281,7 @@ def _read_result(db, ticket, *, original=False):
     validate_ticket(row["request"])
     _require(scope["ticket"] == ticket and canonical(scope) == row["scope"] and _digest(scope) == row["approved"]
              and scope["selected"] == len(scope["selection"]) and (not scope["full"] or scope["fresh"])
+             and (not scope.get("requiresLanding") or scope["full"] and not scope["selected"])
              and row["measured"] == (not scope["reuse"]) and row["cache_key"] == _cache_key(scope), "changed_approval")
     install = db.execute("SELECT generation,project,package FROM control ORDER BY seq LIMIT 1").fetchone()
     _require(install and tuple(install) == (scope["installation"], scope["project"], "whitewh.teams"),
@@ -212,6 +296,14 @@ def _read_result(db, ticket, *, original=False):
              and record["scopeSha256"] == row["approved"]
              and record["verdict"] in ("pass", "fail")
              and proof["payload"] == f"{ticket} {record['verdict']} {evidence}", "changed_receipt")
+    build = scope.get("buildReuse")
+    if build is not None:
+        _require(not original and not scope["reuse"] and not scope["fresh"] and _cache_build(scope)
+                 and build == _build_reference(db, scope, build["ticket"])
+                 and record["steps"] and record["steps"][0] == {"name": "build", "state": "reused"}
+                 and 0 <= record["measuredAt"] - build["measuredAt"] <= scope["buildCacheSeconds"]
+                 and all(record[k] == build[k] for k in ("artifactSha256", "artifactBytes")),
+                 "invalid_build_reuse")
     if scope["reuse"]:
         _require(not original and not scope["fresh"] and scope["cacheSeconds"] and not record["steps"],
                  "invalid_reuse")
@@ -225,6 +317,8 @@ def _read_result(db, ticket, *, original=False):
         _require(_hex(record["artifactSha256"]) and 0 < record["artifactBytes"] <= sandbox.MAX_ARTIFACT
                  and len(scope["steps"]) == len(record["steps"]) >= 2, "invalid_pass")
         for i, (step, outcome) in enumerate(zip(scope["steps"], record["steps"])):
+            if not i and build is not None:
+                continue
             actual = outcome["stdoutSha256"] if i else record["artifactSha256"]
             _require(step["name"] == outcome["name"] and outcome["state"] == "passed" and outcome["exit"] == 0
                      and (step["expected"] is None or step["expected"] == actual), "invalid_pass")
@@ -275,13 +369,16 @@ def _reuse(db, scope):
 def _prepare(host, job):
     _require(sys.platform == "linux", "unsupported_host")
     with host._lock(seconds=1):
-        gate = source.gate(host, job.ticket)
+        gate = source.gate(host, job.ticket, measured=True)
+    if gate.get("requiresLanding"):
+        _require(job.full is True and not job.files, "need_full_committed_run")
     inputs, data = _inputs(job, host.root)
     _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
     scope = dict(gate, **inputs)
     with host._lock(seconds=1):
-        _require(source.gate(host, job.ticket) == gate, "changed_gate")
+        _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
         scope["reuse"] = _reuse(host.db, scope)
+        scope["buildReuse"], _ = _build_offer(host.db, scope)
     return dict(scope=scope, scopeSha256=_digest(scope)), gate, inputs, data
 
 
@@ -293,8 +390,12 @@ def _reserve(host, scope, expected, gate):
     request = secrets.token_hex(16)
     with host._lock(seconds=1), host.db:
         host.db.execute("BEGIN IMMEDIATE")
-        _require(source.gate(host, scope["ticket"]) == gate and _reuse(host.db, scope) == scope["reuse"],
-                 "changed_gate")
+        _require(source.gate(host, scope["ticket"], measured=True) == gate
+                 and _reuse(host.db, scope) == scope["reuse"], "changed_gate")
+        if scope["buildCacheSeconds"]:
+            _require(_store_identity(host.root) == scope["buildStore"], "changed_build_store")
+        offer, artifact = _build_offer(host.db, scope)
+        _require(offer == scope["buildReuse"], "changed_build_cache")
         host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_runs(
             ticket TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, scope BLOB NOT NULL,
             approved TEXT NOT NULL, cache_key TEXT NOT NULL, measured INTEGER NOT NULL)""")
@@ -305,7 +406,10 @@ def _reserve(host, scope, expected, gate):
         _require(not _row(host.db, scope["ticket"]) and not source._row(host.db, scope["ticket"]), "already_reserved")
         host.db.execute("INSERT INTO whitewh_runs VALUES(?,?,?,?,?,?)",
                         (scope["ticket"], request, canonical(scope), expected, _cache_key(scope), not scope["reuse"]))
-    return request
+        if not offer and _cache_build(scope) and _exists(host.db, "whitewh_builds"):
+            # A fresh attempt invalidates the previous output, even on failure.
+            host.db.execute("DELETE FROM whitewh_builds WHERE key=?", (_build_key(scope),))
+    return request, artifact
 
 
 def _pin(path):
@@ -313,7 +417,7 @@ def _pin(path):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _measure(host, job, gate, inputs, data):
+def _measure(host, job, gate, inputs, data, cached):
     entries, edits, steps, platform = data
     measured = dict(verdict="fail", steps=[], artifactSha256=None, artifactBytes=0, measuredAt=int(time.time()))
     with tempfile.TemporaryDirectory(prefix="whitewh-run-", dir="/tmp") as scratch:
@@ -340,29 +444,37 @@ def _measure(host, job, gate, inputs, data):
         for i, step in enumerate(steps):
             _check_inputs(job, host.root, inputs, steps)
             with host._lock(seconds=1):
-                _require(source.gate(host, job.ticket) == gate, "changed_gate")
+                _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
             if i:
-                _require(_sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
-            result, output = sandbox.execute(platform, tree, step, artifact if i else None)
+                _require(_pin(artifact) == pins[artifact] and
+                         _sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
+            hit = not i and cached is not None
+            if hit:
+                result, output = dict(state="reused"), cached
+            else:
+                result, output = sandbox.execute(platform, tree, step, artifact if i else None)
             _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
             result["name"] = step.get("name", "build")
             measured["steps"].append(result)
-            if result["state"] != "passed":
-                return measured
+            if not hit and result["state"] != "passed":
+                return measured, None
             if not i:
                 _require(0 < len(output) <= sandbox.MAX_ARTIFACT, "missing_artifact")
                 digest = _sha(output)
                 measured.update(artifactSha256=digest, artifactBytes=len(output))
                 if step.get("sha256", digest) != digest:
                     result["state"] = "wrong_artifact"
-                    return measured
+                    return measured, None
                 with artifact.open("xb") as stream:
                     stream.write(output)
                 artifact.chmod(0o500)
                 os.utime(artifact, (1, 1))
-        _require(_sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
+                pins[artifact] = _pin(artifact)
+                pins[root] = _pin(root)
+        raw = _read(artifact, sandbox.MAX_ARTIFACT)
+        _require(_sha(raw) == measured["artifactSha256"], "changed_artifact")
         measured["verdict"] = "pass"
-        return measured
+        return measured, raw
 
 
 def run(host, job, expected):
@@ -371,22 +483,26 @@ def run(host, job, expected):
     scope = proposal["scope"]
     sandbox.execute(data[-1])  # Probe isolation without a project, before admission.
     _check_inputs(job, host.root, inputs, data[2])
-    request = _reserve(host, scope, expected, gate)
+    request, cached = _reserve(host, scope, expected, gate)
     if scope["reuse"]:
         prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)
         _require(prior["status"] == "applied" and prior["evidenceSha256"] == scope["reuse"]["evidenceSha256"],
                  "changed_measurement")
         record = dict(prior["receipt"], steps=[])
     else:
-        record = _measure(host, job, gate, inputs, data)
+        record, output = _measure(host, job, gate, inputs, data, cached)
     _require(_inputs(job, host.root)[0] == inputs, "changed_inputs")
     record.update(request=request, scopeSha256=expected)
     payload = f"{job.ticket} {record['verdict']} {_digest(record)}"
     with host._lock(seconds=1), host.db:
         host.db.execute("BEGIN IMMEDIATE")
-        _require(source.gate(host, job.ticket) == gate, "changed_gate")
+        _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
         if scope["reuse"]:
             _require(_reuse(host.db, scope) == scope["reuse"], "changed_measurement")
+        elif scope["buildReuse"]:
+            _require(_build_offer(host.db, scope)[0] == scope["buildReuse"], "changed_build_cache")
+        elif _cache_build(scope) and record["verdict"] == "pass":
+            _store_build(host.db, scope, record, output)
         host.db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
         saved = _read_result(host.db, job.ticket)
         _require(saved["scope"] == scope and saved["receipt"] == record, "changed_reservation")
@@ -420,6 +536,8 @@ def recover(host, ticket):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
+    clear = commands.add_parser("clear-build-cache", allow_abbrev=False)
+    clear.add_argument("--operator", required=True, type=Path)
     for name in ("plan", "run", "status", "recover"):
         cmd = commands.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--operator", required=True, type=Path)
@@ -443,6 +561,9 @@ def main(argv=None):
             result = status(root, args.ticket)
         else:
             with closing(source.session_host.Host(root, cli="/usr/bin/false")) as host:
+                if args.action == "clear-build-cache":
+                    print(json.dumps(clear_build_cache(host)))
+                    return 0
                 if args.action == "recover":
                     result = recover(host, args.ticket)
                 else:

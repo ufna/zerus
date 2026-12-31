@@ -24,7 +24,8 @@ ROLES = ("Lead", *("Worker " + chr(63 + i) for i in WORKERS), "Reviewer")
 CHECKS = ("review", "test", "lead")
 INBOX_LIMIT = 32
 RECOMMENDATIONS = {1: "code", 2: "docs", 3: "check"}
-GATES = ("build", "owner", "decide")
+GATES = ("build", "owner", "decide", "land")
+PUBLICATION = ["review", "test", "build", "lead", "land"]
 FINDINGS = {3: "incomplete work", 4: "failing tests", 5: "scope violation"}
 CATALOG = {
     "docs": ["review"],
@@ -114,7 +115,7 @@ def reader(path):
 
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 101, 102):
+    if version not in (1, 2, 101, 102, 201, 202):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
@@ -124,6 +125,13 @@ def enable_extended(db):
     version = checkpoint_version(db)
     if version < 100:
         db.execute(f"PRAGMA user_version={version + 100}")
+
+
+def enable_current(db):
+    """Keep earlier schedulers from acting on a workflow they cannot interpret."""
+    version = checkpoint_version(db)
+    if version < 200:
+        db.execute(f"PRAGMA user_version={200 + version % 100}")
 
 
 @contextmanager
@@ -158,6 +166,16 @@ def migrate(path, event):
         old = version % 100
         new = event["to"]
         require(type(new) is int and old == event["from"] and (old, new) in ((1, 2), (2, 1)))
+        m = team(db)
+        if version >= 200:
+            for record, in db.execute("SELECT data FROM task LIMIT 64"):
+                item = json.loads(record)
+                if "land" in m["catalog"][item["pipeline"]] and item["state"] not in ("accepted", "held"):
+                    # The execution authority and measurement belong to the same installation.
+                    require(item["index"] < 3)
+            if m["phases"][-1].pop("auto", None):
+                m["revision"] += 1
+                db.execute("UPDATE team SET data=?", (encode(m),))
         if new == 2:
             db.execute("CREATE INDEX history ON stage_run(task,ordinal)")
         else:
@@ -206,6 +224,11 @@ class Project:
             raise ValueError("Unrecognized plan")
 
     def save(self, force=False):
+        # A change of approval scope ends the opt-in. Restoring settings
+        # later must never reactivate a previous decision.
+        last = self.meta["phases"][-1]
+        if "auto" in last and not self.automatic():
+            del last["auto"]
         for number, task in self.tasks.items():
             value = encode(task)
             if value != self.saved.get(number):
@@ -227,6 +250,30 @@ class Project:
     def intake(self, selected=False):
         item = self.meta["phases"][-1]
         return self.has_free_phase() and item["released"] and (not selected or item is self.phase())
+
+    def automatic(self, selected=False):
+        m = self.meta
+        last = m["phases"][-1]
+        approval = last.get("auto")
+        if (approval and self.has_free_phase() and not m["paused"] and not m["error"]
+                and (not selected or last is self.phase())
+                and (last["released"] or not self.rows(len(m["phases"])))
+                and approval["policy"] == auto_policy(m)):
+            return approval["revision"]
+
+    def admit_automatic(self, task):
+        """Accept only the new task, never an existing draft or another phase."""
+        m = self.meta
+        revision = self.automatic()
+        require(revision and task["phase"] == len(m["phases"]) and task["n"] == len(self.tasks) + 1
+                and not self.intake_issue(task))
+        phase = self.phase(task["phase"])
+        if not phase["released"]:
+            require(not self.rows(task["phase"]))
+            phase.update(released=True, revision=m["revision"] + 1)
+        task.update(created=m["revision"] + 1, admitted=m["revision"] + 1, auto=revision)
+        self.tasks[task["n"]] = task
+        return task
 
     def rows(self, number=None):
         number = number or self.meta["selected"]
@@ -321,7 +368,7 @@ class Project:
             return "Check the missing receipt with the operator"
         if suggestion_active(m):
             return "Wait for the lead's recommendation"
-        if self.estimate([task]) + m["effects"] > EFFECTS:
+        if self.estimate([task], phase_number=task["phase"]) + m["effects"] > EFFECTS:
             return "Not enough operations for one pass. Check the default pipeline."
         return m["error"] or self.issue(task)
 
@@ -372,12 +419,13 @@ class Project:
                 return f"Slot {slot} unavailable"
         return ""
 
-    def estimate(self, extra=(), consult=False):
+    def estimate(self, extra=(), consult=False, phase_number=None):
         """One pass over this draft and all unfinished releases. No retries."""
         outstanding = 0
         slots = set()
+        phase_number = phase_number or self.meta["selected"]
         for task in (*self.tasks.values(), *extra):
-            if self.draft(task) and task["phase"] != self.meta["selected"]:
+            if self.draft(task) and task["phase"] != phase_number:
                 continue
             if task["state"] in ("accepted", "held"):
                 continue
@@ -426,7 +474,8 @@ class Project:
             return "Opening session"
         stage = self.stages(task)[task["index"]]
         if state == "gate":
-            return {"build": "Broker evidence", "owner": "Build review", "decide": "Your decision"}[stage]
+            return {"build": "Broker evidence", "owner": "Build review", "decide": "Your decision",
+                    "land": "Waiting for Git"}[stage]
         if state == "running":
             row = self.pending[task["run"]]
             return stage.title() if row["state"] == "delivered" else f"{stage.title()} / {row['state']}"
@@ -732,6 +781,13 @@ def settle(p, run, reply):
     elif run["kind"] == "consult":
         answer_letter(item, value if valid else -1)
         end_run(p, run, "confirmed" if item.get("choice") else "declined", value if valid else "invalid")
+        if item.get("auto") and item["auto"] == p.automatic() and item["kind"] == "add":
+            # Only this new numeric answer gets a chance to auto-accept.
+            # Existing, stale or blocked proposals are never swept up later.
+            candidate = proposed_change(p, item)
+            if candidate and not p.intake_issue(candidate):
+                p.admit_automatic(candidate)
+                item.update(state="applied", decision=m["revision"] + 1, automatic=True)
     else:
         choice = RECOMMENDATIONS.get(value) if valid else None
         m["proposal"].update(state="ready" if choice else "failed", choice=choice)
@@ -798,6 +854,15 @@ def resolve_gate(p, passed, evidence):
 def attest(p, event):
     value = event.get("value")
     require(isinstance(value, str))
+    if value.startswith("land "):
+        match = re.fullmatch(r"land ([0-9a-f]{32}) (confirmed|cancelled) ([0-9a-f]{64})", value)
+        require(match)
+        ticket, outcome, digest = match.groups()
+        gate = p.meta["gate"]
+        if not gate or gate["kind"] != "land" or gate["ticket"] != ticket:
+            return "stale"
+        resolve_gate(p, outcome == "confirmed", digest)
+        return "applied"
     if value.startswith("urgent "):
         match = re.fullmatch(r"urgent ([1-8]) ([0-9]{1,12}) ([0-9a-f]{64}) (.+)", value)
         require(match)
@@ -816,6 +881,8 @@ def attest(p, event):
         finally:
             m.update(selected=selected, page=page)
         return "applied"
+    if value.startswith("urgent-batch "):
+        return urgent_batch(p, value)
     match = re.fullmatch("([0-9a-f]{32}) (pass|fail) ([0-9a-f]{64})", value)
     require(match)
     ticket, result, digest = match.groups()
@@ -823,6 +890,65 @@ def attest(p, event):
     if not gate or gate["kind"] != "build" or ticket != gate["ticket"]:
         return "stale"
     resolve_gate(p, result == "pass", digest)
+    return "applied"
+
+
+def intake_policy(m):
+    # Also projected by the trusted companion in intake.py. Navigation,
+    # receipt polling and ordinary work progress do not change this scope.
+    return {key: m.get(key) for key in ("default", "rounds", "roles", "pools", "default_role", "catalog",
+                                        "name", "unavailable")} | {"phase": m["phases"][-1]}
+
+
+def auto_policy(m):
+    policy = intake_policy(m)
+    policy["phase"] = {key: value for key, value in policy["phase"].items()
+                       if key not in ("auto", "released", "revision")}
+    return hashlib.sha256(encode([len(m["phases"]), policy]).encode()).hexdigest()
+
+
+def urgent_batch(p, value):
+    """A trusted watcher signals its reviewed list. One input transaction admits the whole bundle."""
+    header = re.fullmatch(r"urgent-batch ([1-8]) ([1-9][0-9]{0,11}) ([1-9][0-9]?) ([1-9][0-9]{0,2}) "
+                          r"([a-f0-9]{64}) ([a-f0-9]{64}) ([1-5]) (.+)", value)
+    require(header and value.isprintable() and len(value.encode()) <= 1024)
+    phase_id, expires, limit, ceiling = (int(header[i]) for i in range(1, 5))
+    require(limit <= 16 and ceiling <= EFFECTS)
+    scope, digest, count, rest = header[5], header[6], int(header[7]), header[8]
+    titles = []
+    for _ in range(count):
+        size, sep, body = rest.partition(":")
+        n = positive(size, 96)
+        require(sep and n <= len(body))
+        title, rest = body[:n], body[n:]
+        require(plain(title) and len(title.encode()) <= 108 and not title.startswith("["))
+        titles.append(title)
+    require(not rest)
+    m = p.meta
+    expected = encode([intake_policy(m), phase_id, expires, limit, ceiling, scope, titles])
+    if (now() >= expires or not p.intake() or m["paused"] or len(m["phases"]) != phase_id or
+            hashlib.sha256(expected.encode()).hexdigest() != digest):
+        return "stale"
+    if count > 1:
+        # A multi-task delegation can never accumulate a second open
+        # batch. Keep the existing concurrent single-title watch contract.
+        previous = [task for task in p.tasks.values() if task.get("intake") == scope]
+        require(all(t["state"] == "accepted" for t in previous))
+        require(len({t["admitted"] for t in previous}) < limit)
+    require(len(p.tasks) + count <= TASKS)
+    selected, page = m["selected"], m["page"]
+    m["selected"] = phase_id
+    try:
+        for i, title in enumerate(titles, 1):
+            task = p.add(title, stream=True)
+            task.update(urgent=True, intake=scope, position=i, batch=count)
+        require(m["effects"] + p.estimate() <= ceiling)
+        if count > 1:
+            enable_current(p.db)
+        else:
+            enable_extended(p.db)
+    finally:
+        m.update(selected=selected, page=page)
     return "applied"
 
 
@@ -905,7 +1031,8 @@ def flow(kinds):
 def route(p, task, kind):
     slot = executor(task, kind)
     return f"{kind.title()} / {p.role(slot)}" if slot else {
-        "build": "Broker build", "owner": "Manual build", "decide": "Your decision"}[kind]
+        "build": "Broker build", "owner": "Manual build", "decide": "Your decision",
+        "land": "Git / Verified local branch"}[kind]
 
 
 def stage_graph(p, task):
@@ -945,7 +1072,10 @@ def proposal_scope(p, task):
     """Bind the plan, role definitions and direct prerequisites. Ignore navigation and receipt polls."""
     deps = [{k: p.tasks[n].get(k) for k in ("n", "created", "phase", "text", "criteria", "pipeline")}
             for n in task["deps"]]
-    data = [p.phase(task["phase"]), deps, p.meta["roles"], p.meta.get("pools", {}), p.meta["catalog"]]
+    # The independent activation revision on a new proposal decides whether
+    # it can be automatic. Older proposals keep their manual decision path.
+    phase_scope = {k: v for k, v in p.phase(task["phase"]).items() if k != "auto"}
+    data = [phase_scope, deps, p.meta["roles"], p.meta.get("pools", {}), p.meta["catalog"]]
     return hashlib.sha256(encode(data).encode()).hexdigest()
 
 
@@ -987,6 +1117,12 @@ def consult(p, kind, value):
         item.update(task=task.copy(), scope=proposal_scope(p, task), released=not p.draft(task))
         if kind == "add":
             item["input"] = value
+            activation = p.automatic(selected=True)
+            if activation:
+                # Count the consultation, its first start if necessary and
+                # every still-unreserved task stage, sharing each start once.
+                require(not p.intake_issue(task) and p.estimate([task], consult=True) + m["effects"] <= EFFECTS)
+                item["auto"] = activation
     inbox.append(item)
     return item
 
@@ -1128,7 +1264,8 @@ class Page:
 
     def pause(self):
         active = any(not self.p.draft(t) and t["state"] != "accepted" for t in self.p.tasks.values())
-        if active or self.p.intake() or queued_letter(self.m) or (self.m["paused"] and self.p.phase().get("closed")):
+        if (active or self.p.intake() or self.p.automatic() or queued_letter(self.m)
+                or (self.m["paused"] and (self.p.has_free_phase() or self.p.phase().get("closed")))):
             if self.m["paused"]:
                 self.action("resume", "Resume assignments", lambda: self.m.update(paused=False))
             else:
@@ -1174,21 +1311,40 @@ def plan(ui):
     if free:
         state = "closed" if p.phase().get("closed") else "draft" if draft else "open"
         suffix += "  /  Free mode " + state
+        if state != "closed":
+            suffix += "  /  Auto-accept " + ("ON" if p.automatic(selected=True) else "off")
     ui.row(f"Phase {m['selected']}  " + ("Draft" if draft else "Released"), p.phase()["name"] + suffix + cost)
     if m["goal"]:
         ui.row("Goal", m["goal"])
     if not tasks and draft:
         ui.row("Plan your first step", "Add a task or open Designer for roles, pipelines and a single-session workflow.")
         ui.row("Who works", "Workers alternate on new tasks. Open a task to change its assignment and checks.")
-        ui.row("Before approval", "Check the plan and the shared folder. Only approved phases can dispatch tasks.")
+        if p.automatic(selected=True):
+            ui.row("Automatic approval", f"A new task or validated Lead addition opens this phase immediately. "
+                   f"Pipeline {m['default']}, {m['rounds']} attempts. Turn off in Phases.")
+        else:
+            ui.row("Before approval", "Check the plan and the shared folder. Only approved phases can dispatch tasks.")
     if draft:
         issue = stop_reason(p)
         if issue and (tasks or free):
             ui.row("Before approval", issue)
+        elif any("land" in p.stages(t) for t in tasks):
+            ui.row("Local Git release", "A trusted operator must run the full build and confirm the local branch update.")
         elif any("build" in p.stages(t) for t in tasks):
             ui.row("Broker required", "Build stages require a trusted operator. For manual evidence choose desktop.")
         if len(p.tasks) < TASKS:
-            ui.action("add", "Add task", p.add, "Task or [1,2] dependent task, up to 108 UTF-8 bytes")
+            if p.automatic(selected=True):
+                # The ordinary draft-only add command is also used by the
+                # offline Designer. Never turn its edits into dispatch rights.
+                candidate = p.prepare("Next")
+                if problem := p.intake_issue(candidate):
+                    ui.row("Automatic approval blocked", problem)
+                else:
+                    ui.action("auto-add", f"Add and auto-accept / slot {candidate['owner']} / {candidate['pipeline']}",
+                              lambda text: p.admit_automatic(p.prepare(text)),
+                              "Task or [1,2] dependent task. This opens the phase and may start work now.")
+            else:
+                ui.action("add", "Add task", p.add, "Task or [1,2] dependent task, up to 108 UTF-8 bytes")
         if (tasks or free) and not issue:
             label = "Approve while paused" if m["paused"] else "Approve and run"
             if free:
@@ -1233,6 +1389,14 @@ def phases(ui):
         hint = f"Intake open in phase {len(m['phases'])}. Select it to add work or close intake."
     elif not p.phase()["released"]:
         hint = "Free mode keeps the last phase open for new jobs you approve in Plan."
+    current_free = p.has_free_phase() and m["selected"] == len(m["phases"])
+    if current_free:
+        if p.automatic(selected=True):
+            hint = "Auto-accept ON. New tasks and validated Lead additions may start now. Pause or settings changes turn it off."
+        elif not p.phase()["released"] and p.rows():
+            hint = "Auto-accept off. Approve this existing draft yourself before enabling it for later additions."
+        else:
+            hint = "Auto-accept off. Enable to approve new plan tasks and validated Lead additions in this phase."
     if not p.phase()["released"] and len(WORKERS) > 1:
         hint += (" Balance only interchangeable worker accounts and folders. "
                  "Only compatible first assignments may move. Manual choices and checks stay fixed.")
@@ -1271,6 +1435,17 @@ def phases(ui):
             item.update(closed=True)
             p.goto("home")
         ui.action("close", "Close intake", close)
+    if current_free:
+        if p.automatic(selected=True):
+            ui.action("manual", "Turn off auto-accept", lambda: item.pop("auto"))
+        elif (item["released"] or not p.rows()) and not m["paused"] and not m["error"] and len(p.tasks) < TASKS:
+            def activate(value):
+                require(value == str(m["selected"]) and not p.intake_issue(p.prepare("Next")))
+                enable_current(p.db)
+                item["auto"] = dict(revision=m["revision"] + 1, policy=auto_policy(m))
+            if not p.intake_issue(p.prepare("Next")):
+                ui.action("auto", "Enable auto-accept drafts", activate,
+                          f"Enter {m['selected']} to approve new tasks and validated Lead additions automatically.")
     ui.pause()
     ui.home()
 
@@ -1401,6 +1576,13 @@ def catalog(ui):
     ui.action("rounds", "Set attempt limit", lambda v: m.update(rounds=positive(v, 5)), "Attempts, 1 to 5")
     if len(m["catalog"]) < 10:
         ui.action("builder", "Design a pipeline", builder)
+        if PUBLICATION not in m["catalog"].values():
+            def publication(value):
+                require(re.fullmatch("[a-z][a-z0-9-]{0,15}", value) and value not in m["catalog"])
+                enable_current(p.db)
+                m["catalog"][value] = PUBLICATION.copy()
+            ui.action("publication", "Add release with local Git update", publication,
+                      "Name for Review → Test → full Build → Lead → Land, e.g. publish")
     ui.action("designer", "Designer")
     ui.home()
 
@@ -1419,7 +1601,7 @@ def palette(ui):
                 ui.action("append-" + kind, "Add " + kind, lambda k=kind: steps.append(k))
         if not set(steps).intersection(GATES):
             def gate(value):
-                require(value in GATES)
+                require(value in GATES and value != "land")
                 steps.append(value)
             ui.action("append-gate", "Add gate", gate, "decide, owner (manual build) or build (broker)")
     if steps:
@@ -1581,7 +1763,9 @@ def full_task(ui):
     if t.get("urgent"):
         ui.row("Priority", "Urgent. Dependencies, output locks and required checks still apply.")
     if "admitted" in t:
-        ui.row("Free mode", f"Added and approved at revision {t['admitted']}")
+        source = ("Auto-accepted" if "auto" in t else
+                  f"Urgent intake {t['position']} of {t['batch']}" if "intake" in t else "Added and approved")
+        ui.row("Free mode", f"{source} at revision {t['admitted']}")
     if t.get("work_role") or any(t.get("stage_roles", [])):
         names = [f"Work / {t['work_role']}"] if t.get("work_role") else []
         names.extend(f"{k.title()} / {name}" for k, name in zip(CHECKS, t.get("stage_roles", []))
@@ -1774,7 +1958,7 @@ def preview(ui):
         ui.row(f"Attempt {cursor['ordinal']}", route(p, task, kind))
         if kind in GATES:
             ui.row("Evidence", {"build": "Operator ticket and SHA-256", "owner": "Manual SHA-256",
-                                "decide": "Your decision"}[kind])
+                                "decide": "Your decision", "land": "Confirmed local Git update"}[kind])
         else:
             item = dict(task, ordinal=cursor["ordinal"], note=cursor.get("note", ""))
             ui.row("Message", prompt(item, kind))
@@ -1838,7 +2022,7 @@ def operations(ui):
     draft, stream = not p.phase()["released"], p.intake(selected=True)
     if len(p.tasks) < TASKS and (draft or stream):
         task = p.prepare("Next")
-        issue = p.intake_issue(task) if stream else ""
+        issue = p.intake_issue(task) if stream or p.automatic(selected=True) else ""
         if issue:
             ui.row("Intake unavailable", issue)
         else:
@@ -1846,11 +2030,15 @@ def operations(ui):
             ui.row(f"New in phase {m['selected']}", f"Worker slots {choices}  /  {task['pipeline']}  /  "
                    f"{flow(p.stages(task)[1:])}  /  {task['rounds']} attempts")
 
+            automatic = draft and p.automatic(selected=True)
+
             def urgent_task(text):
-                p.add(text, stream=stream)["urgent"] = True
-            ui.action("urgent", "Add and approve urgent task" if stream else "Add urgent draft task",
+                task = p.admit_automatic(p.prepare(text)) if automatic else p.add(text, stream=stream)
+                task["urgent"] = True
+            ui.action("auto-urgent" if automatic else "urgent",
+                      "Add and approve urgent task" if stream or automatic else "Add urgent draft task",
                       urgent_task, "Task or [1,2] dependent task. " +
-                      ("Approved on submission." if stream else "Waits for phase approval."))
+                      ("Approved on submission." if stream or automatic else "Waits for phase approval."))
     if any(unstarted(task) for task in p.tasks.values()):
         def priority(value):
             number, _, level = value.partition(" ")
@@ -1870,8 +2058,10 @@ def inbox(ui):
     p, m = ui.p, ui.m
     items = m.get("inbox", [])
     ui.row("Lead inbox", inbox_summary(m))
-    ui.row("Messages", "Each request goes to slot 1. The Lead replies with one number. "
-           "Only you can approve a proposed change. Paused teams keep new messages queued.")
+    automatic = p.automatic(selected=True)
+    approval = ("Auto-accept ON for new validated task additions. Other changes need your approval." if automatic
+                else "Only you can approve a proposed change. Paused teams keep new messages queued.")
+    ui.row("Messages", "Each request goes to slot 1. The Lead replies with one number. " + approval)
     if can_consult(p):
         def ask(kind, value):
             item = consult(p, kind, value)
@@ -1880,8 +2070,15 @@ def inbox(ui):
         ui.action("question", "Send a yes or no question", lambda v: ask("question", v),
                   "Question for the Lead, up to 160 UTF-8 bytes")
         if len(p.tasks) < TASKS and (not p.phase()["released"] or p.intake(selected=True)):
-            ui.action("propose", f"Send a task idea for phase {m['selected']}", lambda v: ask("add", v),
-                      "Task or [1,2] dependent task. The Lead may propose normal or urgent priority.")
+            label = "Send for auto-accept in" if automatic else "Send a task idea for"
+            hint = ("A normal or urgent Lead reply can start work." if automatic else
+                    "The Lead may propose normal or urgent priority.")
+            candidate = p.prepare("Next")
+            if automatic and (p.intake_issue(candidate) or p.estimate([candidate], consult=True) + m["effects"] > EFFECTS):
+                ui.row("Automatic approval unavailable", "Check the route and remaining budget for the Lead and task.")
+            else:
+                ui.action("propose", f"{label} phase {m['selected']}", lambda v: ask("add", v),
+                          "Task or [1,2] dependent task. " + hint)
         if any(p.draft(t) or t["state"] == "held" for t in p.tasks.values()):
             ui.action("assess", "Ask about a task", lambda v: ask("task", v),
                       "Draft task number for a pipeline suggestion or held task number for a retry decision")
@@ -1912,7 +2109,8 @@ def letter(ui):
     if "reason" in item:
         ui.row("Decision note", item["reason"])
     if "decision" in item:
-        ui.row("Decision", f"Recorded at revision {item['decision']}")
+        source = "Auto-accepted" if item.get("automatic") else "Recorded"
+        ui.row("Decision", f"{source} at revision {item['decision']}")
     if "task" in item:
         task = item["task"]
         ui.row(f"Phase {task['phase']}  /  Task #{task['n']}", task["text"])
@@ -1947,6 +2145,8 @@ def letter(ui):
         ui.action("ack", "Mark read", lambda: item.update(state="read", decision=m["revision"] + 1))
     elif state in ("queued", "starting", "running"):
         ui.row("Pending", "The original receipt determines the result. Unconfirmed messages are never sent again.")
+        if item.get("auto") and item["auto"] == p.automatic():
+            ui.row("Auto-accept ON", "A validated addition can begin on the Lead's reply. Turn off in Phases.")
     ui.action("inbox", "Lead inbox")
     ui.action("operations", "Team operations")
     ui.home()
@@ -2045,7 +2245,13 @@ def waiting(ui):
         t, kind = p.tasks[gate["task"]], gate["kind"]
         ui.row(f"#{t['n']}  Attempt {gate['ordinal']}", t["text"])
         ui.row("Acceptance", t["criteria"] or "Complete the requested task")
-        if kind == "build":
+        if kind == "land":
+            ui.row("Local Git update", "Keep this task open until the operator confirms the branch update. "
+                   "Cancel a queued update through the operator to return the task for correction.")
+            ticket = p.db.execute("SELECT ticket FROM stage_run WHERE id=?",
+                                  (f"build-{t['n']}-{gate['ordinal']}",)).fetchone()
+            ui.row("Build ticket", ticket[0])
+        elif kind == "build":
             ui.row("Trusted operator required", "Only the operator can attest this build. Verify the task and attempt first.")
             ui.row("Build ticket", gate["ticket"])
         elif kind == "owner":
@@ -2125,7 +2331,7 @@ def profile(ui):
 def builds(ui):
     p, m = ui.p, ui.m
     ui.row("Evidence", "Tests use the assigned session. Builds need manual (owner) or external (build) evidence.")
-    rows = p.db.execute("""SELECT * FROM stage_run WHERE kind IN ('test','owner','build','verify')
+    rows = p.db.execute("""SELECT * FROM stage_run WHERE kind IN ('test','owner','build','verify','land')
                            ORDER BY rowid LIMIT 9 OFFSET ?""", (m["page"] * 8,)).fetchall()
     if not rows:
         ui.row("No checks yet", "Choose code, solo, desktop or release in a draft task.")

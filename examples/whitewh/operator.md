@@ -2,7 +2,7 @@
 
 The [team extension](README.md) runs in Zerus. The optional commands here
 belong to the same reviewed kit, outside the installed file. Use a private
-source operator that you control. Do not direct these commands at a desktop
+[source operator](control.md) that you control. Do not direct these commands at a desktop
 registry, pass an operator directory to a session, or share live grants.
 All examples use absolute paths and a shell in the kit root on Linux.
 Review the [five scenario comparisons](compatibility.md) before choosing
@@ -54,20 +54,66 @@ bounds on the importer, independent of how many sessions Zerus can manage.
 Newer features use checkpoint versions 101 and 102 to stop older writers.
 Keep the same snapshot and slot count across compatible upgrades.
 
+## Auto-accept new drafts in Free mode
+
+Automatic approval starts **off**. Select the last phase, choose **Phases
+→ Use Free mode**, then **Enable auto-accept drafts** and enter the displayed
+phase number. You can enable it on an empty Free draft or an already approved
+open Free phase. If the draft contains tasks, review and approve that phase
+yourself first. Check the pipeline, worker roles, attempt limit and current
+account assignments before opting in.
+
+The plan shows **Auto-accept ON**. **Add and auto-accept** opens the empty
+phase with that new task. In an open phase the usual **Add and approve**
+action remains available. In **Workflow → Team operations → Lead inbox**,
+**Send for auto-accept** asks the Lead about the exact task you entered.
+A validated normal or urgent reply can approve it immediately. Only requests
+created under the current activation qualify. No other draft is released.
+Earlier requests, changes to a pipeline, held retries, template or Designer
+edits and session steps retain their manual approval rules.
+
+The provider checks the route and remaining first-pass operations before
+sending an automatic proposal and again on the reply. It counts starts once
+per missing slot, the Lead consultation, all remaining sends and any work
+already reserved. A changed or blocked proposal stays for review. Stale
+requests do not become automatic later. Dependency, barrier, output, review
+and build gates still apply. The plan's 128-operation ceiling and any
+tighter owner limits continue to apply.
+
+Use **Phases → Turn off auto-accept** to stop future automatic decisions.
+Pausing, closing the phase, changing its settings or changing the roster
+or workflow policy also retires the opt-in. Restoring those settings does
+not restore it. Approved tasks remain approved. Enabling this feature or
+admitting a multi-task bundle uses checkpoint level 201 or 202 to prevent
+an earlier scheduler from opening it. The opt-in is stored in this team's
+checkpoint and survives a restart. A schema migration retires it. Turn it
+off before any same-schema replacement and review the new program before
+enabling it again.
+
 ## Give a monitor one urgent action
 
 Approve an open **Free** phase first. The operator can delegate a fixed
-urgent instruction to a trusted local monitor. It chooses the instruction
-up front. The monitor only signals when to queue it. Review the proposed
-phase, policy, count and expiry. Treat the title as a real agent prompt.
+urgent instruction or one bundle of **one to five** titles to a trusted
+local monitor. The operator chooses each title and their order up front.
+The monitor only signals when to queue them. Review the proposed phase,
+policy, count, operation ceiling and expiry. Treat each title as a real
+agent prompt. This delegation works independently of auto-accept.
 
 ```sh
 umask 077
 tool=examples/whitewh/intake.py
 until_time=$(( $(date +%s) + 600 ))
 python3 -IB "$tool" plan --operator "$OPERATOR" --title "Inspect failed jobs" \
-  --limit 3 --expires "$until_time" > "$PRIVATE_FOLDER/intake-review.json"
+  --title "Summarize service impact" --limit 3 --expires "$until_time" \
+  > "$PRIVATE_FOLDER/intake-review.json"
 ```
+
+Repeat `--title` in the same order for one atomic bundle. A single
+`--title` still requests one task. Each title must be printable, fit both
+96 characters and 108 UTF-8 bytes, have no surrounding whitespace and
+start with a character other than `[`. The monitor cannot supply text,
+dependency lists, stage overrides, files, destinations or options.
+Worker selection and checks come from the approved Free phase.
 
 After reviewing this exact JSON, start a subprocess with private stdin
 and stdout pipes. Use the same arguments with `serve` in place of
@@ -80,13 +126,21 @@ a fresh 32-character lowercase hexadecimal request ID per incident and
 persist it **before** submission. Save the original review with it.
 
 The result is `applied`, `refused`, `limit`, `expired`, `stale` or
-`unknown`. Applied means a task was added and approved for dispatch.
-Existing turns continue. A different plan policy or a closed phase refuses
-new intake. Each server can admit 1–16 distinct requests within an hour
-and the existing grant deadline. Stop the process to retire its key. A
-new process has its own budget and needs a fresh scoped decision. Only
-run one such server per delegation. A person with access to the operator
-itself remains trusted.
+`unknown`. Applied means **every** title was added and approved under one
+revision. Invalid routes, insufficient remaining operations or a full plan
+reject the whole submission. Existing turns continue. A changed policy,
+paused team or closed phase rejects new intake. Repeat an incident only
+with its original request ID. The journal preserves the original verdict.
+
+`--limit` counts distinct requests per process, from 1 to 16, within one
+hour and the existing grant deadline. The example allows up to three
+two-task bundles. Only one multi-task bundle for a given approved scope
+can remain unfinished. Wait until all of its tasks are accepted before
+signaling a new incident. The accepted bundle count persists across
+process restarts under the same scope. Single-title watches still allow
+overlapping incidents. Stop the process to retire its key. A new process
+needs a fresh scoped decision. Run only one server per delegation. A
+person with access to the operator itself remains trusted.
 
 If a response is missing, look up the original notification, including
 after server exit. This uses no key and never submits a missing request.
@@ -132,10 +186,18 @@ synchronize folders across computers.
 
 ## Queue a reviewed local fast-forward
 
-Choose **release** or a custom pipeline ordered Review, Test, Build, Lead.
+For a task that must wait for the local branch update before acceptance,
+choose the [publication pipeline](publication.md). For an update after
+acceptance, choose **release** or a custom pipeline ordered Review, Test,
+Build, Lead.
 At Build use [runner.py](runner.md) with `--full`, no working-copy overlays.
 A pass is required. Finish the same attempt with a successful Lead decision.
 Archive-only, manual and affected-only checks cannot authorize this step.
+
+Keep the **original Build ticket** as `$TICKET` for all integration commands.
+The later Land ticket has a different purpose. From Build through delivery
+of the final Land receipt, keep the same operator generation. An upgrade or
+rollback can invalidate the Build evidence and leave publication unresolved.
 
 Operate in an **exclusive checkout window**. Nobody else should switch,
 create, remove or rebase a worktree during the update. A Git ref lock alone
@@ -162,6 +224,8 @@ a new review and full measurement. After admission the ledger records
 `unknown` before Git. Status can observe the current tip but cannot
 infer a lost receipt from equality. No automatic retry or push occurs.
 
-A task can be accepted before its publication. A numeric report identifies
+For the publication pipeline, finish by [delivering the confirmed or
+cancelled decision](publication.md#require-a-local-git-update-before-acceptance).
+The other release pipelines can accept work before publication. A numeric report identifies
 the reporting worker. Only the operator's measured snapshot, full approval
 and separate Git transaction bind the accepted attempt to a local update.

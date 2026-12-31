@@ -19,7 +19,17 @@ finally:
 
 
 def policy(meta):
-    return {key: meta.get(key) for key in ("default", "rounds", "roles", "pools", "default_role", "catalog")}
+    return {key: meta.get(key) for key in ("default", "rounds", "roles", "pools", "default_role", "catalog",
+                                           "name", "unavailable")} | {"phase": meta["phases"][-1]}
+
+
+def titles(value):
+    items = [value] if type(value) is str else value
+    _require(type(items) in (list, tuple) and 1 <= len(items) <= 5, "invalid_title_count")
+    for title in items:
+        _require(type(title) is str and title.isprintable() and title.strip() == title and 0 < len(title) <= 96 and
+                 not title.startswith("[") and len(title.encode()) <= 108, "invalid_title")
+    return list(items)
 
 
 def identity(scope, request):
@@ -28,9 +38,25 @@ def identity(scope, request):
 
 
 def payload(scope):
-    digest = _sha(json.dumps(scope["policy"], sort_keys=True, ensure_ascii=False,
+    if "version" not in scope:
+        # A previous single-title notification must retain its exact digest
+        # when the owner asks for the outcome of an interrupted submission.
+        digest = _sha(json.dumps(scope["policy"], sort_keys=True, ensure_ascii=False,
+                                 separators=(",", ":")).encode())
+        return f"urgent {scope['phase']} {scope['expires']} {digest} {scope['title']}"
+    _require(scope["version"] == 2 and ("title" in scope) != ("titles" in scope), "invalid_review")
+    names = titles(scope.get("title", scope.get("titles")))
+    scope_id = _sha(canonical(scope))
+    data = [scope["policy"], scope["phase"], scope["expires"], scope["limit"], scope["ceiling"], scope_id, names]
+    digest = _sha(json.dumps(data, sort_keys=True, ensure_ascii=False,
                              separators=(",", ":")).encode())
-    return f"urgent {scope['phase']} {scope['expires']} {digest} {scope['title']}"
+    # Character counts keep quotes, colons, backslashes and Unicode intact.
+    # Even five 108-byte titles fit the host's single 1,024-byte notification.
+    body = "".join(f"{len(title)}:{title}" for title in names)
+    packet = (f"urgent-batch {scope['phase']} {scope['expires']} {scope['limit']} {scope['ceiling']} "
+              f"{scope_id} {digest} {len(names)} {body}")
+    _require(packet.isprintable() and len(packet.encode()) <= 1024, "oversize_notification")
+    return packet
 
 
 def recover(host, review, request):
@@ -57,12 +83,11 @@ def recover(host, review, request):
 
 def plan(host, title, limit, expires):
     _require(type(limit) is int and 1 <= limit <= 16 and type(expires) is int, "invalid_limits")
-    _require(type(title) is str and title.isprintable() and title.strip() == title and 0 < len(title) <= 96 and
-             not title.startswith("[") and len(title.encode()) <= 108, "invalid_title")
+    names = titles(title)
     with host._lock(seconds=1):
         active = host.active(host.generation)
         _require(active and not host.unsettled() and not session_update.pending(host), "inactive")
-        row = host.db.execute("SELECT program,expires FROM installation").fetchone()
+        row = host.db.execute("SELECT program,expires,budget FROM installation").fetchone()
         _require(recognized(row["program"]) and active["digest"] == _sha(row["program"]), "wrong_provider")
         _require(time.time() < expires <= min(row["expires"], time.time() + 3600), "invalid_expiry")
         checkpoint = host.state_dir / "checkpoint"
@@ -71,25 +96,35 @@ def plan(host, title, limit, expires):
         with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
-            _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102), "wrong_schema")
+            _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202), "wrong_schema")
             m = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
             free = m["phases"][-1]
             _require(free.get("free") and not free.get("closed") and free["released"] and not m["paused"]
                      and not m["error"], "need_open_free_phase")
-            _require(db.execute("SELECT count(*) FROM task").fetchone()[0] + limit <= 64, "task_limit")
-        scope = dict(generation=host.generation, program=active["digest"], team=m["name"], phase=len(m["phases"]),
-                     title=title, expires=expires, limit=limit, policy=policy(m))
+            _require(db.execute("SELECT count(*) FROM task").fetchone()[0] + limit * len(names) <= 64, "task_limit")
+        # Guest reservations can precede their owner reservation. Credit only
+        # effects already accounted for by both sides of this installation.
+        charged = host.db.execute("SELECT count(*) FROM effects").fetchone()[0]
+        ceiling = min(128, row["budget"] + min(m["effects"], charged))
+        _require(m["effects"] + len(names) * limit <= ceiling, "effect_limit")
+        scope = dict(version=2, generation=host.generation, program=active["digest"], team=m["name"],
+                     phase=len(m["phases"]), expires=expires, limit=limit, ceiling=ceiling, policy=policy(m))
+        if len(names) == 1:
+            scope["title"] = names[0]
+        else:
+            scope["titles"] = names
         return dict(scope=scope, scopeSha256=_sha(canonical(scope)))
 
 
 class Watch:
-    """A fixed instruction and current process key. No sender-controlled task text."""
+    """One fixed bundle and current process key. No sender-controlled task text."""
 
     def __init__(self, host, review):
         self.host = host
-        self.scope = review["scope"]
+        self.scope = json.loads(canonical(review["scope"]))
         _require(review["scopeSha256"] == _sha(canonical(self.scope)) and
-                 plan(host, self.scope["title"], self.scope["limit"], self.scope["expires"]) == review,
+                 plan(host, self.scope.get("title", self.scope.get("titles")),
+                      self.scope["limit"], self.scope["expires"]) == review,
                  "different_proposal")
         self.allowed = set()
         self.until = time.monotonic() + (self.scope["expires"] - time.time())
@@ -133,7 +168,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("plan", "serve", "recover"))
     parser.add_argument("--operator", type=Path, required=True)
-    parser.add_argument("--title")
+    parser.add_argument("--title", action="append", help="Repeat in order for one bundle of 1 to 5 tasks")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--expires", type=int, help="Unix seconds, up to one hour")
     parser.add_argument("--scope")

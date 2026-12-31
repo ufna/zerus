@@ -10,6 +10,12 @@ compares each workflow with the fork.
 
 ## Install the extension
 
+For a complete command-line workflow from the extracted kit, start a
+[private source operator](examples/whitewh/control.md). Keep this
+installation separate from the desktop installation. A local Git release
+can require a [confirmed branch update](examples/whitewh/publication.md)
+before the task is accepted.
+
 Select **examples/whitewh/whitewh.py** in **Settings → Extensions → My
 extensions → Local providers → Add provider**. It is the only file to
 install. Review the program and digest before enabling it. Check for

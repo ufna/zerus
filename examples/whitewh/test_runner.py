@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
@@ -146,6 +147,235 @@ class Runner(unittest.TestCase):
             self.plan()
         with patch.object(sys, "platform", "unsupported"), self.assertRaisesRegex(ReviewError, "unsupported_host"):
             self.plan()
+
+    def test_artifact_cache_requires_private_storage_and_separate_opt_in(self):
+        self.assertFalse(self.plan()["scope"]["buildCacheSeconds"])
+        for value in (True, -1, 86401, 1.5, None):
+            self.spec["buildCacheSeconds"] = value
+            self.save()
+            with self.assertRaisesRegex(ReviewError, "invalid_build_cache"):
+                self.plan()
+        self.spec.update(buildCacheSeconds=3600, cacheSeconds=3600)
+        self.save()
+        with self.assertRaisesRegex(ReviewError, "invalid_build_cache"):
+            self.plan()
+        self.spec["cacheSeconds"] = 0
+        sha = self.spec["build"].pop("sha256")
+        self.save()
+        with self.assertRaisesRegex(ReviewError, "output_pin_required"):
+            self.plan()
+        self.spec["build"]["sha256"] = sha
+        del self.spec["suites"][0]["stdoutSha256"]
+        self.save()
+        self.assertIsNone(self.plan()["scope"]["buildReuse"])
+        self.assertFalse(self.host._has("whitewh_builds"))
+        os.link(self.root / "operator.db", self.root.parent / "other-name")
+        with self.assertRaisesRegex(ValueError, "private operator"):
+            self.plan()
+
+    @isolated
+    @unittest.skipUnless(Path("/usr/bin/cc").exists(), "C compiler")
+    def test_cached_executable_crosses_worktrees_and_reruns_tests_only(self):
+        self.spec["build"] = dict(output="program", argv=["/usr/bin/cc", "sum.c", "-o", "/tmp/program"],
+                                  seconds=15, memoryMiB=512)
+        self.spec["suites"][0].update(argv=["/artifact"], stdoutSha256=_sha(b"9455\n"))
+        self.spec["suites"].pop()
+        self.save()
+        baseline = self.execute(replace(self.job, full=True, base=None))
+        self.assertEqual(baseline["receipt"]["verdict"], "pass")
+        self.assertFalse(self.host._has("whitewh_builds"))
+        self.spec["build"]["sha256"] = baseline["receipt"]["artifactSha256"]
+        self.spec["buildCacheSeconds"] = 1800
+        self.save()
+        built = self.execute(replace(self.job, ticket=self.next_gate(2)))
+        self.assertEqual(built["receipt"]["steps"][0]["state"], "passed")
+        other = self.root.parent / "linked"
+        runner.git(self.repo, "worktree", "add", "--detach", str(other), self.head)
+        job = replace(self.job, repo=other, ticket=self.next_gate(3))
+        review = self.plan(job)
+        command = [sys.executable, "-IB", runner.__file__, "plan", "--operator", str(self.root),
+                   "--ticket", job.ticket, "--repo", str(other), "--head", job.head,
+                   "--recipe", str(job.recipe), "--base", job.base]
+        self.assertEqual(json.loads(subprocess.check_output(command, timeout=30)), review)
+        scope = review["scope"]
+        self.assertIsNone(scope["reuse"])
+        self.assertNotEqual(scope["source"]["checkout"], built["scope"]["source"]["checkout"])
+        self.assertEqual(scope["buildReuse"]["ticket"], built["scope"]["ticket"])
+        self.assertEqual(scope["buildReuse"]["evidenceSha256"], built["evidenceSha256"])
+        with patch.object(runner.sandbox, "execute", wraps=runner.sandbox.execute) as execute:
+            hit = self.execute(job, review)
+        self.assertEqual([call.args[2]["argv"] for call in execute.call_args_list if len(call.args) > 1],
+                         [["/artifact"]])
+        self.assertEqual([s["state"] for s in hit["receipt"]["steps"]], ["reused", "passed"])
+        self.assertEqual(hit["receipt"]["artifactSha256"], built["receipt"]["artifactSha256"])
+        self.assertNotEqual(hit["evidenceSha256"], built["evidenceSha256"])
+        clear = [sys.executable, "-IB", runner.__file__, "clear-build-cache", "--operator", str(self.root)]
+        self.assertEqual(json.loads(subprocess.check_output(clear)), {"cleared": 1})
+        self.assertEqual(runner.clear_build_cache(self.host), {"cleared": 0})
+        self.assertEqual(hit, runner.status(self.root, job.ticket))
+        with self.host._lock():
+            self.assertEqual(runner.verified(self.host, job.ticket)["task"], 3)
+        with self.host.db:
+            self.host.db.execute("DELETE FROM notifications WHERE request=?", (built["request"],))
+        with self.assertRaisesRegex(ReviewError, "invalid_build_origin"):
+            runner.status(self.root, job.ticket)
+
+    def prepare_cached_job(self):
+        self.spec["buildCacheSeconds"] = 120
+        self.save()
+        first = self.execute()
+        self.assertEqual(first["receipt"]["verdict"], "pass")
+        self.assertNotIn("answer=42", json.dumps(first))
+        return replace(self.job, ticket=self.next_gate(2))
+
+    @isolated
+    def test_artifact_reuse_fences_repository_commit_recipe_tool_and_expiration(self):
+        job = self.prepare_cached_job()
+        ref = self.plan(job)["scope"]["buildReuse"]
+        self.assertEqual(ref["artifactSha256"], _sha(b"answer=42"))
+        for options in (dict(full=True, base=None), dict(fresh=True)):
+            self.assertIsNone(self.plan(replace(job, **options))["scope"]["buildReuse"])
+        (self.repo / "src/input.txt").write_bytes(b"43")
+        self.assertIsNone(self.plan(replace(job, files=("src/input.txt",)))["scope"]["buildReuse"])
+        (self.repo / "src/input.txt").write_bytes(b"42")
+        # A separate clone with even the same Git objects has another common directory.
+        other = self.root.parent / "separate"
+        other.mkdir()
+        runner.git(other, "init", "--template=")
+        common, _ = runner.source.repository(self.repo)
+        shutil.copytree(common / "objects", other / ".git/objects", dirs_exist_ok=True)
+        (other / ".git/HEAD").write_text(self.head + "\n")
+        self.assertIsNone(self.plan(replace(job, repo=other))["scope"]["buildReuse"])
+        platform = runner.sandbox.toolchain([self.spec["build"], self.spec["suites"][0]])
+        platform["tools"]["python3"] = "0" * 64
+        with patch.object(runner.sandbox, "toolchain", return_value=platform):
+            self.assertIsNone(self.plan(job)["scope"]["buildReuse"])
+        self.spec["build"]["seconds"] += 1
+        self.save()
+        self.assertIsNone(self.plan(job)["scope"]["buildReuse"])
+        self.spec["build"]["seconds"] -= 1
+        self.save()
+        self.assertEqual(self.plan(job)["scope"]["buildReuse"], ref)
+        for delta in (-1, 121):
+            with patch.object(runner.time, "time", return_value=ref["measuredAt"] + delta):
+                self.assertIsNone(self.plan(job)["scope"]["buildReuse"])
+        (self.repo / "other/half.txt").write_text("different")
+        self.commit()
+        self.assertIsNone(self.plan(replace(job, head=self.head))["scope"]["buildReuse"])
+
+    @isolated
+    def test_artifact_corruption_and_replacement_between_preview_and_reservation(self):
+        job = self.prepare_cached_job()
+        proposal = self.plan(job)
+        call = runner.sandbox.execute
+
+        def alter_cache(*args):
+            result = call(*args)
+            with self.host.db:
+                self.host.db.execute("UPDATE whitewh_builds SET artifact=?", (b"answer=43",))
+            return result
+
+        with patch.object(runner.sandbox, "execute", side_effect=alter_cache) as execute, \
+                self.assertRaisesRegex(ReviewError, "corrupt_build_cache"):
+            self.execute(job, proposal)
+        self.assertEqual(execute.call_count, 1)  # Only the empty sandbox probe.
+        self.assertEqual(runner.status(self.root, job.ticket), {"status": "missing"})
+        with self.assertRaisesRegex(ReviewError, "corrupt_build_cache"):
+            self.plan(job)
+        fresh = self.execute(replace(job, fresh=True))
+        self.assertEqual([s["state"] for s in fresh["receipt"]["steps"]], ["passed", "passed"])
+        third = replace(job, ticket=self.next_gate(3))
+        proposal = self.plan(third)
+        self.assertEqual(proposal["scope"]["buildReuse"]["ticket"], job.ticket)
+        runner.clear_build_cache(self.host)
+        with self.assertRaisesRegex(ReviewError, "different_proposal"):
+            self.execute(third, proposal)
+
+    @isolated
+    def test_build_hit_still_fails_for_a_different_affected_suite(self):
+        previous = self.head
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/guide").write_text("guide")
+        self.commit()
+        self.spec["buildCacheSeconds"] = 600
+        self.spec["suites"][0]["stdoutSha256"] = "0" * 64
+        self.save()
+        first = self.execute(replace(self.job, head=self.head, base=previous))
+        self.assertEqual([s["name"] for s in first["receipt"]["steps"]], ["build", "docs"])
+        self.assertEqual(first["receipt"]["verdict"], "pass")
+        job = replace(self.job, head=self.head, ticket=self.next_gate(2))
+        failed = self.execute(job)
+        self.assertEqual(failed["scope"]["buildReuse"]["ticket"], self.ticket)
+        self.assertEqual([s["state"] for s in failed["receipt"]["steps"]], ["reused", "wrong_output"])
+        self.assertEqual((failed["status"], failed["receipt"]["verdict"]), ("applied", "fail"))
+        with self.host._lock(), self.assertRaisesRegex(ReviewError, "no_applied_pass"):
+            runner.verified(self.host, job.ticket)
+
+    @isolated
+    def test_full_and_overlay_builds_bypass_artifact_storage(self):
+        self.spec["buildCacheSeconds"] = 120
+        self.save()
+        first = self.execute(replace(self.job, full=True, base=None))
+        self.assertEqual([s["state"] for s in first["receipt"]["steps"]], ["passed"] * 3)
+        self.assertFalse(self.host._has("whitewh_builds"))
+        (self.repo / "check.py").write_bytes(CHECK + b"\n")
+        job = replace(self.job, ticket=self.next_gate(2), files=("check.py",))
+        overlay = self.execute(job)
+        self.assertEqual([s["state"] for s in overlay["receipt"]["steps"]], ["passed"] * 2)
+        self.assertFalse(self.host._has("whitewh_builds"))
+
+    @isolated
+    def test_unconfirmed_build_cannot_supply_a_cached_artifact(self):
+        self.spec["buildCacheSeconds"] = 600
+        self.save()
+        with patch.object(self.host, "notify", side_effect=fixtures.LostReply), self.assertRaises(fixtures.LostReply):
+            self.execute()
+        self.assertEqual(runner.recover(self.host, self.ticket)["status"], "unconfirmed")
+        with self.assertRaisesRegex(ReviewError, "invalid_build_origin"):
+            self.plan()
+        with self.assertRaisesRegex(ReviewError, "already_reserved"):
+            self.execute(replace(self.job, fresh=True))
+
+    @isolated
+    def test_erased_build_during_suite_cannot_attest_or_restart(self):
+        job = self.prepare_cached_job()
+        call = runner.sandbox.execute
+
+        def erase_after_suite(*args):
+            result = call(*args)
+            if len(args) > 1:
+                self.assertEqual(args[2]["name"], "unit")
+                runner.clear_build_cache(self.host)
+            return result
+
+        with patch.object(runner.sandbox, "execute", side_effect=erase_after_suite), \
+                patch.object(self.host, "notify", side_effect=AssertionError), \
+                self.assertRaisesRegex(ReviewError, "changed_build_cache"):
+            self.execute(job)
+        self.assertEqual(runner.recover(self.host, job.ticket)["status"], "unconfirmed")
+        with self.assertRaisesRegex(ReviewError, "already_reserved"):
+            self.execute(job)
+
+    @isolated
+    def test_cache_size_bounded_and_only_successful_fresh_builds_published(self):
+        self.spec["buildCacheSeconds"] = 3600
+        self.spec["suites"][0]["stdoutSha256"] = "0" * 64
+        self.save()
+        self.assertEqual(self.execute()["receipt"]["verdict"], "fail")
+        self.assertFalse(self.host._has("whitewh_builds"))
+        self.spec["suites"][0]["stdoutSha256"] = _sha(b"checked output\n")
+        ticket = self.fixture.advance("build")["ticket"]
+        for n in range(1, runner.BUILD_CACHE_SLOTS + 2):
+            self.spec["build"]["seconds"] = 10 + n
+            self.save()
+            result = self.execute(replace(self.job, ticket=ticket))
+            self.assertEqual(result["receipt"]["verdict"], "pass")
+            ticket = self.next_gate(n + 1)
+        self.assertEqual(self.host.db.execute("SELECT COUNT(*) FROM whitewh_builds").fetchone()[0],
+                         runner.BUILD_CACHE_SLOTS)
+        self.spec["build"]["seconds"] = 11
+        self.save()
+        self.assertIsNone(self.plan(replace(self.job, ticket=ticket))["scope"]["buildReuse"])
 
     @isolated
     @unittest.skipUnless(Path("/usr/bin/cc").exists(), "C compiler")

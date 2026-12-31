@@ -88,7 +88,8 @@ def area(repo, base, root, key, *, create=None):
     return dict(status="created", **proposed)
 
 
-def _accepted(host, ticket):
+def _cleared(host, ticket):
+    """The ordinary release is already accepted. A publication still needs its Land receipt."""
     verified = runner.verified(host, ticket)
     _require(verified["full"] is True and verified["selected"] == 0, "need_full_committed_run")
     active = host.db.execute("SELECT program FROM installation").fetchone()
@@ -99,18 +100,36 @@ def _accepted(host, ticket):
     with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102), "unsupported_checkpoint")
+        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202),
+                 "unsupported_checkpoint")
         key = (verified["task"], verified["attempt"])
         task = db.execute("SELECT data FROM task WHERE number=?", key[:1]).fetchone()
         current = json.loads(task[0]) if task else {}
         attempt = db.execute("SELECT state FROM attempt WHERE task=? AND ordinal=?", key).fetchone()
         stage = db.execute("SELECT kind,state,result,evidence FROM stage_run "
                            "WHERE task=? AND ordinal=? AND ticket=?", (*key, ticket)).fetchone()
-        _require((current.get("n"), current.get("ordinal")) == key and current.get("state") == "accepted"
-                 and attempt == ("accepted",) and stage == ("build", "passed", "1", verified["evidenceSha256"]),
+        _require((current.get("n"), current.get("ordinal")) == key
+                 and stage == ("build", "passed", "1", verified["evidenceSha256"]),
                  "need_accepted_attempt")
         runs = db.execute("SELECT kind,state,result FROM stage_run WHERE task=? AND ordinal=? "
                           "AND kind!='start' ORDER BY rowid LIMIT 8", key).fetchall()
+        team = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+        pipeline = team["catalog"][current["pipeline"]]
+        if "land" in pipeline:
+            gate = team["gate"]
+            _require(pipeline == ["review", "test", "build", "lead", "land"] and
+                     current["state"] == "gate" and current["index"] == 5 and attempt == ("running",)
+                     and gate and gate["kind"] == "land" and (gate["task"], gate["ordinal"]) == key
+                     and gate["id"] == current["run"] and not team["paused"] and not team["error"],
+                     "need_landing_gate")
+            validate_ticket(gate["ticket"])
+            run = db.execute("SELECT id,task,ordinal,kind,state FROM stage_run WHERE ticket=?",
+                             (gate["ticket"],)).fetchone()
+            _require(run == (gate["id"], *key, "land", "gate")
+                     and runs == [(kind, "passed", "1") for kind in ("work", *pipeline[:-1])]
+                     + [("land", "gate", None)], "need_release_checks")
+            return dict(verified, landing=gate["ticket"])
+        _require(current["state"] == "accepted" and attempt == ("accepted",), "need_accepted_attempt")
         _require([kind for kind, _, _ in runs] in (["work", "review", "build", "lead"],
                                                    ["work", "review", "test", "build", "lead"])
                  and all((state, result) == ("passed", "1") for _, state, result in runs),
@@ -151,7 +170,7 @@ def _proposal(host, repo, ticket, ref):
     validate_ticket(ticket)
     admin = workspace._checkout(repo)
     check_update_hooks(repo)
-    proof = _accepted(host, ticket)
+    proof = _cleared(host, ticket)
     head = proof["head"]
     old = tracked(repo, ref)
     _require(repository(repo)[1] == proof["repository"] and old != head, "wrong_repository_or_tip")
@@ -183,22 +202,40 @@ def find(db, ticket):
     return dict(status=state, position=number, **approval(scope))
 
 
+def _put(db, ticket, scope, state):
+    db.execute("""CREATE TABLE IF NOT EXISTS whitewh_land(
+        seq INTEGER PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, body BLOB NOT NULL,
+        digest TEXT NOT NULL, state TEXT NOT NULL, recorded REAL NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS landing_state ON whitewh_land(state,seq)")
+    data = canonical(scope)
+    db.execute("INSERT INTO whitewh_land(ticket,body,digest,state,recorded) VALUES(?,?,?,?,?)",
+               (ticket, data, _sha(data), state, time.time()))
+    return find(db, ticket)
+
+
 def enqueue(host, repo, ticket, ref, expected):
     with host._lock(seconds=1), host.db as db:
         db.execute("BEGIN IMMEDIATE")
         row = find(db, ticket)
         if row["status"] != "absent":
-            _require(expected == row["scopeSha256"] and row["scope"]["branch"] == ref, "different_proposal")
+            _require(expected == row["scopeSha256"] and row["scope"].get("branch") == ref, "different_proposal")
             return row
         proposed = _proposal(host, repo, ticket, ref)
         _require(proposed["scopeSha256"] == expected, "different_proposal")
-        db.execute("""CREATE TABLE IF NOT EXISTS whitewh_land(
-            seq INTEGER PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, body BLOB NOT NULL,
-            digest TEXT NOT NULL, state TEXT NOT NULL, recorded REAL NOT NULL)""")
-        db.execute("CREATE INDEX IF NOT EXISTS landing_state ON whitewh_land(state,seq)")
-        db.execute("INSERT INTO whitewh_land(ticket,body,digest,state,recorded) VALUES(?,?,?,'queued',?)",
-                   (ticket, canonical(proposed["scope"]), expected, time.time()))
-        return find(db, ticket)
+        return _put(db, ticket, proposed["scope"], "queued")
+
+
+def decline(host, ticket):
+    """Return a stale candidate before a destination could be approved."""
+    with host._lock(seconds=1), host.db as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = find(db, ticket)
+        if row["status"] == "cancelled":
+            return row
+        _require(row["status"] == "absent", "already_reserved")
+        proof = _cleared(host, ticket)
+        _require("landing" in proof, "no_landing_gate")
+        return _put(db, ticket, dict(build=proof), "cancelled")
 
 
 def cancel(host, ticket, expected):
@@ -259,12 +296,34 @@ def status(root, ticket, repo=None):
     return row
 
 
+def deliver(host, ticket):
+    """Report one recorded decision. Neither retrying nor recovering this step invokes Git."""
+    with host._lock(seconds=1):
+        row = find(host.db, ticket)
+        outcome = row["status"]
+        _require(outcome in ("confirmed", "cancelled"), "no_landing_outcome")
+        proof = row["scope"]["build"]
+        _require("landing" in proof and host.generation == proof["generation"], "no_landing_gate")
+        validate_ticket(proof["landing"])
+        # A confirmed update and a cancellation are mutually exclusive in the queue.
+        # Keep the same request on a lost reply. Only a proven absent guest transaction
+        # (Host.notify's terminal refusal) permits a second notification.
+        value = f"land {proof['landing']} {outcome} {row['scopeSha256']}"
+        prefix = canonical(["whitewh.land/1", host.generation, ticket])
+    for sequence in range(4):
+        request = _sha(prefix + bytes([sequence]))[:32]
+        reply = host.notify(request, value)
+        if reply["status"] != "refused":
+            break
+    return dict(status=reply["status"], decision=outcome, scopeSha256=row["scopeSha256"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("area", "create", "plan", "queue", "advance", "cancel", "status"):
+    for name in ("area", "create", "plan", "queue", "advance", "cancel", "status", "decline", "deliver"):
         cmd = commands.add_parser(name, allow_abbrev=False)
-        if name != "cancel":
+        if name not in ("cancel", "decline", "deliver"):
             cmd.add_argument("--repo", type=Path, required=name != "status")
         if name in ("area", "create"):
             cmd.add_argument("--root", type=Path, required=True)
@@ -293,6 +352,10 @@ def main():
                     reply = enqueue(host, args.repo, args.ticket, args.branch, args.scope)
                 elif args.action == "cancel":
                     reply = cancel(host, args.ticket, args.scope)
+                elif args.action == "decline":
+                    reply = decline(host, args.ticket)
+                elif args.action == "deliver":
+                    reply = deliver(host, args.ticket)
                 else:
                     reply = advance(host, args.repo, args.ticket)
     except ReviewError as error:
@@ -302,7 +365,8 @@ def main():
         print('{"error":"inspect_before_continuing"}', file=sys.stderr)
         return 2
     print(json.dumps(reply, sort_keys=True))
-    return int(reply.get("status") in ("unknown", "absent", "cancelled") and args.action != "cancel")
+    return int(reply.get("status") in ("unknown", "absent", "cancelled", "stale", "refused")
+               and args.action not in ("cancel", "decline"))
 
 
 if __name__ == "__main__":

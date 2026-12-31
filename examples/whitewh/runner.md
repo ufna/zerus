@@ -1,7 +1,7 @@
 # Run an approved build and its tests
 
 Use [runner.py](runner.py) from a trusted source operator for a WhiteWh
-`release` task. It builds one artifact, tests it and sends a verdict for
+build stage. It builds one artifact, tests it and sends a verdict for
 the exact build ticket. The provider sees only the ticket, verdict and
 evidence digest. A pass lets the lead review the task. A failure follows
 the team's correction and attempt policy.
@@ -79,6 +79,9 @@ area. A suite may execute the artifact or run a test such as
    The runner takes each selected file in full and includes it in the test
    selection. Every other path and executable bit comes from HEAD.
 
+If the pipeline includes `land`, use `--full` with no working files.
+The runner refuses affected-only or overlaid inputs for that pipeline.
+
 ```bash
 inputs=(--operator "$OPERATOR" --ticket "$TICKET"
         --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE" --full)
@@ -100,20 +103,78 @@ operation could not complete. Missing tools are named before reservation.
 There is no installer and no fallback to direct execution. Resume the
 normal operator loop after an applied verdict.
 
-## Reuse and isolation
+## Reuse across worktrees
 
-Only deterministic recipes should enable reuse. Pin the build digest and
-every suite's stdout digest, then set `cacheSeconds` to 1–86400. An affected
-run may reuse the latest matching applied, passing measurement from the
-same installation generation and Git repository, including another linked
-worktree. The complete snapshot, recipe, tools, runner and ordered step
-selection must match. `scope.reuse` identifies the original ticket and
-evidence digest. The new receipt has an empty step list. Reuse never
-extends the original lifetime. Add `--fresh` to measure affected suites
-again. Full runs always measure every suite.
+The recipe above keeps both caches off. Enable at most one mode for
+deterministic work. Full runs always rebuild and run every suite.
 
-The cache holds evidence only. There are no retained binaries or compiler
-objects. Tool identity includes direct executable hashes, kernel, machine
+| Recipe fields | What an affected run can reuse | What runs on a hit |
+|---|---|---|
+| `cacheSeconds: 0` with no `buildCacheSeconds` | Nothing | Build and selected suites |
+| `cacheSeconds: 0`, `buildCacheSeconds: 1800` | The single pinned artifact | Every selected suite |
+| `cacheSeconds: 1800` with no `buildCacheSeconds` | A passing verdict for the same ordered steps | No project command |
+
+### Share a built artifact
+
+1. Verify the exact output from a trusted build. Set `build.sha256` to
+   the reviewed 64-character lowercase SHA-256 digest. Add
+   `"buildCacheSeconds": 1800` beside `"cacheSeconds": 0`. Keep that
+   same recipe for both worktrees. A suite's stdout pin remains optional.
+2. Plan and approve an affected run with `--base "$BASE_ID"` and no
+   `--file`. A successful build and tests populate the cache. Only an
+   applied pass can supply an artifact. Runs with working files and full
+   runs bypass artifact storage.
+3. For a new ticket, select a second linked worktree at the **same
+   commit**, adjust the base if needed, and plan again. Inspect
+   `scope.buildReuse` for the original ticket, evidence digest, time,
+   artifact size and SHA-256. A null value means no build hit. Approve
+   this new scope independently. On a hit the first receipt step is
+   `{"name":"build","state":"reused"}`. Each selected test still runs
+   in its own sandbox and a failure still fails the gate.
+
+The key covers the private operator, installation, generation, project,
+program, common Git directory identity, HEAD, tree, complete snapshot,
+recipe bytes, runner and tool environment. A separate clone misses even
+at the same commit. The input file map can select different suites
+provided the tool environment is unchanged. This saves the complete
+build step for identical inputs. It cannot reuse individual compiler
+objects across source changes.
+
+Choose a lifetime of 1–86400 seconds, long enough for the original run
+and later tests. Hits never extend it. The operator verifies the bytes
+against the approved pin and original receipt during planning, admission
+and final checks. A changed hit cannot silently switch to a different
+build. Use `--fresh` on both plan and run to force a new measurement.
+For artifact caching, the reservation retires the old matching entry.
+A successful affected run can then populate it again.
+
+**Storage is private and persistent.** Up to four artifacts of 16 MiB
+each live in a separate table of the operator's `operator.db`. Treat
+backups as containing the same data. The oldest entry is evicted first.
+Expiry stops reuse. Bytes can remain until replacement or clearing.
+With the runner idle, clear the operator's artifact cache using
+
+```bash
+python3 -IB examples/whitewh/runner.py clear-build-cache --operator "$OPERATOR"
+```
+
+Clearing leaves approvals, receipts and the notification journal intact.
+It does not guarantee secure erasure. If the cache changes or expires
+during an admitted run, inspect its status before taking further action.
+
+### Reuse a verdict
+
+Pin the build digest and every suite's stdout digest. Set `cacheSeconds`
+to 1–86400 and omit `buildCacheSeconds`. An affected run may use the
+latest matching applied pass from the same generation and Git repository,
+including another linked worktree. The complete snapshot, recipe, tools,
+runner and ordered step selection must match. This mode retains evidence
+only. `scope.reuse` identifies the original ticket and evidence digest.
+The new receipt has an empty step list. Use `--fresh` to measure again.
+
+## Isolation
+
+Tool identity includes direct executable hashes, kernel, machine
 architecture and system directory identities. It cannot certify every
 transitive library. Use `--fresh` after runtime changes.
 
@@ -121,7 +182,9 @@ Each command uses a new offline Bubblewrap namespace with an empty home,
 fixed environment, private temporary filesystem, selected executables
 and read-only OS library and compiler directories. No user home, original
 checkout, operator state, credential environment or network is shared.
-The runner discards stderr, raw stdout, temporary sources and artifacts.
+The runner discards stderr, raw stdout and temporary sources. Only the
+explicit artifact cache retains build output. Test sandboxes receive
+one verified copy at `/artifact` and cannot see the cache.
 Receipts keep approved labels, digests, limits, outcomes and timings.
 
 ## Recover after interruption
