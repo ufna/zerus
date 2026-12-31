@@ -60,8 +60,10 @@ function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefi
   if (expires === null || !Array.isArray(placements) || placements.length !== targets) return;
   const checked: Placement[] = [];
   for (const row of placements) {
-    if (!validPlacement(row) || Object.keys(row).length !== 2) return;
-    checked.push({ agent: row.agent, computer: row.computer });
+    if (!validPlacement(row) || Object.keys(row).length !== (row.name === undefined ? 2 : 3)) return;
+    if (row.name !== undefined && (typeof row.name !== "string" || !row.name.startsWith(row.agent + "/") ||
+      new TextEncoder().encode(row.name).length > 512 || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(row.name))) return;
+    checked.push({ agent: row.agent, computer: row.computer, ...(row.name && { name: row.name }) });
   }
   return { targets, phase, expires, placements: checked };
 }
@@ -91,7 +93,7 @@ export function providerInventory(value: unknown, previous?: Inventory): Invento
       p.session?.expires === session?.expires &&
       p.session?.placements?.length === session?.placements?.length &&
       !session?.placements?.some((row, i) => row.agent !== p.session?.placements?.[i].agent ||
-        row.computer !== p.session?.placements?.[i].computer));
+        row.computer !== p.session?.placements?.[i].computer || row.name !== p.session?.placements?.[i].name));
     checked.push(same ?? { id, name, generation, digest, enabled, ...(session && { session }) });
   }
   return { available, reason, providers: checked };

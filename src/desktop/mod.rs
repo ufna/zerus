@@ -39,6 +39,8 @@ mod operation_clock;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[cfg_attr(windows, path = "original_child/windows.rs")]
 mod original_child;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use original_child::adopt as adopt_child_custody;
 #[cfg(target_os = "macos")]
 pub(crate) mod mac_original;
 // The CLI state store one deferred original holds and reads.

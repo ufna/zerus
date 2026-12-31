@@ -44,6 +44,15 @@ pub(super) fn set_session(ctx: &mut Context<'_>) -> Result<()> {
     if bound {
         return Err(invalid("Session is already bound to a member."));
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use crate::session_control::{available, Resource};
+        let key = session.session_id.strip_prefix("launch_id:").map_or_else(
+            || Resource::Run(session.session_id.trim_start_matches("run_id:")), Resource::Launch);
+        if !available(ctx.state, key) {
+            return Err(invalid("This session has an active or unsettled extension grant."));
+        }
+    }
     m.session = Some(session.clone());
     m.account = account.clone();
     m.worktree = worktree.clone();
@@ -76,6 +85,10 @@ pub(super) fn set_handle(ctx: &mut Context<'_>) -> Result<()> {
         return Err(invalid("Only a member bound to a launch has a handle."));
     };
     uuid(session_id)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if !crate::session_control::available(ctx.state, crate::session_control::Resource::Session(session_id)) {
+        return Err(invalid("This session has an active or unsettled extension grant."));
+    }
     text(label_hint, HINT_BYTES)?;
     let own: bool = ctx
         .db

@@ -11,7 +11,7 @@ import uuid
 from bridge import Host, digest, encode, locked, read, record, require
 from scripts.extensions.provider_lab.session_views import SessionViews
 import workroom_proof
-from workroom_plan import PACKAGE, PROGRAM, check_source, hold_for, instructions
+from workroom_plan import PACKAGE, PROGRAM, check_members, check_source, hold_for, instructions
 
 PAGE = dict(provider=PACKAGE, surface="page", selection=None)
 
@@ -95,8 +95,8 @@ def _advance(root, host, case, fresh):
         # receipt for a slow agent should never rescan every task document.
         rows = host.audit()
         reserved = any(row["state"] == "reserved" for row in rows)
-        if result.get("status") == "blocked" and not reserved:
-            require(not set(result["pending"]).isdisjoint(row["id"] for row in rows),
+        if result.get("status") == "blocked":
+            require(set(result["pending"]).issubset(row["id"] for row in rows),
                     "Missing operator receipt. Inspect the work before discarding.")
         if reserved:
             fresh()
@@ -154,6 +154,55 @@ def _settled(row):
         row["op"] == "start" and row["state"] == "confirmed")
 
 
+def _fence(root, host, draft, *, discard=False):
+    """Revoke before checking delivery. Never pump a reserved row during handback."""
+    host.revoke()
+    rows = host.audit(limit=draft["review"]["limit"] + 1)
+    require(len(rows) <= draft["review"]["limit"], "Unexpected effect count.")
+    outstanding = [row["request"] for row in rows if not _settled(row)]
+    if "members" not in draft:
+        return outstanding
+    # A recovered terminal receipt can precede settlement of its matching
+    # owner admission. Ask for the exact action while we still have the key.
+    # The native reclaim operation independently checks for unresolved work.
+    path = root / "member-release"
+    captured = dict(generation=host.generation, audit=digest(encode(rows)))
+    if path.exists():
+        inactive = read(path)["inactive"]
+        _once_existing(path, dict(captured, inactive=inactive))
+        require(discard or not inactive, "Unverified member delivery.")
+        return list(dict.fromkeys(outstanding + inactive))
+    pins = [t["slots"][0]["existing"] for t in draft["review"]["targets"]]
+    by_name = {pin["name"]: pin for pin in pins}
+    inactive = []
+    for row in rows:
+        if row["state"] != "unknown" and not row["wire_digest"]:
+            continue
+        reply = host.closed_action(row["request"])
+        # Only the executing owner can verify the original sender is gone
+        # and the grace period elapsed. The outcome itself remains unknown.
+        if (discard and row["op"] == "send" and reply == {"status": "unknown", "inactive": True}
+                and reply["inactive"] is True):
+            inactive.append(row["request"])
+            continue
+        if row["delivery"] != "submitted" and reply in (
+                {"status": "absent"}, {"status": "refused"},
+                {"status": "not_offered", "proof": "native_input_lock"}):
+            continue
+        if row["op"] == "start":
+            require(1 <= row["seq"] <= len(pins) and reply == dict(
+                    status="attached", owner=row["machine"], request=row["request"], origin=pins[row["seq"] - 1]),
+                    "Unresolved member attachment. Keep this transfer and retry the same decision.")
+        else:
+            pin = by_name.get(row["name"])
+            require(pin and reply.get("status") == "submitted" and reply.get("transport") == "terminal"
+                    and reply.get("request_id") == row["request"] and reply.get("digest") == row["wire_digest"]
+                    and all(reply.get(k) == pin[k] for k in ("name", "run_id", "conversation_id")),
+                    "Unresolved member delivery. Keep this transfer and retry the same decision.")
+    record(path, dict(captured, inactive=inactive))
+    return list(dict.fromkeys(outstanding + inactive))
+
+
 def _discard(root, cli, draft, source_digest):
     if not (root / "generation").exists():
         require(not any((root / key).exists() for key in ("resume", "proof", "enrolling")),
@@ -161,10 +210,7 @@ def _discard(root, cli, draft, source_digest):
         return
     with closing(Host(root / "operator", cli=cli)) as host:
         _check_host(root, host, draft, source_digest)
-        host.revoke()
-        rows = host.audit(limit=draft["review"]["limit"] + 1)
-        require(len(rows) <= draft["review"]["limit"], "Unexpected effect count.")
-        outstanding = [row["request"] for row in rows if not _settled(row)]
+        outstanding = _fence(root, host, draft, discard=True)
         if outstanding:
             # All owners are fenced. Preserve uncertain deliveries for investigation.
             # Discard returns no credit and the person hold protects every item.
@@ -241,6 +287,8 @@ def _complete(root, host, draft, source_digest):
     saved = read(root / "proof")
     require(saved["source"] == source_digest
             and saved["evidence"]["program_digest"] == draft["review"]["sha256"], "Changed evidence.")
+    if "members" in draft:
+        require(not _fence(root, host, draft), "Unverified member delivery.")
     host.remove()
     workroom_proof.verify_closed(host, host.generation, draft["case"], saved["evidence"])
     _prerequisites(root, draft["case"], saved["evidence"]["records"])
@@ -254,6 +302,7 @@ def step(root, cli, source, *, approval=None, discard=False):
         approved = root / "approved"
         if approval is not None:
             require(approval == fingerprint, "The reviewed draft changed.")
+        check_members(draft)
         if not approved.exists():
             require(not discard and approval == fingerprint and not (root / "parking").exists(),
                     "Review the draft and approve its exact digest first.")
@@ -300,13 +349,20 @@ def step(root, cli, source, *, approval=None, discard=False):
 
         with closing(_open(root, cli, draft, fingerprint)) as host:
             _check_host(root, host, draft, fingerprint)
-            if not (root / "proof").exists():
+            proven = (root / "proof").exists()
+            if not proven:
                 require(not (root / "return").exists(), "Missing confirmed results.")
                 if not host.active(host.generation):
                     fresh()
                     _once(root / "enrolling", host.generation)
                     host.enroll()
                     fresh()
+            # The sole local owner must recognize this as an authorization
+            # tied to the parked program, including after a lost grant reply.
+            if "members" in draft and not host.program_pinned():
+                host.revoke()
+                raise ValueError("The owner did not pin the member transfer. Discard this loan.")
+            if not proven:
                 evidence = _advance(root, host, draft["case"], fresh)
                 if evidence is None:
                     return {"status": "working"}

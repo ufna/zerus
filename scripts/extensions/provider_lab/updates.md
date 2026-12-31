@@ -6,6 +6,11 @@ remaining budget and receipt history. It can read the module's private state.
 Only approve a compatible successor that can interpret saved requests.
 The worker and desktop display port have no update operation.
 
+An owner can pin its grant to the reviewed program. If any authorization
+receipt includes `pinned: true`, the operator refuses both upgrade and
+rollback before staging a change or closing any grant. Finish the original
+work and release the installation before approving a replacement.
+
 For an active `Host`, use the reviewed program and its SHA-256 digest.
 
 ```python

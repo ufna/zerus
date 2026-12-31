@@ -1,14 +1,33 @@
 import { accountsPage } from "../store/accounts";
-import { catalog } from "../store/catalog";
+import { catalog, visitCandidates } from "../store/catalog";
 import { machineCards } from "../store/machines";
+import type { Session } from "../ui/sessions/types";
 
-export type Placement = { agent: "codex" | "claude"; computer: string };
-export type SessionTarget = Placement & { machine?: string; folder?: string; account?: string };
+export type Placement = { agent: "codex" | "claude"; computer: string; name?: string };
+export type SelectedSession = { launch_id: string; session_id: string; run_id: string; conversation_id: string };
+export type SessionTarget = Placement & { machine?: string; folder?: string; account?: string; selected?: SelectedSession };
+
+export function selection(row: Session | undefined): SelectedSession | undefined {
+  if (!row?.tracked || row.state !== "running" || row.archiveId || row.backend ||
+      catalog.computers[row.computer]?.status !== "live" ||
+      !row.launchId || !row.sessionId || !row.runId || !row.conversationId) return;
+  const pin = { launch_id: row.launchId, session_id: row.sessionId, run_id: row.runId, conversation_id: row.conversationId };
+  if (Object.values(pin).every(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
+    && id !== "00000000-0000-0000-0000-000000000000")) return pin;
+}
+
+export function existingRow(computer: string, agent: Placement["agent"], pin: SelectedSession) {
+  if (!pin || Object.keys(pin).length !== 4) return;
+  const rows = visitCandidates(computer, pin.session_id);
+  const current = rows.length === 1 && rows[0].agent === agent ? selection(rows[0]) : undefined;
+  if (current && current.run_id === pin.run_id && current.conversation_id === pin.conversation_id &&
+      current.launch_id === pin.launch_id) return rows[0];
+}
 
 const alias = (name: unknown): name is string =>
   typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(name);
 
-// The inventory only names agents and computers. Paths belong to one review.
+// Paths belong to one review. An existing session can also show its original label.
 export function validPlacement(row: unknown): row is Placement {
   return !!row && typeof row === "object" && !Array.isArray(row) &&
     "agent" in row && (row.agent === "codex" || row.agent === "claude") &&
@@ -50,7 +69,15 @@ export function checkedTargets(rows: SessionTarget[], count: number): SessionTar
   const checked: SessionTarget[] = [];
   for (const row of rows) {
     if (!validPlacement(row)) return;
-    const { agent, computer, machine, folder, account } = row;
+    const { agent, computer, machine, folder, account, selected } = row;
+    if (selected !== undefined) {
+      if (account !== undefined || folder !== undefined || !existingRow(computer, agent, selected) ||
+          Object.keys(row).length !== (computer ? 4 : 3) ||
+          (computer ? !machine || peerId(computer) !== machine : machine !== undefined) ||
+          checked.some(prev => prev.computer === computer && prev.selected?.session_id === selected.session_id)) return;
+      checked.push({ agent, computer, selected: { ...selected }, ...(machine && { machine }) });
+      continue;
+    }
     if (account !== undefined && !providerAccounts(computer, agent).has(account)) return;
     const identity = { agent, computer, ...(account && { account }) };
     if (Object.keys(row).length !== Object.keys(identity).length + (computer ? 2 : 0)) return;
@@ -58,7 +85,7 @@ export function checkedTargets(rows: SessionTarget[], count: number): SessionTar
       checked.push(identity);
     } else {
       if (!machine || peerId(computer) !== machine || !validRemoteFolder(folder) ||
-          checked.some(prev => prev.machine === machine && (prev.computer !== computer || prev.folder !== folder))) return;
+          checked.some(prev => prev.machine === machine && (prev.computer !== computer || !prev.selected && prev.folder !== folder))) return;
       checked.push({ ...identity, machine, folder });
     }
   }

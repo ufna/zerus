@@ -50,10 +50,15 @@ pub(super) fn review(
     digest: &str,
     session: &Value,
     remove: bool,
-) -> Result<Option<(Value, Option<fs::File>)>> {
+) -> Result<Option<(Value, Vec<fs::File>)>> {
     let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
     let id = request["id"].as_str().ok_or("invalid")?.to_owned();
-    let mut held = None;
+    let mut held = Vec::new();
+    let lookup = |alias: &str, session: &str| {
+        app.try_state::<crate::commands::AppState>()?
+            .pump()
+            .row_for_session(alias, session)
+    };
     let mut selection = None;
     let (title, message, accept) = if remove {
         if !matches!(session["phase"].as_str(), Some("ready" | "ended")) {
@@ -74,11 +79,12 @@ pub(super) fn review(
             .as_object_mut()
             .and_then(|body| body.remove("targets"))
         {
-            let plan = targets::parse(&raw)?;
+            let mut plan = targets::parse(&raw)?;
             if plan.len() as u64 != count {
                 return Err("invalid");
             }
             targets::verify(&plan, |alias| live_peer(app, alias))?;
+            targets::bind(&mut plan, lookup, &mut held)?;
             selection = Some(plan);
         }
         let local = if selection
@@ -100,7 +106,7 @@ pub(super) fn review(
                 return Ok(None);
             };
             let (scope, handle) = folder(file.into_path().map_err(|_| "invalid")?)?;
-            held = Some(handle);
+            held.push(handle);
             Some(scope)
         } else {
             None
@@ -120,7 +126,14 @@ pub(super) fn review(
         };
         request["scope"] = scope;
         (
-            text!("Allow this extension to use new sessions?"),
+            if selection
+                .as_ref()
+                .is_some_and(|p| p.iter().any(targets::Target::reusing))
+            {
+                text!("Allow this extension to use the selected sessions?")
+            } else {
+                text!("Allow this extension to use new sessions?")
+            },
             message,
             text!("Trust and enable"),
         )
@@ -139,8 +152,9 @@ pub(super) fn review(
     if !confirmed || crate::main_window(app).is_none() {
         return Ok(None);
     }
-    if let Some(plan) = &selection {
+    if let Some(plan) = &mut selection {
         targets::verify(plan, |alias| live_peer(app, alias))?;
+        targets::bind(plan, lookup, &mut Vec::new())?;
     }
     Ok(Some((request, held)))
 }

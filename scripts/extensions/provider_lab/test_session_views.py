@@ -57,7 +57,7 @@ class Installation(unittest.TestCase):
             if args[-1] == "version":
                 return b"hgs"
             if args[-1] == "--describe":
-                return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+                return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true}}'
             if args[-2] == "authorize":
                 grant = dict(owner=self.machine, key=json.loads(data)["key"], grant=str(uuid.uuid4()))
                 return session_host._bytes(grant)
@@ -300,6 +300,40 @@ def groups(path, event):
             result = self.service.request(self.groups)
             invoke.assert_called_once_with(self.host.generation, "groups", {})
             return result
+
+    def test_attachment_projects_the_original_launch_only_with_the_full_approved_origin(self):
+        chosen = dict(machine_id=self.machine, launch_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()),
+                      run_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4()), fingerprint="f"*64,
+                      name="claude/project/chosen")
+        target = dict(machine=self.machine, slots=[dict(agent="codex", folder="/tmp"),
+                                                  dict(agent="claude", folder="/tmp", existing=chosen)])
+        self.host = session_host.Host.install(self.root / "attached", self.program,
+                                              dict(self.review, targets=[target]), cli=self.host.cli)
+        self.addCleanup(self.host.close)
+        self.service = session_views.SessionViews([self.host])
+        first, _ = self.start()
+        port = self.host.connect(self.host.generation)
+        effect = dict(op="start", id="chosen", target=next(iter(self.host.targets)))
+        self.assertEqual(port(effect), {"status": "unknown"})
+        admission = self.host.audit()[1]["request"]
+        receipt = dict(status="attached", owner=self.machine, request=admission, origin=chosen)
+        with patch.object(self.host, "_provider", return_value=receipt):
+            self.host.pump()
+        handle = port(effect)["session"]
+        member = dict(handle=handle, label="Existing", primary=True)
+        report = dict(groups=[dict(id="pair", label="Pair", members=[first, member])], memberTabs=1)
+        projected = self.project(report)["groups"][0]["members"][1]
+        self.assertEqual(projected["launch"], chosen["launch_id"])
+        self.assertNotEqual(projected["launch"], admission)
+        self.assertRegex(projected["selection"], r"^member\.[0-9a-f]{32}$")
+        for secret in (chosen["name"], chosen["fingerprint"], chosen["session_id"], handle):
+            self.assertNotIn(secret, json.dumps(projected))
+        for key in chosen:
+            changed = dict(chosen, **{key: admission})
+            with self.host.db:
+                self.host.db.execute("UPDATE effects SET origin=? WHERE handle=?", (session_host._bytes(changed), handle))
+            with self.subTest(key=key), self.assertRaises(channel.ProtocolError):
+                self.project(report)
 
     def test_selections_bind_the_start_and_group_but_not_its_presentation(self):
         a, origin = self.start()

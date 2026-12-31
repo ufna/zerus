@@ -1,0 +1,297 @@
+# WhiteWh Teams
+
+Install [whitewh.py](whitewh.py) to plan work, assign ordinary Zerus
+sessions and review results. This independent implementation follows the
+[WhiteWh Teams guide](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/docs/teams-guide.md).
+Each installation has its own team, catalog, task graph and SQLite journal.
+You can leave the bundled Agent Teams preview off. The plugin never reads
+or writes the built-in Tasks or Teams stores.
+
+See the [comparison and qualification guide](../../docs/whitewh-qualification.md)
+for the scope of the port. The fork's databases, CodeLore records, account
+switching, native workflow canvas, build infrastructure and merge automation
+are outside this package.
+
+## Choose a project and sessions
+
+1. Review the Python file. In **Settings → Extensions → My extensions →
+   Local providers**, choose **Add provider…** and select that file alone.
+   Check the ID `whitewh.teams` and the digest against the reviewed bytes.
+   Use [the desktop installation guide](../../docs/provider-sdk.md#install-a-session-provider)
+   for runtime requirements on Linux and macOS.
+2. Choose **Choose agents and computers**. Set up four distinct slots in
+   the order below. Use Codex or Claude. For a new session, choose an
+   account and the project folder. To continue a conversation, select **Use
+   an existing session** and choose the running session by name. Verify
+   the exact account, folder and session identity in the native dialog.
+3. Choose **Review and enable…**. Accept only if the program should be able
+   to issue instructions in those sessions. Existing conversations keep
+   their earlier context and permissions. A folder selects a working
+   directory. Agents can still access other files. Start with a disposable
+   project and make sure all readers see the same outputs. Zerus does
+   not synchronize files between the chosen computers.
+4. Choose **Open**. Adjust the team name, goal and slot labels in
+   **Designer**. Labels affect display only. Approval fixes the actual
+   agents and computers. Keep Zerus running and answer native prompts
+   directly in each agent's session.
+
+| Slot | Default role | Used for |
+| --- | --- | --- |
+| 1 | Lead | Optional workflow suggestion and final decisions |
+| 2 | Worker A | Odd task numbers and tests of Worker B's work |
+| 3 | Worker B | Even task numbers and tests of the other workers' work |
+| 4 | Reviewer | Independent review |
+
+Approval covers all four slots. The plugin acquires each session on first
+use. An existing session must still match the approved identity. A failed
+attachment never launches a substitute. The Sessions group appears as the
+first results arrive. Open a member's group tab to see their assignments,
+edit links on a visible draft they own, or add a step for that session.
+A generic tab has no member controls.
+
+## Run a first phase
+
+Use **Add task** three times in a fresh installation. These prompts are
+for a disposable folder.
+
+1. `Write a two-line introduction in intro.txt`
+2. `Write a short example in example.txt`
+3. `[1,2] Combine intro.txt and example.txt into guide.txt`
+
+Open task 3 by number. Choose **Set acceptance** and enter
+`Intro before example`. **Edit dependencies** shows saved links and a
+preview. Pick earlier tasks by button, then save. **Task settings** lets
+you set an estimate, name an output lock and override stage slots.
+**Preview workflow** lets you simulate passes, failures and blocks without
+sending a message or changing the task.
+
+Return to the plan and choose **Approve and run phase 1**. Workers A and B
+can work concurrently. Each report waits for the reviewer before the
+third task can start. Open **Workflow** for the board, dependency waves,
+planned critical path, elapsed stage times, tests and build checks. Open a
+task for its attempts and evidence. Review the files independently.
+Numeric results establish the sender's verdict and cannot prove quality.
+
+* **Phases** lets you add another draft, rename it and select a phase.
+  A barrier waits for all earlier phases. Switch to parallel execution to
+  allow tasks with satisfied dependencies to start sooner. Each draft needs
+  its own approval. Dependencies can name up to eight earlier tasks from
+  this phase or a previous one.
+* **Assign work** changes an unsent job or a held job to another approved
+  slot. Independent review, test and lead decisions must use a different
+  slot from the author. Use **Task settings** to override them in that
+  order, for example `4 0 1`. Zero chooses the default. Equal output names
+  serialize assignments through acceptance. They are scheduling labels
+  with no filesystem enforcement.
+* **Pause assignments** stops new handouts. Outstanding requests can finish.
+  When a task is held, check its history and the actual files. Fix the
+  assignment if needed. **Authorize a new attempt** asks for a short
+  correction and restarts the task from Work. It is unavailable while
+  delivery is uncertain. **Disable** ends the installation's access.
+  Check for **Access ended** and handle any running agents separately.
+
+## Choose or design a workflow
+
+**Designer → Pipeline catalog** selects the default for new tasks. To build
+a custom pipeline, choose **Design a pipeline**, add stages in order, and
+save a new name. Each stage can appear once, with at most one gate and five
+stages after Work. To change one draft task, use **Change pipeline** on its
+card. **Designer → Send goal to Lead for a suggestion** is a separate
+opt-in. It sends the goal to slot 1 even before phase approval. The lead
+can suggest `code`, `docs` or `check`. Apply or dismiss the suggestion.
+Applying changes the default for future tasks.
+
+| Name | Stages after Work |
+| --- | --- |
+| `docs` | Review |
+| `code` | Review → Test → Lead |
+| `check` | Lead |
+| `none` | Accept on the worker's pass |
+| `solo` | Verify in the same session → Decide in the UI |
+| `desktop` | Review → Manual build evidence → Lead |
+| `release` | Review → Trusted operator build evidence → Lead |
+
+For a **single-session workflow**, start an empty phase, open **Designer →
+Session Workflow**, choose a slot, and add steps. Each depends on the
+previous task in the phase by default. Edit links and preview as usual.
+After approval the same session works and self-checks each step. Open
+**Workflow → Waiting for you** to accept or return it. For another run,
+save a self-contained phase in **Plan templates** and apply that template.
+This creates a fresh draft with remapped dependency numbers and no results.
+
+Work returns 1 for a pass, 0 for failure and 2 for a block. Checks can
+also return 3 for missing work, 4 for failing tests and 5 for a scope
+violation. A failed check starts a new attempt with the finding until the
+automatic limit is reached. The default is two attempts. Work failures,
+blocks, invalid results and exhausted checks need attention. Up to ten
+total attempts are allowed with explicit manual intervention. The operator
+adds the result ticket and submission instructions to each message.
+
+## Choose the build gate before approval
+
+A gate waits for outstanding assignments to drain and pauses the whole
+team. **Desktop users should choose `desktop`** for a build. Run and
+inspect the build separately. In **Workflow → Waiting for you** record the
+pass or failure and a lowercase SHA-256 digest of the evidence. The decision
+is marked `owner`. A `decide` stage asks for a verdict without a digest.
+
+Use `release` only with a [trusted source operator](../../docs/provider-sessions.md#display-and-trusted-input).
+A `build` stage has no manual bypass. The operator waits for
+`host.step()` to return `status="build"`, checks `build_task` and
+`build_attempt`, and independently verifies the build for that exact
+candidate and ticket. Keep the evidence, including the candidate identity,
+outside the provider. Persist a fresh 32-character lowercase hexadecimal
+request and the exact payload before notifying the operator.
+
+```python
+payload = f"{report['ticket']} {verdict} {evidence_sha256}"
+outcome = host.notify(request, payload)
+```
+
+Use `pass` or `fail` and a 64-character lowercase hexadecimal SHA-256
+digest. On a lost response repeat the same operator request and payload
+to look up the outcome. Another attempt receives a different ticket.
+The guest stores the verdict and digest. It has no shell, build runner,
+snapshotter or independent access to the evidence. See the
+[isolated build fixture](../provider-build/README.md) for a verifier.
+
+## Check a source archive with the operator
+
+[source_archive.py](source_archive.py) is a trusted Linux companion for a
+`release` task whose acceptance criterion is a verified source archive.
+Run it from this source checkout with Python 3.9+, Git at `/usr/bin/git`
+and working Bubblewrap. Install only `whitewh.py` in Zerus. The companion
+uses the source operator's private directory, the matching reviewed
+provider bytes and the existing [provider-build helpers](../provider-build/).
+It never invokes the agent CLI, starts a session or calls the scheduler.
+
+1. Select the local repository and full commit ID independently. Compare the
+   task, attempt and ticket from the operator report with **Workflow →
+   Waiting for you**. The chosen repository must be at that commit.
+   The companion inspects committed files only. Uncommitted edits and
+   untracked files stay out of the result. Check that the selected commit
+   contains the work you intend to verify.
+2. Set `OPERATOR` to the canonical private source-operator directory,
+   `REPO` to the local repository root, `HEAD_ID` to the full reviewed
+   commit ID and `TICKET` to that build ticket. Keep the output private.
+
+   ```sh
+   python3 -IB examples/whitewh/source_archive.py plan \
+     --operator "$OPERATOR" --repo "$REPO" --head "$HEAD_ID" --ticket "$TICKET"
+   ```
+
+3. Check the proposal's project, installation, current generation, program,
+   task, attempt, repository, commit, tree and file count. Set `SCOPE` to
+   the `scopeSha256` of that exact proposal. Run the check once.
+
+   ```sh
+   python3 -IB examples/whitewh/source_archive.py run \
+     --operator "$OPERATOR" --repo "$REPO" --head "$HEAD_ID" \
+     --ticket "$TICKET" --scope "$SCOPE"
+   ```
+
+   The command materializes Git blobs in a private temporary checkout
+   without running project hooks, filters, scripts or build commands. It
+   writes a tar archive, compares the complete artifact digest with the
+   bytes produced by the writer, and checks every member's path, mode,
+   size and contents. It rechecks the selected source and gate before
+   submitting a pass via `Host.notify`. The plugin stores the digest of
+   the complete receipt, including `artifactSha256`. Resume the normal
+   operator loop after an applied result. The lead can then decide.
+
+4. Read the recorded result after interruption or restart. This needs
+   neither the source repository nor a live installation.
+
+   ```sh
+   python3 -IB examples/whitewh/source_archive.py status \
+     --operator "$OPERATOR" --ticket "$TICKET"
+   ```
+
+   For `unknown`, use the same operator and ticket for an outcome lookup.
+
+   ```sh
+   python3 -IB examples/whitewh/source_archive.py recover \
+     --operator "$OPERATOR" --ticket "$TICKET"
+   ```
+
+| Result | Meaning |
+| --- | --- |
+| `applied` | WhiteWh accepted the evidence for that gate. |
+| `stale` or `refused` | The operator recorded a terminal decision. Inspect the active gate and audit. |
+| `unknown` | An admitted notification has an unresolved reply. Recovery asks for that original outcome only. |
+| `unconfirmed` | A build reservation has no confirmed operator admission. Inspect it manually. Recovery will neither rebuild nor send. |
+| `missing` | No reservation was found for this ticket. Check the operator directory and original ticket. |
+
+The companion reserves the ticket in `whitewh_archives` in the operator's
+private SQLite journal before building. It stores the request and exact
+payload before notification. A second run cannot replace a reservation.
+Verification errors prevent submission. An uncertain notification
+may already have committed, so check the original outcome. Exit code 0
+means a plan was produced or an applied result was read, 1 means another
+recorded status and 2 means the check could not complete.
+
+Only regular files are supported, up to 16,384 files, 16 MiB per file,
+256 MiB of source and 320 MiB of archive. The temporary tree and archive
+are removed on exit. The receipt is historical evidence. Nothing is
+published and no refs change. This checks source packaging only. It
+cannot attest compilation, tests or a deployed build, combine unfinished
+edits from a shared checkout, or replace the fork's build broker.
+The operator, local Git installation and private storage must be trusted.
+
+For another recipe, keep a fixed reviewed verifier outside the provider.
+Change the recipe ID, bind its inputs to the proposed scope, recheck the
+candidate and verify the resulting artifact independently. Keep the
+reservation, evidence digest and outcome lookup. Never accept a command
+line from a task, repository file or notification.
+
+## Extend the provider
+
+The single Python file uses the [session API](../../docs/provider-sessions.md).
+For a different product, change the ID and name in the first-line manifest
+before installation. Keep one target with one slot per role in order.
+The same `start` operation acquires a selected session or launches a new
+one. The provider receives only a handle. It cannot pick arbitrary sessions
+or read conversations.
+
+* `Project` owns the bounded plan, dependency checks and dispatch order.
+  `CATALOG` defines the initial pipelines. `executor` routes a stage.
+  `prompt` and `advance` define the message and numeric outcomes.
+* `Page` builds the host-rendered controls. `submit` regenerates the
+  offered actions for the exact revision and selection before applying
+  one. `groups` reads only confirmed members. `command` and `notify`
+  store their outcomes atomically with the change.
+* The `team` and `task` tables hold the current plan. `attempt` records
+  the worker and outcome for each attempt. `stage_run` keeps each exact
+  request, verdict, time and gate evidence. `decision` keeps input digests
+  and outcomes. Schema 2 adds an index for per-task history. Migration in
+  either direction preserves pending receipts. Keep the database and its
+  initialization marker together.
+* `native_step` polls original receipts and reserves at most one new
+  operation. An unknown receipt stays pending. A missing reserved receipt
+  blocks new work. Inspect the [operator audit](../../docs/provider-sessions.md#recovery-and-retirement)
+  and reconnect the original owner. Never resend to resolve uncertainty.
+
+One installation supports eight phases, 64 tasks, eight saved templates
+of up to 12 tasks each, and 16,384 input decisions without eviction.
+Individual fields accept 96 characters. Task text and acceptance share
+108 UTF-8 bytes. The desktop approval lasts up to 24 hours and allows
+128 session acquisitions and sends combined. A first-pass estimate
+includes unfinished releases. Leave room for corrections. A source
+operator may impose a tighter budget. Removal and a new installation
+start a separate team.
+
+From the repository root, run the private contract tests with
+
+```sh
+python3 -B -m unittest discover -s examples/whitewh -v
+```
+
+The tests use temporary SQLite files and scripted receipts. On Linux,
+include the isolated companion command test with
+
+```sh
+ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -v
+```
+
+The [owner integration suite](../../docs/whitewh-qualification.md#repeat-the-isolated-acceptance-test)
+also exercises the isolated worker, session owner and terminal delivery.

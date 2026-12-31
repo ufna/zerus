@@ -124,11 +124,18 @@ def _fingerprint(staged, *, flush=False):
     return sha256(json.dumps(sorted(entries)).encode()).hexdigest()
 
 
+def _can_rotate(host):
+    # One owner can require the approved program for its entire lifetime.
+    # Keep every grant open if that decision blocks an update or rollback.
+    _check(not host.program_pinned(), "owner pinned the approved program")
+
+
 def _stage(host, path, digest, schema, undo):
     # One exclusive lease for the source read, checkpoint copy and durable fence.
     # Receipt reconciliation changes the ledger only, never the private checkpoint.
     with host._lock():
         host._require()
+        _can_rotate(host)
         _check(not pending(host), "finish the pending transition")
         _check(not host.unsettled(), "resolve outstanding input")
         host.db.execute(_SCHEMA)
@@ -249,6 +256,7 @@ def _verified(host):
 def _rotate(host):
     # Every old authorization must close before a successor can be enrolled.
     # A disconnect or crash here leaves a resumable, non-dispatching installation.
+    _can_rotate(host)
     host._revoke_owners("updating")
 
     old_dir = state_dir(host)
@@ -297,6 +305,7 @@ def resume(host):
                 host._require()
                 if not pending(host):
                     return "active"
+                _can_rotate(host)
                 if _draining(host):
                     return "pending"
                 _check(not host.unsettled(), "resolve outstanding input")

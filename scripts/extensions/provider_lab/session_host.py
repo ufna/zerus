@@ -58,15 +58,44 @@ def _hash(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _codex_origin(value, *, first):
-    """The owner binds the original process both before and after SessionStart."""
-    ids = ("machine_id", "launch_id", "session_id", "run_id")
-    return (isinstance(value, dict) and set(value) == {*ids, "name", "conversation_id", "fingerprint"}
-            and all(_id(value[k]) for k in ids)
-            and isinstance(value["name"], str) and value["name"].startswith("codex/")
+_SESSION_FIELDS = {"launch_id", "session_id", "run_id", "name", "conversation_id"}
+
+
+def _session_identity(value, agent, *, first=False):
+    return (all(_id(value[k]) for k in ("launch_id", "session_id", "run_id"))
+            and isinstance(value["name"], str) and value["name"].startswith(agent + "/")
             and value["name"].isprintable() and len(value["name"].encode()) <= 512
-            and isinstance(value["fingerprint"], str) and re.fullmatch("[0-9a-f]{64}", value["fingerprint"])
+            and 1 <= value["name"].count("/") <= 2
+            and all(part and part.strip() == part and ":" not in part and "." not in part
+                    for part in value["name"].split("/"))
             and (value["conversation_id"] == "" if first else _id(value["conversation_id"])))
+
+
+def _native_origin(value, agent, *, first=False):
+    """The owner binds the original process both before and after SessionStart."""
+    return (isinstance(value, dict) and set(value) == _SESSION_FIELDS | {"machine_id", "fingerprint"}
+            and _id(value["machine_id"]) and isinstance(value["fingerprint"], str)
+            and re.fullmatch("[0-9a-f]{64}", value["fingerprint"])
+            and _session_identity(value, agent, first=first))
+
+
+def _existing_slots(targets):
+    """Only the trusted approval can bind a slot to an established conversation."""
+    seen = set()
+    for target in targets:
+        for slot in target["slots"]:
+            if "existing" not in slot:
+                continue
+            origin = slot["existing"]
+            if not _native_origin(origin, slot["agent"]) or origin["machine_id"] != target["machine"]:
+                return False
+            # Two handles for one worker would defeat the single pending job rule.
+            for field in ("launch_id", "session_id"):
+                key = (target["machine"], field, origin[field])
+                if key in seen:
+                    return False
+                seen.add(key)
+    return True
 
 
 def _result_origin(machine, original, proof):
@@ -76,7 +105,7 @@ def _result_origin(machine, original, proof):
     # A rename may change the route. Only a verified first result can
     # supply a new conversation and the corresponding native fingerprint.
     return (set(proof) == {"status", "active", "value", "origin"}
-            and _codex_origin(original, first=True) and _codex_origin(current, first=False)
+            and _native_origin(original, "codex", first=True) and _native_origin(current, "codex")
             and original["machine_id"] == machine
             and all(original[k] == current[k] for k in ("machine_id", "launch_id", "session_id", "run_id")))
 
@@ -103,7 +132,7 @@ def _scope(review):
                "invalid destination")
         for slot in entry["slots"]:
             pin = slot.get("expected_directory")
-            _check(set(slot) <= {"agent", "folder", "model", "account", "expected_directory"}
+            _check(set(slot) <= {"agent", "folder", "model", "account", "expected_directory", "existing"}
                    and ("expected_directory" not in slot or
                         type(pin) is list and len(pin) == 2 and
                         all(type(n) is int and 0 <= n < 2**64 for n in pin))
@@ -114,6 +143,7 @@ def _scope(review):
                    and all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", slot[k])
                            for k in ("account", "model") if k in slot), "invalid launch slot")
         targets[lab.opaque()] = entry
+    _check(_existing_slots(review["targets"]), "invalid existing session")
     return targets, owners
 
 
@@ -135,7 +165,8 @@ SCHEMA = """
 CREATE TABLE installation(generation TEXT PRIMARY KEY, digest TEXT, expires INTEGER,
                           budget INTEGER, targets BLOB, state TEXT, program BLOB);
 CREATE TABLE owners(machine TEXT PRIMARY KEY, alias TEXT, approval BLOB, grant_id TEXT,
-                    attempted INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0);
+                    attempted INTEGER NOT NULL DEFAULT 0, closed INTEGER NOT NULL DEFAULT 0,
+                    pinned INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE effects(
  seq INTEGER PRIMARY KEY, id TEXT UNIQUE, op TEXT, body BLOB, request TEXT UNIQUE,
  target TEXT, slot INTEGER, handle TEXT, state TEXT, name TEXT, origin BLOB,
@@ -176,13 +207,20 @@ CONTROL = """CREATE TABLE IF NOT EXISTS control(
 def _upgrade_audit(db):
     # Earlier operators never changed generations. No wire digest can be
     # recovered if an earlier remove already erased the envelope.
-    def current():
+    def audited():
         return any(r[1] == "generation" for r in db.execute("PRAGMA table_info(effects)"))
-    if current():
+
+    def pins():
+        return any(r[1] == "pinned" for r in db.execute("PRAGMA table_info(owners)"))
+
+    if audited() and pins():
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
-        if current():
+        if not pins():
+            # Earlier operators could not enroll program-pinned grants.
+            db.execute("ALTER TABLE owners ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        if audited():
             return
         for column in ("generation", "program_digest", "wire_digest"):
             db.execute("ALTER TABLE effects ADD COLUMN " + column + " TEXT")
@@ -204,10 +242,70 @@ def _decision(db, action, outcome, *, parent=None, version=None, request=None, d
                      _hash(row["targets"]), request, digest))
 
 
-class Host:
+class _OwnerCLI:
+    """The same bounded, verified route for initial selection and installed grants."""
+
     cli_timeout = 30
     _read_deadline = None
 
+    def __init__(self, cli):
+        self.cli = str(cli)
+        _check(Path(cli).is_absolute(), "use an absolute CLI path")
+
+    def _run(self, argv, stdin):
+        timeout = self.cli_timeout
+        if self._read_deadline is not None:
+            timeout = min(timeout, self._read_deadline - time.monotonic())
+            if timeout <= 0:
+                raise TimeoutError("owner read deadline")
+        result = subprocess.run(argv, input=stdin or b"", capture_output=True, timeout=timeout)
+        if result.returncode == 1 and not result.stdout and result.stderr.strip() == b'{"status":"closed"}':
+            raise _Closed("owner closed")
+        if result.returncode or len(result.stdout) > 2**20:
+            raise RuntimeError("owner CLI refused or returned oversized output")
+        return result.stdout
+
+    @staticmethod
+    def _response(raw):
+        try:
+            reply = json.loads(raw, object_pairs_hook=channel._unique)
+        except (ValueError, RecursionError, channel.ProtocolError) as error:
+            raise RuntimeError("invalid owner response") from error
+        if not isinstance(reply, dict):
+            raise RuntimeError("expected an owner response object")
+        return reply
+
+    def _query(self, machine, alias, args, data=None, *, plain=False):
+        if args[:2] == ["extension", "provider"]:
+            if alias:
+                # Direct SSH skips ordinary @alias forwarding. Require the
+                # same local caller proof before reaching the remote owner.
+                if args[2] in ("--describe", "authorize", "start", "send", "origin"):
+                    try:
+                        proof = self._run([self.cli, "extension", "provider", "caller", "--json"], None)
+                        if self._response(proof) != {"status": "verified"}:
+                            raise RuntimeError("unverified local caller")
+                    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+                        if args[2] in ("start", "send"):
+                            return {"status": "refused"}  # No SSH process was started.
+                        raise
+                # The provider endpoint is local. The registered SSH host
+                # key and machine ID must both match before it can read stdin.
+                command = ('"$HOME/.local/bin/hgs" --expect-machine ' + machine +
+                           ' version </dev/null >/dev/null && exec "$HOME/.local/bin/hgs" ' + shlex.join(args))
+                argv = ["/usr/bin/ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                        "-oConnectTimeout=6", alias, command]
+            else:
+                argv = [self.cli, *args]
+        else:
+            _check(args == ["version"] or args[:1] == ["inspect"] or args[:2] == ["delivery", "receipt"],
+                   "unsupported owner query")
+            argv = [self.cli, *(["@"+alias] if alias else []), "--expect-machine", machine, *args]
+        raw = self._run(argv, data)
+        return raw.decode() if plain else self._response(raw)
+
+
+class Host(_OwnerCLI):
     @classmethod
     def prepare(cls, root, program, review, *, cli):
         """Create a recoverable operator journal without contacting any owner."""
@@ -252,8 +350,7 @@ class Host:
 
     def __init__(self, root, *, cli):
         self.root = Path(root).absolute()
-        self.cli = str(cli)
-        _check(Path(cli).is_absolute(), "use an absolute CLI path")
+        super().__init__(cli)
         self.db = _open(self.root)
         try:
             _upgrade_audit(self.db)
@@ -292,54 +389,9 @@ class Host:
         finally:
             os.close(fd)
 
-    def _run(self, argv, stdin):
-        timeout = self.cli_timeout
-        if self._read_deadline is not None:
-            timeout = min(timeout, self._read_deadline - time.monotonic())
-            if timeout <= 0:
-                raise TimeoutError("owner read deadline")
-        result = subprocess.run(argv, input=stdin or b"", capture_output=True, timeout=timeout)
-        if result.returncode == 1 and not result.stdout and result.stderr.strip() == b'{"status":"closed"}':
-            raise _Closed("owner closed")
-        if result.returncode or len(result.stdout) > 2**20:
-            raise RuntimeError("owner CLI refused or returned oversized output")
-        return result.stdout
-
     def _call(self, machine, args, data=None, *, plain=False):
         owner = self.db.execute("SELECT alias FROM owners WHERE machine=?", (machine,)).fetchone()
-        alias = owner[0]
-        if args[:2] == ["extension", "provider"]:
-            if alias:
-                # Direct SSH skips ordinary @alias forwarding. Require the
-                # same local caller proof before reaching the remote owner.
-                if args[2] in ("--describe", "authorize", "start", "send"):
-                    try:
-                        proof = self._run([self.cli, "extension", "provider", "caller", "--json"], None)
-                        if json.loads(proof) != {"status": "verified"}:
-                            raise RuntimeError("unverified local caller")
-                    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
-                        if args[2] in ("start", "send"):
-                            return {"status": "refused"}  # No SSH process was started.
-                        raise
-                # The provider endpoint is local. The registered SSH host
-                # key and machine ID must both match before it can read stdin.
-                command = ('"$HOME/.local/bin/hgs" --expect-machine ' + machine +
-                           ' version </dev/null >/dev/null && exec "$HOME/.local/bin/hgs" ' + shlex.join(args))
-                argv = ["/usr/bin/ssh", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
-                        "-oConnectTimeout=6", alias, command]
-            else:
-                argv = [self.cli, *args]
-        else:
-            _check(args == ["version"] or args[:1] == ["inspect"] or args[:2] == ["delivery", "receipt"],
-                   "unsupported owner query")
-            argv = [self.cli, *(["@"+alias] if alias else []), "--expect-machine", machine, *args]
-        raw = self._run(argv, data)
-        if plain:
-            return raw.decode()
-        reply = json.loads(raw)
-        if not isinstance(reply, dict):
-            raise RuntimeError("expected an owner response object")
-        return reply
+        return self._query(machine, owner[0], args, data, plain=plain)
 
     def _provider(self, machine, op, data):
         if op in ("start", "send"):
@@ -365,6 +417,8 @@ class Host:
             description = self._call(row["machine"], ["extension", "provider", "--describe"])
             api = description.get("sessionAuthority")
             _check(isinstance(api, dict) and api.get("api") == "session.owner/1", "unsupported session owner")
+            if any("existing" in slot for slot in data["slots"]):
+                _check(api.get("existingSession") is True, "unsupported existing session")
         with self.db:
             # A concurrent revoke writes closing before waiting for this
             # lease. Serialize each enrollment with that fence as well.
@@ -376,10 +430,12 @@ class Host:
         if before_authorize is not None:
             before_authorize(row["machine"])
         reply = self._provider(row["machine"], "authorize" if "slots" in data else "grant", data)
+        pinned = reply.get("pinned", False)
         _check(reply["owner"] == row["machine"] and reply["key"] == data["key"]
-               and _id(reply["grant"]), "wrong owner")
+               and _id(reply["grant"]) and type(pinned) is bool, "wrong owner")
         with self.db:
-            self.db.execute("UPDATE owners SET grant_id=? WHERE machine=?", (reply["grant"], row["machine"]))
+            self.db.execute("UPDATE owners SET grant_id=?, pinned=? WHERE machine=?",
+                            (reply["grant"], pinned, row["machine"]))
 
     def enroll(self, *, before_authorize=None):
         """Resume an interrupted enrollment only with its original, saved keys."""
@@ -428,6 +484,22 @@ class Host:
                "invalid page")
         rows = self.db.execute("SELECT * FROM control WHERE seq>? ORDER BY seq LIMIT ?", (after, limit))
         return [dict(row) for row in rows]
+
+    def program_pinned(self):
+        """A single owner's restriction binds this installation to one program."""
+        self._current()
+        return self.db.execute("SELECT 1 FROM owners WHERE pinned!=0 LIMIT 1").fetchone() is not None
+
+    def closed_action(self, request_id):
+        """Read an original owner admission after revocation and before key removal."""
+        with self._lock():
+            self._current()
+            _check(self._status() == "revoked" and _id(request_id), "unavailable action")
+            row = self.db.execute("SELECT * FROM effects WHERE request=? AND generation=?",
+                                  (request_id, self.generation)).fetchone()
+            _check(row is not None, "unknown action")
+            machine = self.targets[row["target"]]["machine"]
+            return self._provider(machine, "action", self._lookup(machine, row))
 
     def _require(self):
         _check(self.active(self.generation), "inactive installation")
@@ -682,14 +754,32 @@ class Host:
     def _action(self, machine, row):
         return dict(self._lookup(machine, row), target=row["target"], slot=row["slot"])
 
+    def _defer(self, row, machine, slot, reply):
+        # Only a direct owner response can prove the request never crossed
+        # admission. A timeout or later lookup must remain an unknown effect.
+        if "existing" in slot and reply == dict(status="busy", owner=machine, request=row["request"]):
+            self._record(dict(row, state="unknown"), "reserved", problem="owner_busy")
+            return True
+        return False
+
     def _launch(self, row, machine, slot):
+        # The owner alone selects launch or attachment from its saved slot.
         self._require()
         self._record(row, "unknown")
         reply = self._provider(machine, "start", self._action(machine, row))
-        self._started(dict(row, state="unknown"), machine, slot, reply)
+        if not self._defer(row, machine, slot, reply):
+            self._started(dict(row, state="unknown"), machine, slot, reply)
 
     @staticmethod
     def _start_pins(row, machine, slot, reply):
+        if "existing" in slot:
+            # An attachment has its own receipt. A launch receipt or a name
+            # hint can never substitute for the complete approved origin.
+            origin = slot["existing"]
+            if (_native_origin(origin, slot["agent"]) and origin["machine_id"] == machine
+                    and reply == dict(status="attached", owner=machine, request=row["request"], origin=origin)):
+                return origin
+            return None
         name = reply.get("name")
         if (reply.get("status") == "started" and reply.get("owner") == machine
                 and reply.get("request") == row["request"] and isinstance(name, str)
@@ -707,6 +797,9 @@ class Host:
         pins = self._start_pins(row, machine, slot, reply)
         if not pins:
             raise RuntimeError("unknown launch")
+        if "existing" in slot:
+            self._record(row, "confirmed", name=pins["name"], origin=_bytes(pins))
+            return
         # Pin the exact new run even before it has a conversation. A later
         # resume cannot inherit this grant while the original is bootstrapping.
         self._record(row, "launched", name=reply["name"], origin=_bytes(pins))
@@ -725,6 +818,11 @@ class Host:
             # prove that this authority admitted the matching launch.
             reply = self._provider(target["machine"], "action", self._lookup(target["machine"], row))
             pins = self._start_pins(row, target["machine"], slot, reply)
+            if "existing" in slot:
+                _check(pins and pins["name"] == name and self._origin(target["machine"], name) == pins,
+                       "wrong existing session")
+                self._started(row, target["machine"], slot, reply)
+                return
             _check(pins and reply["name"] == name, "wrong launch")
             origin = self._origin(target["machine"], name)
             _check(origin.get("launch_id") == row["request"]
@@ -745,6 +843,8 @@ class Host:
     def _bind(self, row, machine, slot):
         # A fresh Codex can defer SessionStart until its first ordinary job.
         # Only native first-message readiness permits that one provisional pin.
+        if "existing" in slot:
+            raise RuntimeError("unexpected launch")
         snap = self._call(machine, ["inspect", row["name"], "--skip-processes", "--after", str(2**63-1)])
         first = snap.get("conversation_id") in ("", None)
         if first:
@@ -756,7 +856,7 @@ class Host:
         origin = (self._first_origin(machine, row["name"], pins["session_id"]) if first
                   else self._origin(machine, row["name"]))
         if (snap.get("cwd") != slot["folder"] or snap.get("agent") != slot["agent"]
-                or (first and (not _codex_origin(origin, first=True) or origin["name"] != row["name"]))
+                or (first and (not _native_origin(origin, "codex", first=True) or origin["name"] != row["name"]))
                 or (not first and snap["conversation_id"] != origin.get("conversation_id"))
                 or any(not _id(pins.get(k)) or origin.get(k) != pins[k] for k in ("session_id", "run_id"))
                 or any(snap.get(field) != slot[k] for k, field in
@@ -792,11 +892,14 @@ class Host:
         start = self.db.execute("SELECT * FROM effects WHERE handle=? AND op='start'",
                                 (row["handle"],)).fetchone()
         origin = json.loads(start["origin"])
+        if "existing" in slot and slot["existing"] != origin:
+            self._decline(row, machine)
+            return
         name = origin["name"]
         first = origin["conversation_id"] == ""
         if first:
             snap = self._call(machine, ["inspect", name, "--skip-processes", "--after", str(2**63-1)])
-            same = (_codex_origin(origin, first=True) and slot["agent"] == "codex"
+            same = (_native_origin(origin, "codex", first=True) and slot["agent"] == "codex"
                     and snap.get("conversation_id") in ("", None) and snap.get("agent") == "codex"
                     and snap.get("cwd") == slot["folder"] and snap.get("name") == name
                     and snap.get("launch_id") == origin["launch_id"] == start["request"])
@@ -831,11 +934,16 @@ class Host:
                            "\nReturn exactly one integer by running hgs extension provider result --json "
                            'with stdin {"ticket":"' + ticket + '","value":N} replacing N with your answer. '
                            "Stop after confirmation. No other operations. Do not send a chat result."))
-        # This transaction, under the exclusive operator lease, spends the
-        # only right to launch this send. A crash from now on permits reads only.
+        # A deferred send already registered its ticket. Requiring identical
+        # bytes prevents even an owner-side ticket change from redirecting it.
+        if row["wire"] is not None and row["wire"] != wire:
+            raise RuntimeError("changed deferred send")
+        # A crash from this point on permits reads only.
         self._require()
         self._record(row, "unknown", wire=wire, name=name, origin=start["origin"])
         receipt = self._provider(machine, "send", dict(self._action(machine, row), origin=origin, wire=wire.decode()))
+        if self._defer(row, machine, slot, receipt):
+            return
         if receipt == {"status": "refused"}:
             self._decline(dict(row, state="unknown"), machine)
             return

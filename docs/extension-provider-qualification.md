@@ -12,6 +12,12 @@ as a source of requirements. The links describe one revision of the fork.
 They establish no runtime compatibility. Zerus still selects its
 [Teams service at compile time](../src/desktop/team_extension.rs).
 
+[WhiteWh Teams qualification](whitewh-qualification.md) covers the independent
+provider, existing sessions, draft edits, build evidence and the selected
+fork revision. It lists remaining differences by feature. The [queue
+handover](../examples/team-handover/workroom.md) has a narrower purpose.
+It lends pending work to Workroom and preserves its owner's records.
+
 ## Who owns each operation?
 
 | Provider responsibility in WhiteWh | Available in Zerus | Generic capability still to prove |

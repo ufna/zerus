@@ -5,10 +5,11 @@ import uuid
 
 from bridge import digest, encode, record, require
 from proof import _hex, _uuid
-from scripts.extensions.provider_lab.session_host import _scope
+from scripts.extensions.provider_lab.session_host import _existing_slots, _scope
 
 PROGRAM = Path(__file__).resolve().parents[1] / "workroom" / "workroom.py"
 PACKAGE = "example.workroom"
+CHECK = "Check independently. No file or team actions. "
 
 
 def instructions(case):
@@ -82,7 +83,57 @@ def selection(snapshot, nodes):
     return pins, jobs
 
 
-def _pin_targets(root, targets):
+def check_members(draft):
+    """Only an explicitly reviewed roster may use the parked team's conversations."""
+    park, review = draft["park"], draft["review"]
+    targets = review["targets"]
+    if "members" not in draft:
+        require(not any("existing" in s for t in targets for s in t["slots"]),
+                "Name the three roster members explicitly with --members.")
+        return
+    snapshot, members = draft["snapshot"], draft["members"]
+    team = snapshot["team"]
+    roster = _index(snapshot["roster"], "id")
+    require(type(members) is list and len(members) == 3
+            and all(type(m) is str and m and m in roster for m in members)
+            and len(set(members)) == 3 and team.get("lead") in roster and team["lead"] not in members
+            and not any(row["state"] == "in_progress" for row in snapshot["queue"]),
+            "Select three different non-lead members of a drained, paused team.")
+    require(len(targets) == 3 and all(
+                t["machine"] == team["home"] and not t.get("alias") and len(t["slots"]) == 1
+                and "existing" in t["slots"][0] for t in targets)
+            and _existing_slots(targets) and len({t["slots"][0]["existing"]["name"] for t in targets}) == 3,
+            "Pin all three existing sessions on the team computer.")
+    pins, jobs = selection(snapshot, [item["node"] for item in park["items"]])
+    require(park["team"] == team["id"] and review["sha256"] == park["program"]
+            and _uuid(park["request_id"], 4) and review["project"] == park["request_id"] == draft["case"]["nonce"]
+            and park["expected_revision"] == team["revision"] and encode(pins) == encode(park["items"])
+            and draft["case"]["jobs"] == [dict(job, text=CHECK + job["text"]) for job in jobs],
+            "The member approval must match this queue transfer, program and read-only assignments.")
+    roles = [roster[m]["role"] for m in members]
+    queue = _index(snapshot["queue"], "id")
+    require(roles[2] == "reviewer" and all(r and r not in ("lead", "reviewer") for r in roles[:2])
+            and all(queue[job["node"]]["role"] == roles[i % 2] for i, job in enumerate(jobs)),
+            "Match the routed roles in alternating worker order and select a reviewer.")
+    folders = set()
+    for member, target in zip(members, targets, strict=True):
+        seat, slot = roster[member], target["slots"][0]
+        session = dict(machine=team["home"], session_id="launch_id:" + slot["existing"]["launch_id"])
+        nonce = seat.get("ownership_nonce")
+        require(seat.get("session") == session
+                and sum(other.get("session") == session for other in roster.values()) == 1
+                and seat.get("state") == "active" and seat.get("person_stopped") is False
+                and type(seat.get("open_work")) is int and seat["open_work"] == 0
+                and type(nonce) is str and 0 < len(nonce.encode()) <= 256
+                and seat.get("worktree") == slot["folder"] and seat.get("agent") == slot["agent"]
+                and slot.get("account") and seat.get("account") == slot["account"]
+                and ("model" not in slot or slot["model"] == seat.get("model")),
+                "Expected an available member with the exact launch, account, agent and worktree.")
+        folders.add(tuple(slot["expected_directory"]))
+    require(len(folders) == 3, "Expected distinct member worktrees.")
+
+
+def _pin_targets(root, targets, *, shared):
     """Keep local task folders separate from authority records and bind their identities."""
     pinned = []
     folders = {}
@@ -99,13 +150,13 @@ def _pin_targets(root, targets):
             slot = dict(slot, expected_directory=identity)
         require("expected_directory" in slot, "Review the remote folder's device and inode first.")
         folder = (slot["folder"], slot["expected_directory"])
-        require(folders.setdefault(target["machine"], folder) == folder,
+        require(not shared or folders.setdefault(target["machine"], folder) == folder,
                 "Workroom needs one shared folder per computer.")
         pinned.append(dict(target, slots=[slot]))
     return pinned
 
 
-def prepare(root, source, nodes, targets, *, expires, history=None):
+def prepare(root, source, nodes, targets, *, expires, history=None, members=None):
     """No mutation at either owner. The review digest covers all retained history and slots."""
     require(not source["hold"], "A different transfer is already active.")
     snapshot = source["snapshot"]
@@ -118,6 +169,13 @@ def prepare(root, source, nodes, targets, *, expires, history=None):
     case = dict(nonce=request, jobs=jobs)
     instructions(case)
     team = snapshot["team_id"]
+    project = str(uuid.uuid5(uuid.UUID(team), snapshot["project"]))
+    if members is not None:
+        # Team worktrees do not share files. Only independent checks of the
+        # reviewed assignment itself make sense here, including on final review.
+        case["jobs"] = [dict(job, text=CHECK + job["text"]) for job in jobs]
+        instructions(case)
+        project = request
     require(not any(t.get("alias") and t["machine"] == snapshot["team"]["home"] for t in targets),
             "Use the local path on the team computer.")
     program = digest(PROGRAM.read_bytes())
@@ -125,12 +183,16 @@ def prepare(root, source, nodes, targets, *, expires, history=None):
                 items=pins, program=program)
     require(len(targets) == 3 and all(len(t["slots"]) == 1 for t in targets),
             "Approve three one-session targets in worker A, worker B and reviewer order.")
-    targets = _pin_targets(root, targets)
+    targets = _pin_targets(root, targets, shared=members is None)
     budget = 3 + 5 * len(nodes)
     review = dict(package=PACKAGE, sha256=program, expires=expires, limit=budget, per_hour=budget,
-                  project=str(uuid.uuid5(uuid.UUID(team), snapshot["project"])), targets=targets)
+                  project=project, targets=targets)
+    draft = dict(park=park, case=case, snapshot=snapshot, review=review,
+                 history=None if history is None else list(history))
+    if members is not None:
+        draft["members"] = list(members)
+    check_members(draft)
     _scope(review)
-    draft = dict(park=park, case=case, snapshot=snapshot, review=review, history=None if history is None else list(history))
     root.mkdir(mode=0o700)
     record(root / "draft", draft)
     return digest(encode(draft))

@@ -47,7 +47,7 @@ class Installed(unittest.TestCase):
         if argv[-2] == "caller":
             return b'{"status":"verified"}'
         if argv[-1].endswith("--describe"):
-            return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true}}'
         if argv[0] == "/usr/bin/ssh":
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             route, op = argv[-2], argv[-1].split()[-2]
@@ -97,6 +97,96 @@ class Installed(unittest.TestCase):
                 patch.object(manager.views, "validate"):
             return self.request("enable", id=row["id"], generation=row["generation"],
                                 digest=row["digest"], scope=dict(targets=targets))["providers"][0]
+
+    def selected(self, target):
+        chosen = dict(name=target["agent"] + "/fixture/old $tag", launch_id=str(uuid.uuid4()),
+                      session_id=str(uuid.uuid4()), run_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4()))
+        origin = dict(chosen, machine_id=target.get("machine", self.machine), fingerprint="d"*64)
+        return dict(target, selected=chosen), origin
+
+    def test_selected_targets_pin_verified_owner_origins_before_approval(self):
+        ready = self.add()
+        local, here = self.selected(self.local)
+        remote, there = self.selected(dict(self.peer, folder="/peer/other"))
+
+        def verify(owner, argv, stdin):
+            self.assertIsNone(stdin)
+            self.assertIsNotNone(owner._read_deadline)
+            self.assertFalse(self.calls)
+            # The registry must remain available during an owner lookup.
+            self.assertEqual(self.request("list"), {"providers": [ready]})
+            if argv[0] == "/usr/bin/ssh":
+                self.assertIn("-oBatchMode=yes", argv)
+                self.assertIn("-oStrictHostKeyChecking=yes", argv)
+                self.assertEqual(argv[-2], remote["computer"])
+                self.assertIn("--expect-machine " + remote["machine"], argv[-1])
+                self.assertIn("provider origin 'codex/fixture/old $tag' --json", argv[-1])
+                return manager._bytes(there)
+            if argv[-2] == "caller":
+                return b'{"status":"verified"}'
+            self.assertEqual(argv, ["/unused", "extension", "provider", "origin", here["name"], "--json"])
+            return manager._bytes(here)
+
+        with patch.object(manager._OwnerCLI, "_run", autospec=True, side_effect=verify) as calls:
+            active = self.configure(ready, [local, remote, self.peer])
+            self.assertEqual(calls.call_count, 3)
+        first, second = self.grants.values()
+        self.assertEqual(first["slots"][0]["existing"], here)
+        self.assertEqual(second["slots"][0]["existing"], there)
+        self.assertNotIn("existing", second["slots"][1])
+        self.assertNotIn("selected", json.dumps([first, second]))
+        self.assertEqual(active["session"]["placements"], [
+            dict(agent="claude", computer="", name=here["name"]),
+            dict(agent="codex", computer="mac", name=there["name"]),
+            dict(agent="codex", computer="mac")])
+        for origin in (here, there):
+            for key, value in origin.items():
+                if key != "name":
+                    self.assertNotIn(value, json.dumps(active))
+        self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+        self.assertEqual(self.calls, ["authorize", "authorize", "revoke", "revoke"])
+
+    def test_stale_malformed_or_ambiguous_selection_never_authorizes(self):
+        ready = self.add()
+        local, origin = self.selected(self.local)
+        chosen = local["selected"]
+        with patch.object(manager._OwnerCLI, "_run") as query:
+            for bad in (None, {}, dict(chosen, conversation_id=""), dict(chosen, name="codex/p/stale"),
+                        dict(chosen, name="claude/p/unsafe\n"), dict(chosen, fingerprint="f"*64)):
+                with self.assertRaisesRegex(manager.Failure, "destination"):
+                    self.configure(ready, [self.peer, dict(local, selected=bad), self.peer])
+            with self.assertRaises(manager.Failure):
+                self.configure(ready, [self.peer, dict(self.local, existing=origin), self.peer])
+            query.assert_not_called()
+        replies = [TimeoutError(), b"{}", b"[]", b'{"name":"a","name":"b"}',
+                   manager._bytes(dict(origin, name="claude/fixture/replacement")),
+                   manager._bytes(dict(origin, fingerprint="bad"))]
+        replies += [manager._bytes(dict(origin, **{k: str(uuid.uuid4())}))
+                    for k in ("launch_id", "session_id", "run_id", "conversation_id", "machine_id")]
+        for reply in replies:
+            with patch.object(manager._OwnerCLI, "_run", side_effect=[reply]), \
+                    self.assertRaisesRegex(manager.Failure, "destination"):
+                self.configure(ready, [self.peer, local, self.peer])
+        with patch.object(manager._OwnerCLI, "_run", return_value=manager._bytes(origin)), \
+                self.assertRaisesRegex(manager.Failure, "destination"):
+            self.configure(ready, [self.peer, local, local])
+        self.assertEqual(self.request("list"), {"providers": [ready]})
+        self.assertFalse(self.calls)
+
+    def test_reinstall_during_selection_does_not_authorize_the_replacement(self):
+        ready = self.add()
+        local, origin = self.selected(self.local)
+
+        def reinstall(argv, stdin):
+            self.assertEqual(self.change(ready, "remove"), [])
+            self.add()
+            return manager._bytes(origin)
+
+        with patch.object(manager._OwnerCLI, "_run", side_effect=reinstall), \
+                self.assertRaisesRegex(manager.Failure, "stale"):
+            self.configure(ready, [self.peer, local, self.peer])
+        self.assertEqual(self.request("list")["providers"][0]["session"]["phase"], "ready")
+        self.assertFalse(self.calls)
 
     def test_reserved_labels_and_unknown_authority_are_refused_before_import(self):
         for name in ("studio.workroom", "zerus.abc", "review.x", "p.0x", "a.x-", "a." + "a" * 41):

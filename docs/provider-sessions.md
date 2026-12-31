@@ -4,14 +4,17 @@ The [operator](../scripts/extensions/provider_lab/session_host.py) exposes
 `session/1` to Python providers. The [desktop manager](provider-sdk.md#install-a-session-provider)
 runs it locally on Linux and macOS. The source SDK also supports a Linux
 operator with ordinary sessions on both systems. A trusted
-caller approves an exact program, project, computers and launch slots.
+caller approves an exact program, project, computers and session slots.
+Each slot either starts a new session or binds one specific running session.
 The program owns its records, prompts, schedule and interpretation of replies.
 The operator has no dependency on the Tasks writer or the Teams roster.
 
 ## Who should run it
 
 Only run code you have reviewed. The operator can launch agents and submit
-model instructions with your OS and account permissions. Approving a folder
+model instructions with your OS and account permissions. When you select an
+existing session, its agent receives instructions in the same conversation
+with its prior context and permissions. Approving a folder
 selects a working directory. It does **not** confine the agent to that folder.
 Use disposable folders and accounts appropriate for the work. On Linux the
 package runs in a separate Bubblewrap process with its own writable state.
@@ -45,16 +48,18 @@ installation can independently choose that same ID.
 | Call | Behavior |
 | --- | --- |
 | `{"op":"targets"}` | Returns `targets` in the exact approved order. |
-| `{"op":"start","id":"a","target":"..."}` | Reserves the next unused slot of that target. A confirmed receipt includes `session`. |
+| `{"op":"start","id":"a","target":"..."}` | Reserves the next unused slot of that target. A confirmed launch or attachment returns an opaque `session` handle. |
 | `{"op":"send","id":"b","session":"...","text":"..."}` | One pending message per handle, 1–256 UTF-8 bytes, plain text. Slash and shell commands and terminal controls are refused. |
 | `{"op":"receipt","request":{...}}` | Pass the exact original object. A confirmed send can later include `result`, an unsigned 32-bit integer including zero. |
 
 Use `"result" in reply`. A successful send alone cannot advance work. No
 event stream, general interruption, cancellation flag, terminal input or
-arbitrary session attachment is granted. The operator appends a standard
-instruction with a per-request ticket to the module text. The worker submits
-the number through `hgs extension provider result --json`. A result is evidence
-of its origin at submission. It cannot establish the quality of the answer.
+arbitrary session attachment is granted. The module cannot name a session,
+choose between launching and attaching, or change the approval. The operator
+appends a standard instruction with a per-request ticket to the module text.
+The worker submits the number through `hgs extension provider result --json`.
+A result is evidence of its origin at submission. It cannot establish the
+quality of the answer.
 The request digest covers the module effect. The wire digest covers the
 operator's send input. The operator checks both the exact digest and the
 target of the immediate terminal receipt. On a mismatch it keeps the outcome
@@ -89,7 +94,7 @@ operation. Both programs in this example share a private state schema.
 
 The operator selects a fresh absolute installation directory under a private
 parent and approves a program digest independently. Use a fresh project UUID
-for a disposable trial. Each target has a machine UUID and a list of launch
+for a disposable trial. Each target has a machine UUID and a list of session
 slots. A slot names the exact existing canonical directory on its owner, `agent`
 (`codex` or `claude`) and optionally `account` and `model`. Omission accepts the
 configured defaults for the launch. Prefer explicit IDs. For remote targets
@@ -137,6 +142,56 @@ This cannot detect a coherent rewind of both stores. Never clone or resume
 a backup of a live installation. If the coordinator is lost, suspend the
 grant independently on every owning computer before installing again.
 
+### Use an existing session
+
+The desktop resolves a selected session from its native listing and shows
+the name, computer, folder and session ID for review. After confirmation,
+the operator asks the owner for the live process identity. It checks the
+machine, name, launch, session, run and conversation against the selection
+before enrolling any owner. A stale selection needs fresh review. Other
+slots in the same installation can still request new sessions.
+
+In the source SDK, obtain the full `origin` on the owning computer with
+`hgs extension provider origin NAME --json`. Compare its machine, name
+and IDs to the independently selected worker. Include the complete object
+under `existing` in the approved slot. For example, given the verified
+origin, machine UUID and canonical folder of an existing Codex session,
+set the following targets before calling `Host.install`.
+
+```python
+targets = [dict(machine=machine_uuid,
+                slots=[dict(agent="codex", folder=folder, existing=origin)])]
+```
+
+The origin contains `machine_id`, `name`, `launch_id`, `session_id`,
+`run_id`, `conversation_id` and `fingerprint`. Keep it private. Only
+tracked original Codex and Claude runs with a verified live process,
+launch ID and established conversation qualify. A missing, ambiguous,
+paused, resumed or replaced session cannot take the slot. Omitting
+`existing` requests a new session. An explicit `null` is invalid.
+
+An attachment costs one start and consumes its slot. It sends no input
+and never falls back to launching a replacement. Subsequent sends wait
+for an idle session and require the approved origin. A compatible update
+retains the same handle, worker and spent slot. A second installation
+cannot claim that launch while the first approval remains active or has
+an unsettled native admission. After release, a new approval for that
+worker prevents a delayed update from reclaiming it. Disabling access
+leaves the selected session running.
+
+This claim coordinates session providers. The person can still use the
+session, and other authorized senders can still submit messages. A grant
+does not reserve the conversation exclusively. Check for other activity
+before assigning work.
+
+Teams retains control of members on active and paused teams even with
+the Teams preview turned off. A separate
+[parked queue transfer](../examples/team-handover/workroom.md#use-three-existing-team-members)
+can authorize members of the paused team for its exact transfer UUID and
+program digest. The owner checks that reservation on enrollment, attachment
+and send. A normal pause grants no session access. Complete or discard
+the transfer before approving a different program.
+
 ## Stop a module on this computer
 
 From a local terminal, list session approvals on the executing computer.
@@ -168,6 +223,8 @@ full OS access.
 
 The trusted operator checks `sessionAuthority.api` in
 `hgs extension provider --describe`. Older owners refuse enrollment.
+An owner with any existing-session slot must also advertise
+`sessionAuthority.existingSession` as `true`.
 Each action uses `hgs extension provider OP --json`. Pass control material
 on standard input only. Before a remote effect the local `caller` check
 applies the same hosted-caller guard as ordinary forwarding. No arguments,
@@ -178,11 +235,21 @@ environment or arbitrary commands come from the module.
   includes its opaque 32-hex `target` and zero-based `slot`. Maximum 256 KiB.
   Record the complete request before contacting the owner. Repeating the
   identical approval recovers a lost response. An inbox created by `grant`
-  can never gain this authority. For rotation supply the previous
+  can never gain this authority. The optional boolean `pinned` in the
+  authorization receipt binds that installation to the approved program.
+  The operator saves it with the grant. If any owner returned `true`,
+  `host.program_pinned()` is true and upgrade and rollback stop before
+  revoking any approval.
+  For rotation supply the previous
   `{grant,key}` under `previous` after closing every original owner.
 * `start` binds `grant`, `key`, `request`, `input_sha256`, `target` and `slot`.
-  The owner constructs the launch itself and checks the directory identity.
+  The owner checks the directory identity. For a fresh slot it constructs the launch.
   Its receipt pins the initial session and run as well as the launch ID.
+  For an existing slot the owner rechecks the approved live origin and
+  records `{status:"attached",owner,request,origin}` in the admission
+  transaction. The request UUID identifies this attachment. The origin
+  retains the earlier launch UUID. Only that exact owner receipt can
+  confirm the handle, including during recovery through `action`.
 * Some new Codex sessions have a ready prompt before their first conversation
   exists. Check `sessionAuthority.firstMessage` and the session's native
   `first_message_can_send` flag. Only for that case, `first` accepts
@@ -202,6 +269,12 @@ environment or arbitrary commands come from the module.
   `action` takes the first four fields of `start` to read that outcome.
   Treat `absent` after a lost response as uncertain. Never retry a launch
   or message because a receipt is missing.
+* For an existing slot only, a direct `start` or `send` response of exactly
+  `{status:"busy",owner,request}` with the matching owner and request
+  proves the owner did not admit it. The operator keeps that reservation
+  with an `owner_busy` advisory. A later pump can use the same request,
+  ticket and bytes without spending another slot or budget unit. A
+  timeout, malformed reply or later `action` lookup cannot grant a retry.
 * `revoke` closes the local approval and inbox together. If enrollment lost
   its response, `close` takes `owner`, `package`, `project`, `generation`
   and `key` and fences even a delayed enrollment. Pre-authority operator
@@ -302,6 +375,17 @@ Retain the complete private directory for recovery.
   The operator attempts all reachable owners even when one is offline.
   Success requires closure on every enrolled owner. Closing
   the Python object alone does not revoke approval.
+* After successful revocation and before removal, `host.closed_action(request_id)`
+  looks up the original owner decision for a request from the current
+  generation. Use the private audit's `request` UUID. The owner can settle
+  a prior admission from native delivery evidence. No user input is sent.
+  An unknown delivery stays uncertain even if the owner verifies that the
+  sender is no longer active.
+  Keep the original private sender lock and owner journal together. A lost
+  or replaced lock cannot prove exit. An unresolved send then keeps a
+  borrowed queue parked, even when the owner wants to discard all results.
+  After a successful discard the unresolved session remains unavailable
+  to new providers. Use another session or recover the original receipt.
 * `remove()` revokes first, then discards the installed executable and control
   material from the active records. It retains user state and audit history.
   This is logical removal, not secure erasure. It never deletes working
@@ -317,7 +401,8 @@ The [optional groups method](provider-sdk.md#optional-methods) makes an
 installation visible in the ordinary Sessions list. It grants no session
 operations. The guest sees an empty event. It can describe only its own
 confirmed starts using opaque handles. The operator checks each against
-the indexed start receipt, pinned launch and approved machine. A send or
+the indexed start receipt, pinned launch and approved machine. An attached
+member must match the complete origin on the approved slot. A send or
 an unconfirmed start establishes no membership. An approved update can
 reuse the original handles. Rebuild the registry at each activation.
 

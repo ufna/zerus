@@ -11,6 +11,8 @@ pub(super) struct Target {
     agent: &'static str,
     peer: Option<Peer>,
     account: Option<String>,
+    selected: Option<Value>,
+    binding: Option<Value>,
 }
 
 struct Peer {
@@ -21,7 +23,11 @@ struct Peer {
 
 impl Target {
     pub(super) fn local(&self) -> bool {
-        self.peer.is_none()
+        self.peer.is_none() && self.selected.is_none()
+    }
+
+    pub(super) fn reusing(&self) -> bool {
+        self.selected.is_some()
     }
 }
 
@@ -55,6 +61,8 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         .filter(|v| (1..=4).contains(&v.len()))
         .ok_or("invalid")?;
     let mut peers = BTreeMap::new();
+    let mut folders = BTreeMap::new();
+    let mut seen = BTreeSet::new();
     let mut selected = Vec::new();
     for row in list {
         let fields = row.as_object().ok_or("invalid")?;
@@ -73,7 +81,23 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
                     .ok_or("invalid")
             })
             .transpose()?;
-        let width = fields.len() - usize::from(account.is_some());
+        // Renderer input is only a lookup key and refusal constraints.
+        // Session label, account and directory come from the native mirror.
+        let selection = fields.get("selected");
+        if let Some(pin) = selection {
+            if account.is_some()
+                || fields.contains_key("folder")
+                || !pin.as_object().is_some_and(|v| v.len() == 4)
+                || !["launch_id", "session_id", "run_id", "conversation_id"]
+                    .iter()
+                    .all(|&k| pin[k].as_str().is_some_and(canonical_uuid))
+                || !seen.insert((alias, pin["session_id"].as_str().ok_or("invalid")?))
+            {
+                return Err("invalid");
+            }
+        }
+        let width =
+            fields.len() - usize::from(account.is_some()) - usize::from(selection.is_some());
         let peer = if alias.is_empty() {
             if width != 2 {
                 return Err("invalid");
@@ -81,21 +105,26 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             None
         } else {
             let machine = row["machine"].as_str().ok_or("invalid")?;
-            let dir = row["folder"].as_str().ok_or("invalid")?;
-            if width != 4
+            let dir = if selection.is_some() {
+                ""
+            } else {
+                row["folder"].as_str().ok_or("invalid")?
+            };
+            if width != 4 - usize::from(selection.is_some())
                 || !canonical_uuid(machine)
                 || !identifier(alias, 63)
-                || !remote_folder(dir)
+                || (selection.is_none()
+                    && (!remote_folder(dir)
+                        || folders.insert(alias, dir).is_some_and(|d| d != dir)))
             {
                 return Err("invalid");
             }
-            let identity = (machine, dir);
             if peers
-                .insert(alias, identity)
-                .is_some_and(|prev| prev != identity)
+                .insert(alias, machine)
+                .is_some_and(|prev| prev != machine)
                 || peers
                     .iter()
-                    .any(|(&other, &(id, _))| other != alias && id == machine)
+                    .any(|(&other, &id)| other != alias && id == machine)
             {
                 return Err("invalid");
             }
@@ -109,9 +138,69 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             agent,
             peer,
             account,
+            selected: selection.cloned(),
+            binding: None,
         });
     }
     Ok(selected)
+}
+
+pub(super) fn bind(
+    plan: &mut [Target],
+    lookup: impl Fn(&str, &str) -> Option<zerus_client_core::ViewRow>,
+    handles: &mut Vec<fs::File>,
+) -> Result<()> {
+    for target in plan {
+        let Some(pin) = &target.selected else {
+            continue;
+        };
+        let alias = target.peer.as_ref().map_or("", |p| p.alias.as_str());
+        let id = pin["session_id"].as_str().ok_or(DESTINATION)?;
+        let row = lookup(alias, id).ok_or(DESTINATION)?;
+        let mut selected = json!({"session_id":row.session_id, "launch_id":row.launch_id,
+            "run_id":row.run_id, "conversation_id":row.conversation_id});
+        if &selected != pin
+            || row.agent != target.agent
+            || !row.tracked
+            || row.state != "running"
+            || row.archived_at.is_some()
+            || row.archive_id.is_some()
+            || !row.name.starts_with(&format!("{}/", target.agent))
+            || row.name.len() > 512
+            || row.name.chars().any(|c| {
+                c.is_control()
+                    || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            })
+        {
+            return Err(DESTINATION);
+        }
+        selected["name"] = json!(row.name);
+        let mut bound = if let Some(peer) = &target.peer {
+            if !remote_folder(&row.cwd) {
+                return Err(DESTINATION);
+            }
+            json!({"machine":peer.machine,"folder":row.cwd})
+        } else {
+            let (scope, handle) = folder(PathBuf::from(&row.cwd)).map_err(|_| DESTINATION)?;
+            handles.push(handle);
+            scope
+        };
+        bound["selected"] = selected;
+        bound["agent"] = json!(target.agent);
+        bound["computer"] = json!(alias);
+        if !row.account_id.is_empty() {
+            if !identifier(&row.account_id, 128) {
+                return Err(DESTINATION);
+            }
+            bound["account"] = json!(row.account_id);
+        }
+        if target.binding.as_ref().is_some_and(|prior| prior != &bound) {
+            return Err(DESTINATION);
+        }
+        target.binding = Some(bound);
+    }
+    Ok(())
 }
 
 // Reject disconnected cards and reassigned aliases on both sides of the
@@ -132,12 +221,37 @@ pub(super) fn verify(plan: &[Target], live: impl Fn(&str) -> Option<MachineMeta>
 }
 
 pub(super) fn confirmed_scope(plan: &[Target], local: Option<&Value>) -> Result<(Value, String)> {
-    let mut message = render(&text!("New agent sessions"));
+    let reuse = plan.iter().any(Target::reusing);
+    let mut message = if reuse {
+        render(&text!("Sessions this extension can use"))
+    } else {
+        render(&text!("New agent sessions"))
+    };
     let here = render(&text!("This computer"));
     let default_account = render(&text!("Automatic at launch"));
     let mut targets = Vec::new();
     let mut folders = BTreeMap::new();
     for (index, target) in plan.iter().enumerate() {
+        if target.reusing() {
+            let bound = target.binding.as_ref().ok_or(DESTINATION)?;
+            let label = target
+                .peer
+                .as_ref()
+                .map_or(here.as_str(), |peer| &peer.alias);
+            let current = render(&text!("Existing session"));
+            let name = bound["selected"]["name"].as_str().ok_or(DESTINATION)?;
+            let folder = bound["folder"].as_str().ok_or(DESTINATION)?;
+            let session_id = bound["selected"]["session_id"]
+                .as_str()
+                .ok_or(DESTINATION)?;
+            let account = bound["account"].as_str().unwrap_or("");
+            message.push_str(&format!(
+                "\n{}. {current} — {label}\n{name}  {account}\n{folder}\n{session_id}",
+                index + 1
+            ));
+            targets.push(bound.clone());
+            continue;
+        }
         let agent = target.agent;
         let name = if agent == "claude" { "Claude" } else { "Codex" };
         let label = if let Some(peer) = &target.peer {
@@ -160,6 +274,9 @@ pub(super) fn confirmed_scope(plan: &[Target], local: Option<&Value>) -> Result<
     let risk = render(&text!("The extension can start agents and send instructions on these computers without asking again. Agents use the accounts shown above and their normal permissions. They can act outside the selected folders."));
     let limit = render(&text!("Access is limited to 128 launches and messages in total over 24 hours. Disable the extension to stop new work. Existing sessions stay open."));
     message.push_str(&format!("\n\n{risk}\n\n{limit}"));
+    if reuse {
+        message.push_str(&format!("\n\n{}",render(&text!("New instructions enter the selected conversations with their existing history and permissions. Disabling access leaves these sessions running."))));
+    }
     if !folders.is_empty() {
         let remote = render(&text!("Each computer uses its own folder. Zerus does not copy files between computers. The remote computer binds the folder when access starts."));
         message.push_str(&format!("\n\n{remote}"));
@@ -186,6 +303,83 @@ mod tests {
 
     fn local() -> Value {
         json!({"computer":"","agent":"codex"})
+    }
+
+    #[test]
+    fn existing_slots_resolve_native_pins_and_recheck_the_dialog() {
+        let selected =
+            json!({"session_id":NODE,"run_id":OTHER,"conversation_id":NODE,"launch_id":OTHER});
+        let target = json!({"agent":"codex","computer":"","selected":selected});
+        let mut plan = parse(&json!([target])).unwrap();
+        assert!(!plan[0].local());
+        assert!(confirmed_scope(&plan, None).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        let row = zerus_client_core::ViewRow {
+            session_id: Some(NODE.into()),
+            run_id: Some(OTHER.into()),
+            conversation_id: Some(NODE.into()),
+            launch_id: Some(OTHER.into()),
+            cwd: path.to_str().unwrap().into(),
+            state: "running".into(),
+            tracked: true,
+            agent: "codex".into(),
+            name: "codex/example/one".into(),
+            account_id: "main".into(),
+            ..Default::default()
+        };
+        let mut held = Vec::new();
+        bind(
+            &mut plan,
+            |alias, id| {
+                assert_eq!((alias, id), ("", NODE));
+                Some(row.clone())
+            },
+            &mut held,
+        )
+        .unwrap();
+        assert_eq!(held.len(), 1);
+        let (scope, message) = confirmed_scope(&plan, None).unwrap();
+        assert_eq!(scope["targets"][0]["selected"]["name"], row.name);
+        assert_eq!(scope["targets"][0]["account"], "main");
+        assert!(message.contains(&row.name) && message.contains(NODE));
+        for update in [
+            zerus_client_core::ViewRow {
+                conversation_id: Some(OTHER.into()),
+                ..row.clone()
+            },
+            zerus_client_core::ViewRow {
+                account_id: "replacement".into(),
+                ..row.clone()
+            },
+            zerus_client_core::ViewRow {
+                state: "stopped".into(),
+                ..row.clone()
+            },
+            zerus_client_core::ViewRow {
+                name: "codex/example/new".into(),
+                ..row.clone()
+            },
+        ] {
+            assert_eq!(
+                bind(&mut plan, |_, _| Some(update.clone()), &mut Vec::new()),
+                Err(DESTINATION)
+            );
+        }
+        assert!(parse(&json!([target, target])).is_err());
+        for field in ["folder", "account", "existing", "name"] {
+            let mut forged = target.clone();
+            forged[field] = json!("substitution");
+            assert!(parse(&json!([forged])).is_err());
+        }
+        let remote =
+            json!({"agent":"codex","computer":"studio","machine":OTHER,"selected":selected});
+        let mut plan = parse(&json!([remote])).unwrap();
+        bind(&mut plan, |_, _| Some(row.clone()), &mut Vec::new()).unwrap();
+        let entry = &confirmed_scope(&plan, None).unwrap().0["targets"][0];
+        assert_eq!(entry["machine"], OTHER);
+        assert_eq!(entry["folder"], row.cwd);
+        assert!(entry.get("inode").is_none());
     }
 
     #[test]

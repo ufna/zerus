@@ -23,7 +23,7 @@ if __package__:
     from . import channel, desktop, session_views, views
     from .desktop import Failure, _check
     from .protocol import opaque
-    from .session_host import Host, _bytes, _id
+    from .session_host import Host, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id, _session_identity
 else:
     import channel
     import desktop
@@ -31,7 +31,7 @@ else:
     import views
     from desktop import Failure, _check
     from protocol import opaque
-    from session_host import Host, _bytes, _id
+    from session_host import Host, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id, _session_identity
 
 
 # Older desktops cannot execute these records as display-only packages.
@@ -83,7 +83,7 @@ def _targets(scope, machine, count):
         return [dict(machine=machine, slots=[dict(agent="codex", folder=scope["folder"],
                                                  expected_directory=pin)]) for _ in range(count)]
     _check(set(scope) == {"targets"} and type(scope["targets"]) is list and len(scope["targets"]) == count)
-    targets, owners, aliases = [], {}, {}
+    targets, owners, aliases, folders = [], {}, {}, {}
     for item in scope["targets"]:
         _check(type(item) is dict and item.get("agent") in ("claude", "codex")
                and type(item.get("computer")) is str and type(item.get("folder")) is str)
@@ -92,24 +92,57 @@ def _targets(scope, machine, count):
         if "account" in item:
             _check(type(item["account"]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", item["account"]))
             spec["account"] = item["account"]
+        if "selected" in item:
+            selected = item["selected"]
+            _check(type(selected) is dict and set(selected) == _SESSION_FIELDS
+                   and _session_identity(selected, spec["agent"]), "destination")
+            spec["selected"] = selected
         if not alias:
-            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account")}
+            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account", "selected")}
             spec["expected_directory"] = _folder(local)
             target = dict(machine=machine, slots=[spec])
         else:
             # Native resolves the registered computer. Only that owner can
             # inspect its directory and pin it during authorization.
-            _check(set(item) - {"account"} == {"agent", "computer", "machine", "folder"}
+            _check(set(item) - {"account", "selected"} == {"agent", "computer", "machine", "folder"}
                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", alias)
                    and _id(item["machine"]) and item["machine"] != machine
                    and aliases.setdefault(alias.lower(), item["machine"]) == item["machine"]
                    and folder.startswith("/") and folder.isprintable() and len(folder.encode()) <= 1024
                    and all(p and p == p.strip() and p not in (".", "..") for p in folder.split("/")[1:]))
             target = dict(machine=item["machine"], alias=alias, slots=[spec])
-        origin = (alias, folder, spec.get("expected_directory"))
-        _check(owners.setdefault(target["machine"], origin) == origin)
+        _check(owners.setdefault(target["machine"], alias) == alias)
+        # New sessions share the one folder selected for their computer.
+        # An existing session has its own separately reviewed directory.
+        if "selected" not in spec:
+            directory = (folder, spec.get("expected_directory"))
+            _check(folders.setdefault(target["machine"], directory) == directory)
         targets.append(target)
     return targets
+
+
+def _resolve(targets, cli):
+    """The native selection pins the visible session. Only its owner supplies a process proof."""
+    owner = _OwnerCLI(cli)
+    owner._read_deadline = time.monotonic() + 12
+    resolved = []
+    for target in targets:
+        slot, = target["slots"]
+        if "selected" in slot:
+            selected = slot["selected"]
+            try:
+                origin = owner._query(target["machine"], target.get("alias"),
+                                      ["extension", "provider", "origin", selected["name"], "--json"])
+            except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+                raise Failure("destination") from error
+            _check(all(origin.get(k) == v for k, v in selected.items()), "destination")
+            # Keep the original refusal constraints intact on any failure.
+            approved = dict(slot, existing=origin)
+            del approved["selected"]
+            target = dict(target, slots=[approved])
+        resolved.append(target)
+    _check(_existing_slots(resolved), "destination")
+    return resolved
 
 
 def _local(cli):
@@ -163,6 +196,7 @@ def _verified(host, row):
     else:
         _check(len(owners) == 1 and owners[0]["alias"] is None, "store")
     routes = {r["machine"]: r["alias"] for r in owners}
+    _check(_existing_slots(host.targets.values()), "store")
     slots, placements = {}, []
     for key, target in host.targets.items():
         spec, = target["slots"]
@@ -172,7 +206,10 @@ def _verified(host, row):
             _check(set(target) == {"machine", "slots"} and set(spec) == {"folder", "agent", "expected_directory"}
                    and spec["agent"] == "codex" and target == next(iter(host.targets.values())), "store")
         slots.setdefault(machine, []).append(dict(spec, target=key, slot=0))
-        placements.append(dict(agent=spec["agent"], computer=routes[machine] or ""))
+        placement = dict(agent=spec["agent"], computer=routes[machine] or "")
+        if "existing" in spec:
+            placement["name"] = spec["existing"]["name"]
+        placements.append(placement)
     _check(slots.keys() == routes.keys(), "store")
     for owner in owners:
         machine = owner["machine"]
@@ -269,8 +306,7 @@ def _entry(root, cli, row, db, *, inventory=False):
                 enabled=phase == "active", session=session)
 
 
-def _enroll(root, db, cli, row, scope, machine):
-    targets = _targets(scope, machine, row["targets"])
+def _enroll(root, db, cli, row, scope, targets):
     # Allocate a fresh journal on every pre-contact attempt. A crash before
     # the registry commit can leave an inert file, never a live grant.
     installation = opaque()
@@ -290,7 +326,7 @@ def _enroll(root, db, cli, row, scope, machine):
         source.write_bytes(row["program"])
         host = Host.prepare(_root(root, {"installation": installation}), source, review, cli=cli)
     with closing(host), db:
-        # Never contact an owner before a reopenable registration. Losing
+        # Never issue an approval before a reopenable registration. Losing
         # the response cannot authorize a second grant under a fresh key.
         _check(list(host.targets.values()) == targets, "store")
         registration = _registration(host, _owners(host)) if "targets" in scope else host.generation
@@ -405,8 +441,7 @@ def dispatch(root, req, *, cli):
             _check(entry["generation"] == req["generation"], "stale")
             if op == "enable":
                 _check(phase == "ready" and req["digest"] == row["digest"], "stale")
-                _enroll(root, db, cli, row, req["scope"], machine)
-                row = db.execute("SELECT * FROM session_packages WHERE id=?", (name,)).fetchone()
+                targets = _targets(req["scope"], machine, row["targets"])
             elif op == "remove":
                 _check(phase in ("ready", "ended"), "stale")
                 if phase == "ended":
@@ -430,6 +465,13 @@ def dispatch(root, req, *, cli):
             else:
                 _check(op == "tick" and phase == "active", "stale")
     # Neither a slow owner nor module work may monopolize the manager.
+    if op == "enable":
+        targets = _resolve(targets, cli)
+        with desktop._store(root, False) as db:
+            # Recheck the approved installation after any remote lookups.
+            _check(db is not None and _records(db).get(name) == row, "stale")
+            _enroll(root, db, cli, row, req["scope"], targets)
+            row = db.execute("SELECT * FROM session_packages WHERE id=?", (name,)).fetchone()
     if op != "remove":
         with closing(Host(_root(root, row), cli=cli)) as host:
             _verify(host, row)

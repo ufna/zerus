@@ -6,6 +6,7 @@ from contextlib import closing
 from hashlib import sha256
 import json
 import os
+import sqlite3
 import sys
 import time
 import unittest
@@ -44,6 +45,10 @@ sys.stdin = iter(lambda: os.read(0, 4096), b"")
 ANSWER = '    value = {"Add 19 and 23": 42, "Classify plum as fruit (1) or vegetable (2)": 1}[item]'
 
 PROBE = r'''
+    # A single typed character can win the race with a guarded send.
+    if not pending and line == b"d":
+        prompt("existing draft")
+        continue
     pending += line
     start, end = b"\x1b[200~", b"\x1b[201~"
     if end not in pending:
@@ -236,11 +241,13 @@ class SessionHost(unittest.TestCase):
         self.enterContext(patch.object(Host, "_run", run))
         self.enterContext(patch.object(Host, "connect", watch))
 
-    def install(self, name, agent, source, *, per_hour=None):
+    def install(self, name, agent, source, *, per_hour=None, existing=None):
         root = self.fixture.root / name
         program = root.with_suffix(".py")
         program.write_text(source)
         slot = dict(agent=agent, account="native-" + agent, folder=str(self.fixture.project))
+        if existing is not None:
+            slot["existing"] = existing
         review = dict(package="test." + name, project=self.project, sha256=sha256(program.read_bytes()).hexdigest(),
                       expires=int(time.time()) + 600, limit=20,
                       targets=[dict(machine=self.machine, slots=[slot])])
@@ -357,6 +364,199 @@ class SessionHost(unittest.TestCase):
             # A second request cannot spend the original slot a second time.
             self.assert_owner_refusal("start", dict(action, request=native.uid()))
             self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
+
+    def existing(self, agent):
+        name = self.fixture.launch(agent, "chosen")
+        return json.loads(self.fixture.hgs("extension", "provider", "origin", name, "--json"))
+
+    def check_reattachment(self, origin):
+        agent = origin["name"].split("/")[0]
+        with closing(self.install("successor", agent, TALLY, existing=origin)) as successor:
+            self.assertEqual(successor.step(), dict(phase="start", status="unknown"))
+            successor.pump()
+            row, = successor.audit()
+            self.assertEqual((row["state"], row["name"]), ("confirmed", origin["name"]))
+            self.assertNotEqual(row["request"], origin["launch_id"])
+            lookup = dict(successor._owner(self.machine), request=row["request"], input_sha256=row["digest"])
+            self.assertEqual(self.fixture.cli("action", lookup),
+                             dict(status="attached", owner=self.machine, request=row["request"], origin=origin))
+            successor.revoke()
+        self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
+
+    def test_existing_draft_after_registration_settles_without_offering_input(self):
+        origin = self.existing("claude")
+        pane = "=" + origin["name"] + ":"
+        with closing(self.install("catalog", "claude", CATALOG, existing=origin)) as host:
+            self.enqueue_send(host)
+            run = host._run
+
+            def type_before_delivery(argv, stdin):
+                if "send" in argv:
+                    lookup = self.lookups[json.loads(stdin)["request"]]
+                    self.assertEqual(self.fixture.cli("receipt", lookup), dict(active=True, status="waiting"))
+                    self.fixture.t("send-keys", "-t", pane, "-l", "d")
+                    self.fixture.wait(lambda: "existing draft" in self.fixture.t("capture-pane", "-p", "-t", pane))
+                return run(argv, stdin)
+
+            with patch.object(host, "_run", type_before_delivery):
+                host.pump()
+            (_, request, _), = self.sends
+            lookup = self.lookups[request]
+            refused = dict(status="not_offered", proof="native_input_lock")
+            self.assertEqual(self.fixture.cli("action", lookup), refused)
+            self.pump_until(host, lambda: host.audit()[-1]["state"] == "refused")
+            self.assertEqual(host.audit()[-1]["delivery"], "not_offered")
+            self.assertEqual(self.fixture.cli("receipt", lookup)["status"], "abandoned")
+            host.revoke()
+            self.assertEqual(self.fixture.cli("action", lookup), refused)
+        self.check_reattachment(origin)
+        self.assertIn("existing draft", self.fixture.t("capture-pane", "-p", "-t", pane))
+        self.assertFalse((self.fixture.root / "answers-claude").exists())
+        self.assertEqual(len(self.sends), 1)
+
+    def private_inbox(self):
+        path = self.fixture.root / "state/provider-inbox-v1/results.sqlite3"
+        return closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True))
+
+    def interrupt_settlement(self, host, origin):
+        self.enqueue_send(host)
+        self.lose_send_reply(host)
+        self.wait_for_result("codex")
+        (name, request, digest), = self.sends
+        lookup = self.lookups[request]
+        expected = dict(status="submitted", transport="terminal", name=name, request_id=request,
+                        run_id=origin["run_id"], conversation_id=origin["conversation_id"], digest=digest)
+        # Model a crash after the terminal committed its original delivery but
+        # before the owner journal recorded that outcome. Never edit the native
+        # receipt, which must be the sole evidence for recovery.
+        with self.private_inbox() as db, db:
+            row, = db.execute("""SELECT a.outcome,p.digest FROM admissions a JOIN delivery_pins p USING(request)
+                                WHERE a.grant_id=? AND a.request=? AND a.input=? AND a.operation='send'""",
+                              (lookup["grant"], request, lookup["input_sha256"]))
+            self.assertEqual((json.loads(row[0]), row[1]), (expected, digest))
+            changed = db.execute("UPDATE admissions SET outcome=NULL WHERE grant_id=? AND request=?",
+                                 (lookup["grant"], request))
+            self.assertEqual(changed.rowcount, 1)
+        approval = json.loads(host.db.execute("SELECT approval FROM owners").fetchone()[0])
+        other = dict(approval, key=native.uid(), project=native.uid(), generation=native.uid())
+        host.revoke()
+        self.fixture.cli("authorize", other, error="occupied")
+        return lookup, expected, other
+
+    def test_original_submission_settles_after_revoke_and_allows_reattachment(self):
+        origin = self.existing("codex")
+        with closing(self.install("tally", "codex", TALLY, existing=origin)) as host:
+            lookup, expected, _ = self.interrupt_settlement(host, origin)
+        self.assertEqual(self.fixture.cli("action", lookup), expected)
+        with self.private_inbox() as db:
+            row, = db.execute("SELECT outcome FROM admissions WHERE request=?", (lookup["request"],))
+            self.assertEqual(json.loads(row[0]), expected)
+        self.check_reattachment(origin)
+        self.assertEqual(self.fixture.cli("action", lookup), expected)
+        self.wait_for_result("codex")
+        self.assertEqual(len(self.sends), 1)
+
+    def test_unknown_submission_with_wrong_or_missing_delivery_pin_keeps_claim(self):
+        origin = self.existing("codex")
+        with closing(self.install("tally", "codex", TALLY, existing=origin)) as host:
+            lookup, expected, other = self.interrupt_settlement(host, origin)
+        self.assertNotEqual(expected["digest"], "0" * 64)
+        for damage in ("wrong", "missing"):
+            with self.subTest(damage=damage):
+                with self.private_inbox() as db, db:
+                    if damage == "wrong":
+                        changed = db.execute("UPDATE delivery_pins SET digest=? WHERE request=?",
+                                             ("0" * 64, lookup["request"]))
+                    else:
+                        changed = db.execute("DELETE FROM delivery_pins WHERE request=?", (lookup["request"],))
+                    self.assertEqual(changed.rowcount, 1)
+                self.assertEqual(self.fixture.cli("action", lookup), {"status": "unknown"})
+                self.fixture.cli("authorize", other, error="occupied")
+        self.wait_for_result("codex")
+        self.assertEqual(len(self.sends), 1)
+        self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
+
+    def test_existing_workers_recover_lost_attachments_and_receive_only_one_message(self):
+        for package, agent, source, result in (("tally", "codex", TALLY, {"sum": 42}),
+                                              ("catalog", "claude", CATALOG, {"plum": "fruit"})):
+            with self.subTest(agent=agent):
+                origin = self.existing(agent)
+                argv = self.fixture.root / "argv.jsonl"
+                before = argv.read_bytes()
+                actions = []
+                with closing(self.install(package, agent, source, existing=origin)) as host:
+                    self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+                    run = host._run
+
+                    def lose(args, stdin):
+                        out = run(args, stdin)
+                        self.assertEqual(args[1:], ["extension", "provider", "start", "--json"])
+                        actions.append((json.loads(stdin), json.loads(out)))
+                        raise TimeoutError("attachment response lost")
+
+                    with patch.object(host, "_run", lose):
+                        host.pump()
+                    self.assertEqual(host.audit()[0]["state"], "unknown")
+                (action, receipt), = actions
+                self.assertNotEqual(action["request"], origin["launch_id"])
+                self.assertEqual(receipt, dict(status="attached", owner=self.machine,
+                                               request=action["request"], origin=origin))
+                self.assertEqual(self.fixture.cli("start", action), receipt)
+                self.assert_owner_refusal("start", dict(action, request=native.uid()))
+                with closing(self.Host(self.fixture.root / package, cli=test_pause.HGS)) as host:
+                    with patch.object(host, "_run", wraps=host._run) as calls:
+                        host.pump()
+                        calls.assert_called_once()
+                        self.assertEqual(calls.call_args.args[0][1:], ["extension", "provider", "action", "--json"])
+                    self.assertEqual(host.step(), dict(phase="start", status="confirmed"))
+                    self.assertEqual(host.step(), dict(phase="send", status="unknown"))
+                    self.check_recovery(host, self.calls[-1], result)
+                self.wait_for_result(agent)
+                self.assertEqual(self.sends[-1][0], origin["name"])
+                self.assertEqual(argv.read_bytes(), before)
+                self.assertEqual(self.fixture.binding(origin["name"])["run_id"], origin["run_id"])
+        self.assertEqual(len(self.sends), 2)
+        self.assertFalse(self.first_queries)
+
+    def test_only_one_approval_can_claim_an_existing_launch(self):
+        origin = self.existing("codex")
+        with closing(self.install("tally", "codex", TALLY, existing=origin)) as host:
+            approval = json.loads(host.db.execute("SELECT approval FROM owners").fetchone()[0])
+            previous = host._owner(self.machine)
+            self.assertEqual(self.fixture.cli("authorize", approval)["grant"], previous["grant"])
+            other = dict(approval, key=native.uid(), project=native.uid(), generation=native.uid())
+            slot, = other["slots"]
+            for change in (dict(fingerprint="a"*64), dict(run_id=native.uid()),
+                           dict(conversation_id=""), dict(machine_id=native.uid())):
+                forged = dict(slot, existing=dict(origin, **change))
+                self.fixture.cli("authorize", dict(other, slots=[forged]), error="origin")
+            self.fixture.cli("authorize", dict(other, slots=[dict(slot, existing=None)]), error="input")
+            self.fixture.cli("authorize", other, error="occupied")
+            host.revoke()
+            renewed = self.fixture.cli("authorize", other)
+            # A delayed rotation of the first approval cannot reacquire the worker.
+            self.fixture.cli("authorize", dict(approval, previous=previous, generation=native.uid(),
+                                               key=native.uid()), error="authority")
+            control = {k: renewed[k] for k in ("grant", "key")}
+            self.assertEqual(self.fixture.cli("revoke", control), {"status": "revoked"})
+        self.assertFalse(self.sends)
+        self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
+
+    def test_an_existing_slot_never_launches_or_follows_a_resumed_session(self):
+        origin = self.existing("claude")
+        with closing(self.install("catalog", "claude", CATALOG, existing=origin)) as host:
+            self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+            self.fixture.hgs("pause", origin["name"])
+            self.fixture.resume(origin["name"])
+            self.assertNotEqual(self.fixture.binding(origin["name"])["run_id"], origin["run_id"])
+            argv = self.fixture.root / "argv.jsonl"
+            before = argv.read_bytes()
+            host.pump()
+            self.assertEqual(host.step(), dict(phase="start", status="refused"))
+            self.assertEqual(host.audit()[0]["state"], "refused")
+            host.pump()
+            self.assertEqual(argv.read_bytes(), before)
+            self.assertFalse(self.sends)
 
     def test_owner_can_revoke_between_ticket_and_delivery(self):
         with closing(self.install("tally", "codex", TALLY)) as host:
