@@ -73,7 +73,37 @@
 
   .work { position: relative; flex: 1; min-height: 0; display: flex; gap: 8px; padding: 0 0 0 0; }
   .work-main { flex: 1; min-width: 280px; min-height: 0; display: flex; flex-direction: column; }
-  .detail-tabs { padding: 0 12px; border-bottom: 1px solid var(--z-color-divider); align-items: center; height: 34px; }
+  .detail-tabs { padding: 0 12px; border-bottom: 1px solid var(--z-color-divider); align-items: center; height: 34px; container: detail-tabs / inline-size; }
+  .act-queue-summary {
+    display: flex; align-items: center; min-width: 0; gap: 6px; height: 26px; padding: 0 8px;
+    white-space: nowrap; border-radius: var(--z-radius-md); color: var(--z-color-text-2);
+    background: var(--z-color-hover); font-size: var(--fs-sm); font-weight: 600;
+  }
+  .act-queue-summary.attention {
+    color: var(--activity-review); background: color-mix(in srgb, currentColor 9%, transparent);
+  }
+  .act-queue-summary:not(:disabled):hover { background: color-mix(in srgb, currentColor 16%, transparent); }
+  .act-queue-summary:disabled { cursor: default; }
+  .act-queue-summary svg { flex: none; }
+  .act-queue-summary strong, .queue-index > header strong, .act-queue-position {
+    display: inline-flex; align-items: center; justify-content: center; flex: none; font-size: var(--fs-xs); font-weight: 600;
+    min-width: 1.7em; line-height: 1.6; padding-inline: 5px; border-radius: var(--z-radius-md);
+    background: color-mix(in srgb, currentColor 12%, transparent); font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .queue-since { overflow: hidden; text-overflow: ellipsis; font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .act-stamp .queue-since { color: var(--activity-meta); }
+  .act-show-first { display: inline-flex; gap: 4px; align-items: center; min-height: 24px; padding-inline: 6px; color: var(--z-color-accent); font-weight: 600; }
+  .act-show-first:hover { text-decoration: underline; }
+  @container detail-tabs (max-width: 540px) {
+    .act-queue-summary .ell { display: none; }
+  }
+  @container detail-tabs (max-width: 425px) {
+    .act-queue-summary .queue-since { display: none; }
+  }
+  @container detail-tabs (max-width: 330px) {
+    .act-queue-summary { padding-inline: 4px; gap: 2px; }
+    .detail-tabs:has(.act-queue-summary) > .tab { padding-inline: 5px; }
+  }
   .tab-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
   /* Activity: one centered reading column (--col, set by Activity's width
@@ -155,6 +185,9 @@
      give the stamp a dedicated line, including after the queue releases it. */
   .act-col .act-msg.k-user:not(.media) { container-type: inline-size; }
   .act-outbox .act-message-head > .grow { min-width: 30px; }
+  @container (max-width: 540px) {
+    .act-stamp .queue-since { display: none; }
+  }
   @container (max-width: 360px) {
     .k-user .act-message-head { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr) auto; row-gap: 2px; }
     .k-user .act-message-head > :is(b, .act-time) { max-width: none; }

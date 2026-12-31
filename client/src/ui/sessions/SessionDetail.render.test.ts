@@ -1181,7 +1181,8 @@ it.each(["en", "ru"] as const)("shows complete queued text in Activity and the i
   for (const [index, button] of buttons.entries()) {
     expect(button.querySelector(".irow-val")?.textContent).toBe(texts[index]);
     expect(button.querySelector(".irow-val")?.classList.contains("ell")).toBe(false);
-    expect(button.getAttribute("aria-label")).toContain(`: ${index + 1}: ${texts[index]}`);
+    expect(button.getAttribute("aria-label")?.startsWith(`${index + 1} — `)).toBe(true);
+    expect(button.getAttribute("aria-label")).toContain(texts[index]);
   }
 });
 
@@ -1446,7 +1447,11 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   expect(firstTime.textContent).toContain("14:08:09");
   expect(waitingRows()[1].querySelector("time")?.textContent).toContain("14:08:10");
   expect(waitingRows()[2].querySelector("time")).toBeNull();
-  expect(waitingRows()[0].querySelector(".act-stamp")?.textContent?.trim()).toBe(lang === "ru" ? "В очереди Zerus" : "Queued in Zerus");
+  expect(firstStamp.querySelector(".ell")?.textContent).toBe(lang === "ru" ? "В очереди Zerus" : "Queued in Zerus");
+  expect(waitingRows().map(row => row.querySelector(".act-queue-position")?.textContent))
+    .toEqual(lang === "ru" ? ["1 из 3", "2 из 3", "3 из 3"] : ["1 of 3", "2 of 3", "3 of 3"]);
+  expect(host.querySelector(".act-queue-summary strong")?.textContent).toBe("3");
+  expect(host.querySelector(".queue-since")).toBeNull(); // one legacy row has no timestamp
   expect(host.querySelector(".cmp-draft-status summary")).toBeNull();
   expect(host.querySelector(".cmp-hint")).toBeNull();
   expect(host.querySelector(".activity > .sr-only[role=status]")?.textContent).toBe(lang === "ru" ? "В очереди Zerus" : "Queued in Zerus");
@@ -1543,7 +1548,7 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   receive({ ...emptyBatch(), composer: { ...held, status: "", previous_message_pending: false } });
   await vi.waitFor(() => expect(visibleOrder()).toEqual(localQueue.slice(1).map(item => `item-local-${item.request_id}`)));
   expect(waitingRows()[1].getAttribute("data-blocked-by-request")).toBe(localQueue[1].request_id);
-  expect(waitingRows()[1].querySelector(".act-inbox-hint")?.textContent).toBe(lang === "ru"
+  expect(waitingRows()[1].querySelector(".act-inbox-hint")?.firstChild?.textContent).toBe(lang === "ru"
     ? `Ожидает первого сообщения в очереди (доставка не подтверждена): ${localQueue[1].preview}`
     : `Waiting on the first queued message (delivery not confirmed): ${localQueue[1].preview}`);
   expect(waitingRows()[1].querySelector(".act-stamp")?.getAttribute("title")).toBeNull();
@@ -1590,7 +1595,7 @@ it.each(["en", "ru"] as const)("uses the same single Send for click and Enter in
   await vi.waitFor(() => expect(checkTerminal()).toBeDefined());
   const check = checkTerminal();
   expect(check).toBeDefined();
-  expect(waitingRows()[0].querySelector(".act-stamp")?.textContent?.trim()).toBe(labels.notConfirmed);
+  expect(waitingRows()[0].querySelector(".act-stamp .ell")?.textContent).toBe(labels.notConfirmed);
   check!.click();
   await vi.waitFor(() => expect(detailTab()).toBe("terminal"));
   expect(commands.filter(name => name === "send_message")).toHaveLength(3);
@@ -3946,6 +3951,8 @@ it("Plan queue production Activity reveals the unmounted exact original and canc
   const settled = () => frames.size === 0 && scroller().querySelector<HTMLElement>(".act-col")?.style.visibility === "visible";
   setSearchPreview(matching); await flush();
   expect(host.querySelector(".search-preview")).not.toBeNull();
+  const summary = () => host.querySelector<HTMLButtonElement>(".act-queue-summary")!;
+  expect(summary().disabled).toBe(true);
   const previewDisabled = first().disabled;
   first().click(); await flush();
   expect(searchPreview()).toBe(matching); // index navigation never dismisses the reader's preview
@@ -3955,7 +3962,7 @@ it("Plan queue production Activity reveals the unmounted exact original and canc
   expect(previewDisabled).toBe(true);
 
   // A valid click queued before preview entry must be invalidated without a selection change.
-  first().click(); await flush();
+  summary().click(); await flush();
   expect(frames.size).toBeGreaterThan(0);
   setSearchPreview(matching); await flush();
   expect(first().disabled).toBe(true);
@@ -3979,7 +3986,14 @@ it("Plan queue production Activity reveals the unmounted exact original and canc
   expect(Math.abs(otherOriginal()?.getBoundingClientRect().top ?? Infinity)).toBeGreaterThan(1);
   expect(writes).toEqual([]);
 
-  // Queue a second exact-row reveal, then switch before its RAF is delivered.
+  // The blocked card points back to the same original even when both bodies match.
+  index()!.querySelector<HTMLButtonElement>(`[data-queue-request="${duplicate}"] button`)!.click();
+  await paintUntil(() => !!otherOriginal() && Math.abs(otherOriginal()!.getBoundingClientRect().top) <= 1);
+  otherOriginal()!.querySelector<HTMLButtonElement>(".act-show-first")!.click();
+  await paintUntil(() => !!original() && Math.abs(original()!.getBoundingClientRect().top) <= 1);
+  expect(writes).toEqual([]);
+
+  // Queue another exact-row reveal, then switch before its RAF is delivered.
   const second = index()!.querySelector<HTMLButtonElement>(`[data-queue-request="${duplicate}"] button`)!;
   second.click(); await flush();
   expect(frames.size).toBeGreaterThan(0);
@@ -3989,6 +4003,7 @@ it("Plan queue production Activity reveals the unmounted exact original and canc
   activity.applyActivity([{ computer: "", key: `run:${other.run_id}`, kind: "events", payload: { events: [], cursor: 0 } }]);
   await paintUntil(() => selected()?.name === other.name && scroller().querySelector<HTMLElement>(".act-col")?.style.visibility === "visible");
   expect(index()).toBeNull();
+  expect(summary()).toBeNull();
   expect(original()).toBeNull(); expect(otherOriginal()).toBeNull();
   expect(scrollWrites.slice(afterSwitch).every(write => write.top <= 400)).toBe(true);
   expect(writes).toEqual([]);
@@ -4184,6 +4199,46 @@ it("opens the stopped Claude queue and removes local originals without a termina
   expect(panel.isConnected).toBe(false);
   expect(host.querySelector(".cmp-open-queue")).toBeNull();
   expect(host.querySelector(".cmp-draft-status")?.textContent).toContain("Send asks how to continue");
+});
+
+it.each(["en", "ru"] as const)("shares one paused queue, original times and positions across Activity and Plan in %s", async lang => {
+  transport.language = lang;
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(480);
+  const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(700);
+  onTestFinished(() => { height.mockRestore(); width.mockRestore(); });
+  const row = fixtureRow("Paused outbox");
+  const entries = [10, 2, 17].map((hour, i) => ({
+    run_id: row.run_id!, conversation_id: row.conversation_id!, request_id: uuid(638 + i),
+    state: i ? "waiting" as const : "failed" as const, queued_at: new Date(2025, 11, 31, hour, 48).getTime() / 1000,
+    preview: "Short preview", text: i ? "Follow up" : "First paragraph\n\nSecond paragraph",
+  }));
+  const initial = { ...sessionComposer(row), waiting_in_zerus: entries };
+  vi.mocked(bridge.composerOpen).mockResolvedValue(initial);
+  await open(row);
+  const summary = () => host.querySelector<HTMLButtonElement>(".act-queue-summary");
+  const rows = () => [...host.querySelectorAll(".queue-index-row")];
+  const last = () => host.querySelector(`#item-local-${entries[2].request_id}`);
+  await vi.waitFor(() => expect(host.querySelectorAll(".act-show-first")).toHaveLength(2));
+  expect(summary()?.textContent).toContain(lang === "ru" ? "Очередь приостановлена" : "Queue paused");
+  expect(summary()?.querySelector("strong")?.textContent).toBe("3");
+  expect(summary()?.querySelector(".queue-since")?.textContent).toContain("02:48");
+  expect(host.querySelector(".queue-index .queue-since")?.textContent).toBe(summary()?.querySelector(".queue-since")?.textContent);
+  expect(last()?.querySelector(".queue-since")?.textContent).toContain("02:48");
+  expect(last()?.querySelector(".act-queue-position")?.textContent).toBe(lang === "ru" ? "3 из 3" : "3 of 3");
+  expect(rows().map(button => button.classList.contains("attention"))).toEqual([true, false, false]);
+  expect(rows().map(button => button.querySelector("time")?.dateTime)).toEqual(entries.map(row => new Date(row.queued_at * 1000).toISOString()));
+  expect(rows()[0].querySelector(".irow-val")?.textContent).toBe(entries[0].text);
+  expect(rows()[0].querySelector(".queue-index-link")?.textContent).toBe(lang === "ru" ? "Проверить первое сообщение" : "Review first message");
+  expect(rows()[1].querySelector(".queue-index-state")?.textContent).toBe(lang === "ru" ? "Ожидание" : "Waiting");
+  receive({ ...emptyBatch(), composer: { ...initial, waiting_in_zerus: entries.slice(2) } });
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  expect(summary()?.classList.contains("attention")).toBe(false);
+  expect(summary()?.querySelector(".queue-since")?.textContent).toContain("17:48");
+  expect(host.querySelector(".act-show-first")).toBeNull();
+  expect(host.querySelector(".act-queue-position")).toBeNull();
+  receive({ ...emptyBatch(), composer: { ...initial, waiting_in_zerus: [] } });
+  await vi.waitFor(() => expect(summary()).toBeNull());
+  expect(rows()).toHaveLength(0);
 });
 
 it.each(["en", "ru"] as const)("retries a refused message with its saved attachment from Activity or Queue in %s", async (lang) => {

@@ -3773,9 +3773,17 @@ count. Open **Queue** with this button to see each message, its
 files and its delivery state without leaving your reading position. The
 count includes unresolved Zerus entries and current provider queue entries.
 An acceptance receipt alone cannot establish current membership. When both
-views identify one original, it counts once. Plan & agents still links to
-the original waiting messages. Delivered messages and their files remain
-in Activity.
+views identify one original, it counts once. Delivered messages and their
+files remain in Activity.
+
+The Activity shortcut and **Plan & agents** show the local Zerus queue
+for this run and conversation. The count includes a failed first message
+that still needs review. The time shows when the oldest remaining message
+was queued, even after reordering. If a saved timestamp is missing, the
+summary omits the time. Select the shortcut to jump to the first message,
+or select a row in **Plan & agents** to see that original in Activity.
+When the agent is **Ready** but the queue is paused, **Review first message**
+on a later card takes you to the blocker without retrying or removing it.
 
 When Claude is idle and the first queued message is ready but the prompt
 cache has expired, open that session to choose how to proceed. **Send with full

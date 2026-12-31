@@ -67,8 +67,38 @@
   .advisor-picker-review svg { color: var(--z-color-accent); }
   .advisor-picker-review p { color: var(--z-color-text-2); }
   .advisor-picker-error { margin: 0; overflow-wrap: anywhere; }
-  [data-queue-index] .irow { align-items: flex-start; }
-  [data-queue-index] .irow-val { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .queue-index { container: queue-index / inline-size; }
+  .queue-index > header { padding: 8px 12px; flex-wrap: wrap; }
+  .queue-index .queue-since { margin-inline-start: auto; font-size: var(--fs-sm); color: var(--z-color-muted); }
+  .queue-index ol { padding: 0 5px 5px; }
+  .queue-index li + li { border-top: 1px solid var(--z-color-divider); }
+  .queue-index-row {
+    display: grid; width: 100%; grid-template-columns: 2em minmax(0, 1fr) auto; gap: 4px 8px;
+    padding: 9px 7px; text-align: left; align-items: start; color: var(--z-color-text-2);
+    border-radius: var(--z-radius-lg); transition: background var(--z-motion-fast);
+  }
+  .queue-index-number {
+    display: grid; place-items: center; min-height: 1.8em; border-radius: var(--z-radius-md); font-size: var(--fs-sm);
+    background: var(--z-color-hover); font-variant-numeric: tabular-nums; font-weight: 600;
+  }
+  .queue-index-meta, .queue-index-state, .queue-index-link {
+    display: flex; align-items: center; gap: 5px; min-height: 1.8em; font-size: var(--fs-sm);
+  }
+  .queue-index-meta { flex-wrap: wrap; gap: 0 10px; }
+  .queue-index-state { font-weight: 600; overflow-wrap: anywhere; }
+  .queue-index-row svg { flex: none; }
+  .queue-index-link, .queue-index-meta time { color: var(--z-color-muted); font-variant-numeric: tabular-nums; }
+  .queue-index-row .irow-val { grid-column: 2 / -1; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .queue-index-row.attention { background: color-mix(in srgb, var(--activity-review) 7%, transparent); }
+  .queue-index-row.attention .queue-index-number { background: color-mix(in srgb, var(--activity-review) 15%, transparent); }
+  .queue-index-row.attention :is(.queue-index-number, .queue-index-state) { color: var(--activity-review); }
+  .queue-index-row.attention .queue-index-link { color: var(--z-color-accent); font-weight: 600; }
+  .queue-index-row:not(:disabled):is(:hover, :focus-visible) { background: var(--z-color-hover); }
+  .queue-index-row:not(:disabled):is(:hover, :focus-visible) .queue-index-link { color: var(--z-color-accent); }
+  .queue-index-row:disabled { cursor: default; opacity: .7; }
+  @container queue-index (max-width: 32em) {
+    .queue-index-link span { display: none; }
+  }
   /* Subagents (zerus-5ffek): each row is laid out on its own; the finished fold. */
   .isub > .irow { contain: content; }
   .isub-more { display: flex; align-items: center; gap: 6px; min-height: 28px; color: var(--z-color-muted); text-align: left; }
