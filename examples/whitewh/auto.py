@@ -44,6 +44,14 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
+def fixed_checkout(host, args):
+    """An approved baseline must not change branches between review and dispatch."""
+    if host._has("whitewh_branches"):
+        policy = json.loads(host.db.execute("SELECT policy FROM whitewh_branches").fetchone()[0])
+        require(all(p["folder"] != args.repo for p in policy["slots"].values()),
+                "shared_baseline_requires_fixed_branch")
+
+
 def attempt(host, args):
     """Pin the approved task until the gate, allowing only execution progress."""
     with host._lock(seconds=1):
@@ -85,6 +93,7 @@ def attempt(host, args):
             require(task["state"] == "queued" and not task["index"]
                     and not {"may_wait", "continuation"}.intersection(task), "work_already_started")
         if args.prior:
+            fixed_checkout(host, args)
             slots = list(host.targets.values())
             root = control.canonical(args.repo)
             pin = root.stat()
@@ -118,7 +127,11 @@ def attach(args, generation=None):
                 "SELECT 1 FROM notifications WHERE activation=? AND request=? AND status='unknown'",
                 (host.generation, key)).fetchone():
             return
-        require(host.notify(key, value) == {"status": "applied"}, "baseline_not_applied")
+        # Serialize first attachment against branch policy approval. Once a
+        # notification is recorded, enabling a new policy is no longer allowed.
+        with control.coordinator(host.root / "operator.db"):
+            fixed_checkout(host, args)
+            require(host.notify(key, value) == {"status": "applied"}, "baseline_not_applied")
 
 
 def inspect_files(args, *, clean):

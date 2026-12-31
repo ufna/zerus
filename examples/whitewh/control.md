@@ -139,7 +139,9 @@ python3 -IB "$tool" run --operator "$OPERATOR" --steps 12
 python3 -IB "$tool" audit --operator "$OPERATOR" --limit 10
 ```
 
-**Only `run` and `watch` pump and step the provider.** They can start sessions and send
+**Only `run` and `watch` pump and step the provider.** With an approved
+[branch policy](branches.md) they also prepare the worker's Git branch
+before sending Work or Verify. They can start sessions and send
 messages, including approved Lead consultations before a phase is released.
 `run` performs 1–128 cycles, one by default. Each pumps outstanding receipts
 and at most one new owner action, then runs a bounded provider step.

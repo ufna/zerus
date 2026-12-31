@@ -38,10 +38,10 @@ CATALOG = {
     "release": ["review", "build", "lead"],
 }
 INSTRUCTIONS = {
-    "work": "Do only this task in the shared folder. Preserve others' work.",
+    "work": "Do only this task in your folder. Preserve others' work.",
     "review": "Read only. Inspect the work against the request.",
     "test": "Run relevant safe tests. Do not edit sources.",
-    "lead": "Read only. Decide if the shared output is ready.",
+    "lead": "Read only. Decide if the output is ready.",
     "verify": "Self-check the result in this session. Do not edit.",
 }
 WAITING = "('reserved','unknown','missing','delivered')"
@@ -145,7 +145,7 @@ def reader(path):
 
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602):
+    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
@@ -687,7 +687,8 @@ class Project:
         # Drain submitted work before starting another job. Gates run alone.
         ready.sort(key=lambda t: (self.stages(t)[t["index"]] not in GATES,
                                   not t["index"], not t.get("urgent"), not t["note"], t["n"]))
-        consult_ready = 1 not in busy and queued_letter(m)
+        letter = queued_letter(m) if 1 not in busy else None
+        consult_ready = letter and not letter.get("auto_budget")
         for t in ready:
             kind = self.stages(t)[t["index"]]
             if kind in GATES:
@@ -708,6 +709,10 @@ class Project:
             options = self.moves(t)
             if options:
                 return t, "work", options[0]
+        # A Lead start can take a separate step. Recheck priority and
+        # capacity before sending even a previously queued auto notice.
+        if 1 not in busy and budget_ready(self, letter):
+            return None, "consult", 1
 
     def alternatives(self, t, manual=False):
         owner = t["owner"]
@@ -749,7 +754,7 @@ class Project:
             status = "blocked"
         elif gate:
             status = "build" if gate["kind"] == "build" else "waiting"
-        elif m["paused"] and (active or self.intake() or queued_letter(m)):
+        elif m["paused"] and (active or self.intake() or waiting_letter(self)):
             status = "paused"
         elif self.pending or self.next_job():
             status = "active"
@@ -954,6 +959,14 @@ def reserve(p, task, kind, slot):
     if not task:
         item = queued_letter(m) if kind == "consult" else m["proposal"]
         if kind == "consult":
+            if not item:
+                # Only a scheduler step may create an automatic request.
+                # Commit it and its budget marker with the first reservation.
+                seat = due_budget(p)
+                if not seat:
+                    return
+                item = notify_budget(p, seat)
+                item["auto_budget"] = True
             ordinal = item["id"]
             if item.get("escalation"):
                 plan = correction(p, item["task"], consult=False) if escalation_current(p, item) else None
@@ -1457,7 +1470,15 @@ def suggestion_active(m):
 
 
 def queued_letter(m):
-    return next((item for item in m.get("inbox", []) if item["state"] == "queued"), None)
+    queued = (item for item in m.get("inbox", []) if item["state"] == "queued")
+    return min(queued, key=lambda item: item.get("auto_budget", False), default=None)
+
+
+def waiting_letter(p):
+    # Keep pause/resume available between the last task and a budget send,
+    # including the step where a new Lead session is still starting.
+    return queued_letter(p.meta) or due_budget(p) or any(
+        item.get("auto_budget") and item["state"] == "starting" for item in p.meta.get("inbox", []))
 
 
 def inbox_summary(m):
@@ -1757,7 +1778,7 @@ class Page:
 
     def pause(self):
         active = any(not self.p.draft(t) and t["state"] != "accepted" for t in self.p.tasks.values())
-        if (active or self.p.intake() or self.p.automatic() or queued_letter(self.m)
+        if (active or self.p.intake() or self.p.automatic() or waiting_letter(self.p)
                 or (self.m["paused"] and (self.p.has_free_phase() or self.p.phase().get("closed")))):
             if self.m["paused"]:
                 self.action("resume", "Resume assignments", lambda: self.m.update(paused=False))
@@ -2900,13 +2921,55 @@ def budget_summary(p):
     return "At or over budget  /  Slots " + slot_list(over) if over else "All configured slots within budget"
 
 
+def due_budget(p):
+    """Return one reached, unreserved opt-in in slot order. No writes on a poll or view."""
+    limits = p.meta.get("budgets", {})
+    pending = [i for i in SLOTS if limits.get(str(i), {}).get("auto") is True
+               and "notice" not in limits[str(i)]]
+    if pending:
+        elapsed = elapsed_by_slot(p)
+        return next((str(i) for i in pending if elapsed.get(i, 0) >= limits[str(i)]["minutes"] * 60), None)
+
+
+def budget_ready(p, queued):
+    """Let confirmed work continue. Never take the Lead or a gate needed to finish it."""
+    m = p.meta
+    if queued:
+        # Already counted in the inbox and one-pass estimate.
+        if 1 in m["unavailable"] or p.estimate() + m["effects"] > EFFECTS:
+            return False
+    elif not due_budget(p) or not can_consult(p):
+        return False
+    if any(row["state"] != "delivered" for row in p.pending.values()):
+        return False
+    for task in p.tasks.values():
+        if p.draft(task) or task["state"] == "accepted":
+            continue
+        if task["state"] == "held" or task.get("renew_baseline"):
+            return False
+        if any(executor(task, kind) in (0, 1) for kind in p.stages(task)[task["index"]:]):
+            return False
+    return True
+
+
+def notify_budget(p, seat):
+    limit = p.meta["budgets"][seat]
+    require("notice" not in limit)
+    text = f"Slot {seat} reached its {limit['minutes']} minute team budget. No action required"
+    item = consult(p, "budget", text)
+    limit["notice"] = item["id"]
+    return item
+
+
 def budgets(ui):
     p, m = ui.p, ui.m
     elapsed = elapsed_by_slot(p)
     limits = m.get("budgets", {})
     ui.row("Time budgets", "Cumulative minutes from reservation to result, including waiting and current sends. "
            "Starts are excluded. Budgets never stop or retry a task.")
-    ui.row("Lead notices", "You can send one notice per reached limit. A different limit opens a new notice.")
+    ui.row("Lead notices", "Manual by default. Add auto to request one Lead message at the limit. "
+           "It may start slot 1 and waits for work and capacity. Changing mode keeps the same notice. "
+           "Clearing a limit cannot cancel a queued request.")
     notify = []
     for i in ui.window(SLOTS, 8):
         minutes = elapsed.get(i, 0) // 60
@@ -2914,12 +2977,13 @@ def budgets(ui):
         detail = f"{minutes} min elapsed"
         if limit:
             detail += f"  /  {limit['minutes']} min budget"
+            detail += "  /  Auto" if limit.get("auto") else "  /  Manual"
             if minutes >= limit["minutes"]:
                 detail += "  /  Reached"
-                if "notice" in limit:
-                    detail += f"  /  Request #{limit['notice']}"
-                else:
+                if "notice" not in limit:
                     notify.append(i)
+            if "notice" in limit:
+                detail += f"  /  Request #{limit['notice']}"
         ui.row(f"{i}  {p.role(i)}", detail)
 
     def set_limit(value):
@@ -2929,20 +2993,33 @@ def budgets(ui):
             require(seat in limits)
             del limits[seat]
         else:
-            minutes = positive(raw, 1440)
-            require(limits.get(seat, {}).get("minutes") != minutes)
-            m.setdefault("budgets", {})[seat] = dict(minutes=minutes)
-    ui.action("limit", "Set a time budget", set_limit, "Slot and minutes (1 to 1440), e.g. 2 45 or 2 0 to clear")
+            automatic = raw.endswith(" auto")
+            minutes = positive(raw.removesuffix(" auto"), 1440)
+            limit = limits.get(seat, {})
+            if limit.get("minutes") != minutes:
+                limit = dict(minutes=minutes)
+            else:
+                require(automatic != limit.get("auto", False))
+            if automatic:
+                version = checkpoint_version(p.db)
+                if version < 700:
+                    p.db.execute(f"PRAGMA user_version={700 + version % 100}")
+                limit["auto"] = True
+            else:
+                limit.pop("auto", None)
+            m.setdefault("budgets", {})[seat] = limit
+    ui.action("limit", "Set a time budget", set_limit,
+              "Slot and minutes (1 to 1440). 2 45 for manual, 2 45 auto to notify the Lead, 2 0 to clear")
     if notify and can_consult(p):
         def inform(value):
             require(positive(value, TARGET_COUNT) in notify)
-            limit = limits[value]
-            text = f"Slot {value} reached its {limit['minutes']} minute team budget. No action required"
-            limit["notice"] = consult(p, "budget", text)["id"]
+            notify_budget(p, value)
         ui.action("inform", "Notify the Lead", inform, "Eligible slot on this page  /  " + slot_list(notify))
-    ui.action("inbox", "Lead inbox")
+    if len(ui.actions) < 3:
+        ui.action("inbox", "Lead inbox")
     ui.action("operations", "Team operations")
-    ui.home()
+    if len(ui.actions) < 4:
+        ui.home()
 
 
 def workflow(ui):

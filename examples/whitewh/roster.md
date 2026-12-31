@@ -147,7 +147,8 @@ Open **Workflow → Team operations** for these controls.
   or `2 0` to clear it. Time accumulates across sends from reservation to
   result, including waiting and current work. Starts are excluded. At the
   limit, **Notify the Lead** queues one notice for the selected slot. A
-  different limit enables another notice. Time budgets are advisory.
+  different limit enables another notice. Use [`2 45 auto`](budget.md)
+  to request the notice automatically. Time budgets are advisory.
 
 Open a numbered request in **Lead inbox** to read the exact message and
 reply. The Lead can answer yes or no, recommend a pipeline for a draft,

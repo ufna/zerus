@@ -147,8 +147,14 @@ def binding(host, cli, cli_sha, scope_sha):
     """Bind the saved routes and immutable approvals before contacting any owner."""
     row = host.db.execute("SELECT targets,digest,expires FROM installation").fetchone()
     owners = host.db.execute("SELECT machine,alias,approval FROM owners ORDER BY machine LIMIT 9")
-    return digest(encode([str(host.root), host.generation, cli, cli_sha, scope_sha, digest(row[0]), row[1], row[2],
-                          [(m, a, digest(data)) for m, a, data in owners]]))
+    pins = [str(host.root), host.generation, cli, cli_sha, scope_sha, digest(row[0]), row[1], row[2],
+            [(m, a, digest(data)) for m, a, data in owners]]
+    # Keep old bindings identical. An older driver must refuse a checkout
+    # policy it would otherwise ignore when submitting work.
+    if host.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='whitewh_branches'").fetchone():
+        policy, = host.db.execute("SELECT policy FROM whitewh_branches").fetchall()
+        pins.append(digest(policy[0]))
+    return digest(encode(pins))
 
 
 def install(root, scope, fingerprint):
@@ -255,7 +261,25 @@ def run(host, steps):
     return summary(report, n + 1)
 
 
-class WatchHost(session_host.Host):
+class OperatorHost(session_host.Host):
+    """Only the kit's explicit local operator can prepare a Git working folder."""
+
+    def _send(self, row, machine, slot):
+        if self._has("whitewh_branches"):
+            sys.path.insert(0, str(KIT / "examples/whitewh"))
+            try:
+                import branches
+            finally:
+                sys.path.pop(0)
+            try:
+                if not branches.prepare(self, row, machine, slot):
+                    return
+            except branches.control.Refused as error:
+                raise Refused(str(error)) from None
+        super()._send(row, machine, slot)
+
+
+class WatchHost(OperatorHost):
     """Keep the original CLI and store throughout this foreground process."""
 
     def check_pins(self):
@@ -372,6 +396,18 @@ def audit(host, args):
                 after=rows[-1]["seq"] if rows else args.after)
 
 
+def operator_database(root):
+    """Refuse unrelated stores before Host can perform any SDK migration."""
+    private(root)
+    database = root / "operator.db"
+    session_host._private(database)
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        require(db.execute("SELECT 1 FROM sqlite_schema WHERE name='whitewh_control' AND type='table'").fetchone(),
+                "unrecognized_operator")
+    return database
+
+
 def execute(args, *, before_pump=None):
     require(sys.platform == "linux", "linux_required")
     action = args.action
@@ -388,18 +424,11 @@ def execute(args, *, before_pump=None):
         require(args.scope == review["scopeSha256"], "different_proposal")
         return install(root, scope, args.scope)
 
-    private(root)
-    # Refuse unrelated stores before Host can perform any SDK migration.
-    database = root / "operator.db"
-    session_host._private(database)
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-        db.execute("PRAGMA trusted_schema=OFF")
-        require(db.execute("SELECT 1 FROM sqlite_schema WHERE name='whitewh_control' AND type='table'").fetchone(),
-                "unrecognized_operator")
+    database = operator_database(root)
     with ExitStack() as stack:
         if action in ("run", "watch"):
             pin = stack.enter_context(coordinator(database))
-        host_type = WatchHost if action == "watch" else session_host.Host
+        host_type = WatchHost if action == "watch" else OperatorHost
         host = stack.enter_context(closing(host_type(root, cli="/usr/bin/false")))
         if action == "watch" and args.generation is not None:
             require(type(args.generation) is str and args.generation == host.generation, "wrong_generation")

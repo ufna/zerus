@@ -66,7 +66,12 @@ scripted session responses, isolated compiler and Git state changes.
   in a private repository. Keep staged and untracked data in the
   original checkout and check it afterwards. With a [batch of linked
   checkouts](../examples/whitewh/checkouts.md), replace one slot before
-  installation and verify that no owner was enrolled.
+  installation and verify that no owner was enrolled. Then use
+  [per-task branches](../examples/whitewh/branches.md) with one worker
+  and two assignments. Verify that dirt blocks switching, the second
+  branch starts at the approved base and a lost outcome never replays.
+  Check one [automatic budget notice](../examples/whitewh/budget.md)
+  across a restart and an index rollback.
 * Verify a shared-folder snapshot with one overlay and an unrelated
   unfinished file. Inspect the [runner receipt](../examples/whitewh/runner.md)
   and compare affected and full test selection. Verify a pinned artifact

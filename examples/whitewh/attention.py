@@ -114,7 +114,7 @@ def one(db, sql):
 
 def checkpoint(db, team, targets, history, now, add):
     require(db.execute("PRAGMA user_version").fetchone()[0] in
-            (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602), "unsupported_checkpoint")
+            (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702), "unsupported_checkpoint")
     data = json.loads(one(db, "SELECT data FROM team")[0], object_pairs_hook=control.unique)
     require(data.get("previous_team") == history, "different_history")
     team["revision"] = number(data["revision"], 2**53 - 1)
@@ -254,6 +254,9 @@ def inspect(root, team, now, add):
                 add("delivery")
             if "whitewh_land" in tables and db.execute(
                     "SELECT 1 FROM whitewh_land WHERE state='unknown' LIMIT 1").fetchone():
+                add("git_unknown")
+            if "whitewh_switch" in tables and db.execute(
+                    "SELECT 1 FROM whitewh_switch WHERE confirmed IS NULL LIMIT 1").fetchone():
                 add("git_unknown")
             data = root / "data"
             if "release_state" in tables:

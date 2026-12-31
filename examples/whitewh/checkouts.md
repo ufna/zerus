@@ -155,6 +155,10 @@ python3 -IB "$tool" status --operator "$OPERATOR"
 
 ## Assign the work and review the result
 
+For [one branch per task](branches.md), use a fresh worker without the
+`task` label. Enable the switching policy immediately after installation.
+The rest of this section describes fixed branches.
+
 Follow [Draft, approve and run](control.md#draft-approve-and-run). The task
 number in a branch name creates no task or assignment. For draft task 1
 in this example use **Open task** (`open`, `1`), **Assign work** (`assign`,
@@ -165,8 +169,8 @@ for corrections and dedicate that slot to this task.
 Include the branch in the instruction, for example `Fix parser. Worker commits
 on whitewh/feature-slot-2-task-1. Checks inspect that commit.` Uncommitted
 changes stay in the folder where the worker made them. Give reviewers the
-exact commit and verify the diff from the reviewed base. The scheduler
-does not switch branches or transport changes. The owner pins the launch
+exact commit and verify the diff from the reviewed base. With the default
+policy the operator leaves branches in place. The owner pins the launch
 directory. Branches and contents can change after the installation check.
 Review them again before dispatch, retry, reassignment, testing or landing.
 For an external build gate, use a workflow with Build and the
