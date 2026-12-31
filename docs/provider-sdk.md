@@ -2,6 +2,10 @@
 
 ## Install a local tool
 
+Choose `provider.view/1` for display and edits. To run a team of ordinary
+agents see [Install a session provider](#install-a-session-provider).
+The two types share four installation slots and the same runtime checks.
+
 1. Review [Focus queue](../examples/extensions/focus-queue.py). Save the
    plain Python file. It keeps its own queue across the workspace page
    and session tab.
@@ -60,12 +64,54 @@ that same request. Never resend the edit. Disabling retires unused offers
 and preserves unresolved commands. The example uses a single atomic file
 replacement and remembers its 256 most recent command receipts.
 
-Only these three callbacks are available. The tool has no session operator
+Only these three callbacks are available to `provider.view/1`. The tool has no session operator
 port, background schedule, remote control or catalog distribution.
 Filesystem and network restrictions, short deadlines and file limits
 reduce accidental damage. They are intended for trusted code. The
 checkpoint limit is 16 MiB across 128 files and directories. Use ordinary
 files and close SQLite connections before returning.
+
+## Install a session provider
+
+Start with [Workroom](../examples/workroom/README.md). Keep the same
+source file, runtime and name limits as a display tool. Use exactly these
+four keys on the first line.
+
+```python
+# zerus-provider: {"api":"provider.session/1","id":"example.workroom","name":"Workroom","targets":"3"}
+```
+
+The target count is a **string** from `"1"` to `"4"`. Each target is one
+fresh local Codex launch in the folder the person selects. Both ID labels
+must start with a lowercase ASCII letter, contain at most 40 characters
+and end with a letter or digit. The combined limit stays at 64. The
+prefixes `studio`, `zerus` and `review` are reserved.
+
+1. Implement a page and the [session step](provider-sessions.md#what-an-author-implements).
+   The page must work on an empty database. It runs once in isolation
+   during approval. Supply `command` and `outcome` for edits and optionally
+   [groups](provider-sessions.md#session-groups) for the Sessions list.
+   The step decides what to do. It alone can call the operator.
+2. Install the file as above. Check the digest, choose **Enable…** and
+   select an empty disposable folder. Check the folder and launch count
+   in the native dialog. Confirm only if you trust the module to issue
+   instructions to agents running with your account and OS permissions.
+   The folder sets the working directory. Agents can access other files.
+3. Keep Zerus running. One approval covers up to 128 starts and messages
+   combined over 24 hours. An enabled module can start work immediately.
+   Native agent prompts still require attention. Reopening the desktop
+   discovers active installations and resumes polling their journals.
+   Pausing the display for diagnostics leaves session authority in effect.
+4. Choose **Disable** to end access. Retry a pending closure until it
+   finishes. Existing agents and already admitted work may continue.
+   Inspect those sessions separately. If the manager is unavailable,
+   [suspend the owner approval](provider-sessions.md#stop-a-module-on-this-computer).
+   Remove the ended installation and add the file again for a new
+   approval. Removal retains private operator records and receipts.
+
+The desktop uses its own local operator on Linux and macOS. It does not
+need a development socket. For multiple computers, other agent types
+or program migration use the source SDK below.
 
 ## Source SDK experiments
 

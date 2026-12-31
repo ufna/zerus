@@ -187,3 +187,64 @@ The same lead can consult a different approved selector on the next offer.
 5. Repeat with work pending across a service update. Keep results from
    a mocked terminal, a real model and the separate standalone scheduler
    exercise distinct.
+
+## Schedule a batch from the lead
+
+[The batch tool](lead_batch.py) runs in the foreground on Linux under
+the current lead. Give it a new private directory and 1 to 32 explicit
+task UUIDs from the same queue. Use one controller and one directory for
+the entire batch. Keep the directory after a restart. The full live queue,
+including unrelated items, must fit in 32 rows. The tool requests 33 so a
+full page of 32 cannot hide a continuation.
+
+Run in a lead session turn with process identity, an established conversation
+and no direct person request. Review each selector before using its absolute
+path and approved SHA-256. With two free implementers the first command
+can place both tasks, including the final single choice.
+
+```bash
+tool=examples/team-handover/lead_batch.py
+python3 -IB "$tool" run "$batch" --team "$team" --task "$one" --task "$two" \
+    --policy "$first" --sha256 "$first_digest"
+python3 -IB "$tool" check "$batch"
+```
+
+For a planned switch, start a separate batch on fresh work. The limit
+counts new successful placements in one invocation. Switch selectors only
+between invocations. Return any unplaced work to ordinary lead routing
+with `release`.
+
+```bash
+python3 -IB "$tool" run "$other" --team "$team" --task "$a" --task "$b" --task "$c" \
+    --policy "$last" --sha256 "$last_digest" --limit 1
+python3 -IB "$tool" resume "$other" --policy "$first" --sha256 "$first_digest" --limit 1 --wait 10
+python3 -IB "$tool" release "$other"
+```
+
+The initial read pins each task UUID and node, team, project, lead run,
+conversation, default route and the active implementers' session keys.
+Later arrivals are excluded. The selector ranks the remaining tasks in
+current queue order and the free members by ID. The tool checks To do at
+enrolment and again for the selected item. It compares fresh native offers
+before every conditional route. Only Teams decides whether a handout may
+start. A member can stay occupied until a reported result is accepted.
+Use ordinary Teams procedures for acceptance, questions and intervention.
+
+| Result | Meaning |
+| --- | --- |
+| `placed` | All routes have native receipts. Check actual delivery and reports separately. |
+| `paused` | The tool stopped at a limit, encountered repeated races or checked an incomplete batch. Inspect before resuming. |
+| `waiting` | All eligible members have open work. Resume after work settles. Optional `--wait` allows up to 60 seconds of polling instead of returning immediately. |
+| `released` | The batch is permanently closed. Any unplaced tasks stay in the native queue. |
+| `busy` | Another invocation holds this batch. Allow it to finish. |
+| `unavailable` | Check identity, roster, task scope, queue and selector. Earlier placements still stand. Inspect the existing directory with `check`. |
+| `unknown` | Preserve the directory. Only an exact native receipt can settle the unresolved request. |
+
+`check` and `release` never issue a route. After a lost reply use `check` on
+the same directory. Every invocation reconciles an issued request with
+`route --session-only --check` before advancing. An unresolved intent,
+including a crash immediately before CLI startup, blocks both further
+placements and handback. Never create a second batch to work around it.
+Fresh selections after a confirmed stale revision have fresh IDs. The
+directory holds at most 64 attempts including those races. The tool
+does not lock out other native actors or approve reports.

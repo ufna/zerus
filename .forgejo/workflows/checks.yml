@@ -606,11 +606,13 @@ jobs:
           command -v tmux
           python3 -B -m unittest -v scripts.extensions.provider_lab.test_desktop \
             scripts.extensions.provider_lab.test_mac_worker \
+            scripts.extensions.provider_lab.test_session_desktop \
             scripts.extensions.provider_lab.test_session_views \
             scripts.extensions.provider_lab.test_session_update
           python3 -B tests/test_provider_session_host.py -v
           python3 -B tests/test_provider_workflow.py -v
           python3 -IB -m unittest discover -s examples/team-handover -v
+          python3 -IB -m unittest discover -s examples/workroom -v
           messages=$(mktemp)
           trap 'rm -- "$messages"' EXIT
           cargo +1.100.1 test --locked --bin hgs --no-run --message-format=json > "$messages"
@@ -1285,7 +1287,8 @@ jobs:
             /Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/*|/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/*)
               echo "ZERUS_TEST_DESKTOP_PROVIDER=1" >> "$GITHUB_ENV"
               env -u DEVELOPER_DIR ZERUS_LAB_MAC=1 /usr/bin/python3 -B -m unittest -v \
-                scripts.extensions.provider_lab.test_desktop scripts.extensions.provider_lab.test_mac_worker
+                scripts.extensions.provider_lab.test_desktop scripts.extensions.provider_lab.test_mac_worker \
+                scripts.extensions.provider_lab.test_session_desktop
               ;;
             *) echo "::warning::No supported Apple Python framework selected. Local provider execution remains untested on this runner." ;;
           esac

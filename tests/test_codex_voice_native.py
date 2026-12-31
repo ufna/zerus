@@ -207,8 +207,12 @@ class VoiceTerminal(native.StartupFixture):
     def test_terminal_and_audio_share_one_thread(self):
         self.enable_direct_fixture()
         native.NativeCodexStartup.test_explicit_native_hook_trust_then_first_turn(self)
-        self.assertIn("codex_voice", self.binding(self.name))
-        pid = self.binding(self.name)["pid"]
+        record = self.binding(self.name)
+        self.assertIn("codex_voice", record)
+        first = record["first_input_binding"]
+        self.assertEqual(first["prompt_sha256"], record["input_pending_text_sha256"])
+        self.assertEqual(first["conversation_id"], record["conversation_id"])
+        pid = record["pid"]
         self.assertFalse(json.loads((self.native_home / f"stderr-{pid}").read_text())["terminal"])
         profiles = self.voice(action="profiles")
         self.assertIn("direct", profiles)

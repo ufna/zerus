@@ -37,7 +37,7 @@ async function discover() {
     discovered = providerNames(result);
   } catch { return; }
   // Keep the empty path cheap. Classify nonempty results before publishing
-  // any slots so installed tools never poll the operator's group interface.
+  // any slots so view-only tools never poll the operator's group interface.
   if (!discovered.length || installed()) return;
   try {
     const { providerRegistry } = await import("./localProviders");
@@ -97,7 +97,10 @@ export const providerWorkspace = {
     screen: lazy(() => import("../ui/providers/ProviderScreen").then(m => ({ default: m.ProviderTab }))),
   }],
   mount() {
-    mountProviderGroups(() => installed() ? [] : localProviders());
+    mountProviderGroups(
+      () => localProviders().filter(id => !installed() || activeProvider(id)?.session?.phase === "active"),
+      id => activeProvider(id)?.generation,
+    );
     onMount(() => void discover());
     createEffect(on(() => detailTab() === route && visible() && providerSelection(selected()), current => {
       if (!current || !focusedProvider(selected())) clearProviderFocus();

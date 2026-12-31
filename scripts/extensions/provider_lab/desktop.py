@@ -83,11 +83,11 @@ def _manifest(source):
     return data["id"], name
 
 
-def _validate(source):
+def _validate(source, manifest=_manifest):
     _check(isinstance(source, str))
     program = source.encode()
     _check(len(program) <= 65536)
-    package, name = _manifest(source)
+    package, name = manifest(source)
     try:
         # Importing the staged file must interpret these same UTF-8 bytes.
         encoding, _ = tokenize.detect_encoding(io.BytesIO(program).readline)
@@ -206,8 +206,9 @@ def _restore(root, files):
 class _Program:
     """The worker can verify its one program. There is no operation port."""
 
-    def __init__(self, digest):
+    def __init__(self, digest, *, session_preview=False):
         self.token, self.digest = opaque(), digest
+        self.session_preview = session_preview
 
     def active(self, token):
         if token == self.token:
@@ -424,12 +425,14 @@ def dispatch(root, request):
         return registry.catalog()
 
 
-def main():
+def main(handler=dispatch):
     os.umask(0o077)
     try:
         data = sys.stdin.buffer.read(MAX_INPUT + 1)
         _check(len(data) <= MAX_INPUT and len(sys.argv) == 2)
-        reply = {"ok": dispatch(Path(sys.argv[1]), _object(data.decode()))}
+        reply = {"ok": handler(Path(sys.argv[1]), _object(data.decode()))}
+    except BlockingIOError:
+        reply = {"error": "busy"}
     except Failure as error:
         reply = {"error": str(error)}
     except (ValueError, RecursionError):

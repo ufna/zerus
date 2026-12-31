@@ -80,14 +80,14 @@ const request = (provider: string) => ["provider_views", { request: { op: "group
 const settle = () => vi.advanceTimersByTimeAsync(0);
 let stop: (() => void) | undefined;
 
-function track() {
+function track(installation?: (id: string) => string | undefined) {
   vi.useFakeTimers();
   const [ids, setIds] = createSignal<string[]>([]);
   const [hidden, setHidden] = createSignal(false);
   vi.spyOn(visibility, "pageHidden").mockImplementation(hidden);
   const groups = createRoot(dispose => {
     stop = dispose;
-    return trackProviderGroups(ids);
+    return trackProviderGroups(ids, installation);
   });
   return { groups, setIds, setHidden };
 }
@@ -98,6 +98,27 @@ afterEach(() => {
   invoke.mockReset();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it("drops a prior installation's groups and its outstanding read when only the UI generation changes", async () => {
+  const [generation, replace] = createSignal("1".repeat(32));
+  const { groups, setIds } = track(generation);
+  let release!: () => void;
+  const replacement = { ...snapshot, generation: uuid(7) };
+  invoke.mockResolvedValueOnce(snapshot)
+    .mockReturnValueOnce(new Promise(resolve => { release = () => resolve(snapshot); }))
+    .mockResolvedValueOnce(replacement);
+  setIds([first]);
+  await settle();
+  expect(groups().get(first)).toEqual(snapshot);
+  await vi.advanceTimersByTimeAsync(10_000);
+  replace("2".repeat(32));
+  expect(groups().size).toBe(0);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  release();
+  await settle();
+  expect(invoke.mock.calls).toEqual([request(first), request(first), request(first)]);
+  expect(groups().get(first)).toEqual(replacement);
 });
 
 it("polls only visible active providers, skips unchanged results and removes failures", async () => {

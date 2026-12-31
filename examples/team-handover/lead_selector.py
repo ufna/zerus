@@ -51,7 +51,7 @@ def choose(offer):
 
 def positions(count, members, path, sha256):
     """Run the pinned selector on one-based positions, never native IDs."""
-    require(type(count) is int and 2 <= count <= 32 and type(members) is int and 2 <= members <= 200
+    require(type(count) is int and 1 <= count <= 32 and type(members) is int and 1 <= members <= 200
             and isinstance(sha256, str) and len(sha256) == 64, "Invalid placement scope")
     offer = dict(ready=list(range(1, count + 1)), members=list(range(1, members + 1)))
     return _validate(_run(offer, path, sha256), offer)
