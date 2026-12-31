@@ -1810,3 +1810,45 @@ fn terminal_outbox_refusal_only_recovers_the_exact_untyped_original() {
         assert!(status(name, &query).is_err(), "{state}");
     }
 }
+
+#[test]
+fn equal_file_stamps_do_not_hide_a_new_status_or_repeat_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(temp.path(), true).unwrap();
+    let mut record = value(1, "wanted", "run", "", 10.0);
+    let path = put(&catalog, Source::Terminal, &record);
+    record["status"] = json!("completed");
+    fs::write(&path, record.to_string()).unwrap();
+    // Reproduce a file stamp collision even on a fine-grained clock.
+    catalog
+        .db
+        .execute(
+            "UPDATE receipt_rows SET stamp=? WHERE source='terminal'",
+            [file_stamp(&path).unwrap()],
+        )
+        .unwrap();
+    let before = change_count(&catalog);
+    catalog.remember(Source::Terminal, &path, &record).unwrap();
+    assert_eq!(change_count(&catalog), before + 1);
+    catalog.remember(Source::Terminal, &path, &record).unwrap();
+    assert_eq!(change_count(&catalog), before + 1);
+}
+
+#[test]
+fn a_pre_status_cache_retains_its_frontier_and_observes_each_row_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(temp.path(), true).unwrap();
+    let record = value(1, "wanted", "run", "", 10.0);
+    let path = put(&catalog, Source::Terminal, &record);
+    let before = change_count(&catalog);
+    catalog
+        .db
+        .execute_batch("ALTER TABLE receipt_rows DROP COLUMN status_hash")
+        .unwrap();
+    drop(catalog);
+    let upgraded = Catalog::open(temp.path(), true).unwrap();
+    assert_eq!(change_count(&upgraded), before);
+    upgraded.remember(Source::Terminal, &path, &record).unwrap();
+    upgraded.remember(Source::Terminal, &path, &record).unwrap();
+    assert_eq!(change_count(&upgraded), before + 1);
+}

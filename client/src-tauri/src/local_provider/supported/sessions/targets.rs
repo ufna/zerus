@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use zerus_client_core::creation::canonical_uuid;
 
 const DESTINATION: &str = "destination";
+const MAX_OWNERS: usize = 4;
+const REVIEW_ROWS: usize = 4;
 
 pub(super) struct Target {
     agent: &'static str,
@@ -58,7 +60,7 @@ fn identifier(text: &str, max: usize) -> bool {
 pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
     let list = selection
         .as_array()
-        .filter(|v| (1..=4).contains(&v.len()))
+        .filter(|v| (1..=MAX_TARGETS).contains(&v.len()))
         .ok_or("invalid")?;
     let mut peers = BTreeMap::new();
     let mut folders = BTreeMap::new();
@@ -142,6 +144,9 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             binding: None,
         });
     }
+    if peers.len() + usize::from(selected.iter().any(|target| target.peer.is_none())) > MAX_OWNERS {
+        return Err("invalid");
+    }
     Ok(selected)
 }
 
@@ -220,7 +225,22 @@ pub(super) fn verify(plan: &[Target], live: impl Fn(&str) -> Option<MachineMeta>
     Ok(())
 }
 
-pub(super) fn confirmed_scope(plan: &[Target], local: Option<&Value>) -> Result<(Value, String)> {
+pub(super) fn confirmed_scope(
+    plan: &[Target],
+    local: Option<&Value>,
+) -> Result<(Value, Vec<String>)> {
+    if !(1..=MAX_TARGETS).contains(&plan.len()) {
+        return Err("invalid");
+    }
+    let mut targets = Vec::new();
+    let mut pages = Vec::new();
+    for chunk in plan.chunks(REVIEW_ROWS) {
+        pages.push(review_page(chunk, local, &mut targets)?);
+    }
+    Ok((json!({"targets":targets}), pages))
+}
+
+fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>) -> Result<String> {
     let reuse = plan.iter().any(Target::reusing);
     let mut message = if reuse {
         render(&text!("Sessions this extension can use"))
@@ -229,9 +249,9 @@ pub(super) fn confirmed_scope(plan: &[Target], local: Option<&Value>) -> Result<
     };
     let here = render(&text!("This computer"));
     let default_account = render(&text!("Automatic at launch"));
-    let mut targets = Vec::new();
     let mut folders = BTreeMap::new();
-    for (index, target) in plan.iter().enumerate() {
+    for target in plan {
+        let index = targets.len();
         if target.reusing() {
             let bound = target.binding.as_ref().ok_or(DESTINATION)?;
             let label = target
@@ -281,14 +301,14 @@ pub(super) fn confirmed_scope(plan: &[Target], local: Option<&Value>) -> Result<
         let remote = render(&text!("Each computer uses its own folder. Zerus does not copy files between computers. The remote computer binds the folder when access starts."));
         message.push_str(&format!("\n\n{remote}"));
     }
-    if let Some(local) = local {
+    if let Some(local) = local.filter(|_| plan.iter().any(Target::local)) {
         let dir = local["folder"].as_str().ok_or("invalid")?;
         message.push_str(&format!("\n\n{here}\n{dir}"));
     }
     for (alias, (machine, dir)) in folders {
         message.push_str(&format!("\n\n{alias} — {machine}\n{dir}"));
     }
-    Ok((json!({"targets":targets}), message))
+    Ok(message)
 }
 
 #[cfg(test)]
@@ -339,7 +359,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(held.len(), 1);
-        let (scope, message) = confirmed_scope(&plan, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        assert_eq!(pages.len(), 1);
+        let message = &pages[0];
         assert_eq!(scope["targets"][0]["selected"]["name"], row.name);
         assert_eq!(scope["targets"][0]["account"], "main");
         assert!(message.contains(&row.name) && message.contains(NODE));
@@ -394,7 +416,7 @@ mod tests {
         forged["folder"] = json!("/new");
         for bad in [
             json!([]),
-            json!([local(), local(), local(), local(), local()]),
+            Value::Array(vec![local(); 17]),
             json!([forged]),
             json!([{"agent":"claude","computer":"","key":"a"}]),
         ] {
@@ -407,7 +429,8 @@ mod tests {
         let mut first = remote();
         first["account"] = json!("reviewer-1");
         let plan = parse(&json!([first, remote()])).unwrap();
-        let (scope, message) = confirmed_scope(&plan, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        let message = &pages[0];
         assert_eq!(scope["targets"][0], first);
         assert_eq!(scope["targets"][1], remote());
         assert_eq!(message.matches("reviewer-1").count(), 1);
@@ -493,11 +516,37 @@ mod tests {
     }
 
     #[test]
+    fn sixteen_targets_are_reviewed_in_order_across_pages_for_at_most_four_owners() {
+        let mut rows = Vec::new();
+        for i in 0..16 {
+            let mut slot = remote();
+            slot["computer"] = json!(format!("peer{}", i % 4));
+            slot["machine"] = json!(format!("00000000-2222-4333-8444-{:012}", i % 4));
+            slot["account"] = json!(format!("account-{i:02}"));
+            rows.push(slot);
+        }
+        let plan = parse(&json!(rows)).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        assert_eq!(scope["targets"], json!(rows));
+        assert_eq!(pages.len(), 4);
+        for i in 0..16 {
+            assert!(pages[i / 4].contains(&format!(
+                "{}. Claude — peer{} — account-{i:02}",
+                i + 1,
+                i % 4
+            )));
+        }
+        rows[0] = local();
+        assert!(parse(&json!(rows)).is_err());
+    }
+
+    #[test]
     fn exact_order_is_both_shown_and_granted_with_native_local_pin() {
         let plan = parse(&json!([remote(), local(), remote()])).unwrap();
         assert!(confirmed_scope(&plan, None).is_err());
         let local = json!({"folder":"/local","device":"7","inode":"22"});
-        let (scope, msg) = confirmed_scope(&plan, Some(&local)).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, Some(&local)).unwrap();
+        let msg = &pages[0];
         assert_eq!(scope["targets"][0], remote());
         assert_eq!(
             scope["targets"][1],

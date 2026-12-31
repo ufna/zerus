@@ -26,6 +26,8 @@ class LostReply(Exception):
 
 @unittest.skipUnless(sys.platform == "linux" and Path("/usr/bin/git").is_file(), "Linux Git companion")
 class SourceArchive(unittest.TestCase):
+    pipeline = "release"
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -47,8 +49,10 @@ class SourceArchive(unittest.TestCase):
         self.host.state_dir.mkdir(mode=0o700)
         self.path = self.host.state_dir / "checkpoint"
         self.owner = Operator()
-        for key, value in (("add", "Verify source archive"), ("open", "1"), ("pipeline", "release"),
-                           ("home", None), ("approve", None)):
+        setup = (("designer", None), ("catalog", None), ("publication", "publish"),
+                 ("home", None)) if self.pipeline == "publish" else ()
+        for key, value in (*setup, ("add", "Verify source archive"), ("open", "1"),
+                           ("pipeline", self.pipeline), ("home", None), ("approve", None)):
             action = dict(PAGE, id=key, revision=whitewh.view(self.path, PAGE)["revision"], request=uuid.uuid4().hex)
             if value is not None:
                 action.update(value=value)
@@ -89,6 +93,15 @@ class SourceArchive(unittest.TestCase):
     def recover(self):
         with patch.object(self.host, "_worker", self.worker):
             return check.recover(self.host, self.ticket)
+
+    def test_runner_and_archive_cannot_reserve_the_same_ticket(self):
+        approval = self.plan()["scopeSha256"]
+        with self.host.db:
+            self.host.db.execute("CREATE TABLE whitewh_runs(ticket TEXT PRIMARY KEY)")
+            self.host.db.execute("INSERT INTO whitewh_runs VALUES(?)", (self.ticket,))
+        with self.assertRaisesRegex(check.ReviewError, "already_reserved"):
+            self.build(approval)
+        self.assertEqual(self.status(), {"status": "missing"})
 
     def test_artifact_and_gate_bound_to_approved_scope(self):
         source_before = check.git(self.repo, "for-each-ref")

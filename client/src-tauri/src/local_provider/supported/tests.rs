@@ -64,6 +64,28 @@ fn picker_accepts_only_a_bounded_utf8_file() {
 }
 
 #[test]
+fn installer_accepts_a_full_session_file_with_json_escaping_but_keeps_display_limits() {
+    if !program_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("providers");
+    let owner = dir.path().join("unused");
+    let add = |source: &str| exchange_with(&root, &json!({"op":"add","source":source}), &owner);
+    let head = "# zerus-provider: {\"id\":\"example.full\",\"name\":\"Full\",\"api\":\"provider.session/1\",\"targets\":\"16\"}\n#";
+    let source = format!("{head}{}", "\\".repeat(MAX_SOURCE as usize - head.len()));
+    assert_eq!(add(&format!("{source}x")), Err("invalid"));
+    let display = "# zerus-provider: {\"id\":\"example.small\",\"name\":\"Small\",\"api\":\"provider.view/1\"}\n#";
+    assert_eq!(
+        add(&format!("{display}{}", "x".repeat(65_536))),
+        Err("invalid")
+    );
+    let result = add(&source).unwrap();
+    assert_eq!(result["providers"][0]["session"]["targets"], 16);
+    assert_eq!(result["providers"][0]["session"]["phase"], "ready");
+}
+
+#[test]
 fn embedded_operator_loads_only_approved_bytes_and_fences_old_commands() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("fresh");

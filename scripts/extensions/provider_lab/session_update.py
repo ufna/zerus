@@ -14,10 +14,10 @@ import time
 import uuid
 
 if __package__:
-    from .channel import ProtocolError, Worker
+    from .channel import SESSION_PROGRAM_BYTES, ProtocolError, Worker
     from .lifecycle import _checkpoint, _freeze, _program
 else:
-    from channel import ProtocolError, Worker
+    from channel import SESSION_PROGRAM_BYTES, ProtocolError, Worker
     from lifecycle import _checkpoint, _freeze, _program
 
 
@@ -85,7 +85,7 @@ def _migrate(host, token, staged, program, source, target):
         fixture = Path(tmp) / "migrate.py"
         fixture.write_bytes(program)
         port = _Migration(host, token, program)
-        with closing(Worker(port, Path(tmp), token, fixture, True, state_dir=staged)) as worker:
+        with closing(Worker(port, Path(tmp), token, fixture, True, state_dir=staged, session=True)) as worker:
             result = worker.invoke(port, "migrate", {"from": source, "to": target})
         _check(type(result.get("schema")) is int and result == {"schema": target}, "migration refused")
 
@@ -151,8 +151,9 @@ def _stage(host, path, digest, schema, undo):
         else:
             if schema is None:
                 schema = release["version"]
-            program = _program(path, digest, schema)
-        _check(digest != old["digest"] and sha256(program).hexdigest() == digest, "invalid replacement")
+            program = _program(path, digest, schema, session=True)
+        _check(0 < len(program) <= SESSION_PROGRAM_BYTES and digest != old["digest"]
+               and sha256(program).hexdigest() == digest, "invalid replacement")
         token = str(uuid.uuid4())
         current, staged = state_dir(host), host.root / ("data-" + token)
         current.mkdir(mode=0o700, exist_ok=True)
@@ -244,7 +245,7 @@ def _verified(host):
     with _freeze(staged):
         _check(_fingerprint(staged) == release["checkpoint_digest"], "damaged migration")
     program = release["candidate"]
-    _check(isinstance(program, bytes) and 0 < len(program) <= 65536
+    _check(isinstance(program, bytes) and 0 < len(program) <= SESSION_PROGRAM_BYTES
            and sha256(program).hexdigest() == release["candidate_digest"]
            and release["candidate_digest"] != old["digest"]
            and type(release["candidate_version"]) is int and 1 <= release["candidate_version"] < 2**31,

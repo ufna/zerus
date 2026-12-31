@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const plan = JSON.parse($("data").textContent);
 const roles = plan.roles.map(r => r.label);
+const lanes = () => tasks.some(task => task.owner === null) ? [...roles, null] : roles;
 const phases = plan.phases;
 const originals = plan.tasks;
 const drafts = phases.map((p, i) => p.state === "Draft" ? i + 1 : 0).filter(Boolean);
@@ -115,14 +116,14 @@ function graph() {
   const width=184, height=106, pitch=244, left=118, top=51, gap=26;
   const positions = new Map(), routes = [];
   let y=top;
-  for (const role of roles) {
+  for (const role of lanes()) {
     const members = tasks.filter(t => t.owner === role);
     if (!members.length) continue;
     const counts = new Map();
     const row = element(nodes,"div",undefined,"lane");
     const label = element(row,"div");
-    element(label,"small","Slot " + (roles.indexOf(role)+1));
-    element(label,"strong",role);
+    element(label,"small",role === null ? "New tasks" : "Slot " + (roles.indexOf(role)+1));
+    element(label,"strong",role ?? "Unassigned");
     element(label,"small",members.reduce((sum,t) => sum + t.minutes,0) + " min");
     for (const t of members) {
       const col = waves.get(t.id)-1, level = counts.get(col) || 0;
@@ -151,7 +152,7 @@ function graph() {
     buttonNode.id = "task-"+t.id;
     buttonNode.title = t.title + " / " + t.state + " / " + t.route;
     buttonNode.setAttribute("aria-pressed",String(t.id===current));
-    buttonNode.setAttribute("aria-label", "#"+t.id+" "+t.title+", "+t.state+", "+t.owner);
+    buttonNode.setAttribute("aria-label", "#"+t.id+" "+t.title+", "+t.state+", "+(t.owner ?? "Unassigned"));
     buttonNode.classList.toggle("edited",changed(t));
     buttonNode.classList.toggle("dim",t.id!==current && ((pressed("finished") && t.state==="Accepted") ||
       (query && !("#"+t.id+" "+t.title).toLowerCase().includes(query))));
@@ -217,15 +218,17 @@ function load() {
   area.replaceChildren();
   element(area,"h2","Work by owner");
   element(area,"p","Planned time covers work. Finished stages include checks and waiting in the original snapshot.");
-  const sums=roles.map(role=>tasks.filter(t=>t.owner===role).reduce((sum,t)=>sum+t.minutes,0));
-  roles.forEach((role,i)=>{
+  const owners=lanes();
+  const sums=owners.map(role=>tasks.filter(t=>t.owner===role).reduce((sum,t)=>sum+t.minutes,0));
+  owners.forEach((role,i)=>{
     const row=element(area,"article");
     const caption=element(row,"div",undefined,"row");
-    element(caption,"strong",role);
+    element(caption,"strong",role ?? "Unassigned");
     element(caption,"span",undefined,"grow");
     element(caption,"strong",sums[i]+" min");
     progress(row,sums[i],Math.max(...sums));
-    element(row,"small",plan.roles[i].value.replace(/^.*? planned, /,"").replace(/^1 finished stages/,"1 finished stage"));
+    element(row,"small",role === null ? "The team assigns new tasks when you import the draft." :
+      plan.roles[i].value.replace(/^.*? planned, /,"").replace(/^1 finished stages/,"1 finished stage"));
     const list=element(row,"div");
     for (const t of tasks.filter(t=>t.owner===role)) button(list,"#"+t.id+" "+t.title,()=>select(t.id));
   });
@@ -348,7 +351,7 @@ $("add").onclick=()=>{
   title.focus();
   $("confirm").onclick=()=>{
     $("dialog").close();
-    update({id:n,title:title.value,phase:Number(phase.value),minutes:15,owner:roles[n%2?1:2],
+    update({id:n,title:title.value,phase:Number(phase.value),minutes:15,owner:null,
       state:"Draft",deps:[],reserved:0,route:"Team default on import",pipeline:"default"});
   };
 };

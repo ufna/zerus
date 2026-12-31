@@ -7,10 +7,23 @@ Each installation has its own team, catalog, task graph and SQLite journal.
 You can leave the bundled Agent Teams preview off. The plugin never reads
 or writes the built-in Tasks or Teams stores.
 
-See the [comparison and qualification guide](../../docs/whitewh-qualification.md)
-for the scope of the port. The fork's databases, CodeLore records, account
-switching, native workflow canvas, build infrastructure and merge automation
-are outside this package.
+Start with the [five WhiteWh scenarios](compatibility.md) and the
+[qualification guide](../../docs/whitewh-qualification.md). This port
+keeps scheduling in the extension and puts Git and build execution in
+separately reviewed tools. It has no CodeLore sync, automatic account
+switching or native workflow canvas.
+
+| What you need | Start here |
+| --- | --- |
+| Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
+| Keep a queue running or measure one upcoming task automatically | [Watch the team](auto.md) |
+| Select changed files automatically in a shared working folder | [Limit the overlay](selection.md) |
+| More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
+| Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
+| Urgent intake from a health monitor | [Delegate one action](operator.md#give-a-monitor-one-urgent-action) |
+| Worktrees, branches and a local release queue | [Prepare working folders](operator.md#separate-work-areas) |
+| Run a real build and selected or full suites | [Review a recipe and its inputs](runner.md) |
+| Require a successful local Git update before accepting the task | [Add a Land stage](publication.md) |
 
 The [optional offline Designer](designer.md) shows a whole plan across
 pages and phases. You can edit draft tasks and review the exact changes
@@ -26,8 +39,9 @@ changes over HEAD. These tools stay outside the installed file.
    Check the ID `whitewh.teams` and the digest against the reviewed bytes.
    Use [the desktop installation guide](../../docs/provider-sdk.md#install-a-session-provider)
    for runtime requirements on Linux and macOS.
-2. Choose **Choose agents and computers**. Set up four distinct slots in
-   the order below. Use Codex or Claude. For a new session, choose an
+2. Choose **Choose agents and computers**. Set up the four default slots
+   below or the 3–16 slots in your generated installation.
+   Use Codex or Claude. For a new session, choose an
    account and the project folder. To continue a conversation, select **Use
    an existing session** and choose the running session by name. Verify
    the exact account, folder and session identity in the native dialog.
@@ -49,7 +63,7 @@ changes over HEAD. These tools stay outside the installed file.
 | 3 | Worker B | Even task numbers and tests of the other workers' work |
 | 4 | Reviewer | Independent review |
 
-Approval covers all four slots. The plugin acquires each session on first
+Approval covers all selected slots. The plugin acquires each session on first
 use. An existing session must still match the approved identity. A failed
 attachment never launches a substitute. The Sessions group appears as the
 first results arrive. Open a member's group tab to see their assignments,
@@ -107,6 +121,11 @@ dependencies, pause and the remaining budget. Try `Write an outline`,
 then `[1] Edit the outline` in a new team. Each job keeps its own
 attempts and checks.
 
+You can also [delegate admission of new drafts](operator.md#auto-accept-new-drafts-in-free-mode).
+This setting starts off. It leaves existing drafts alone and ends when
+the approval policy changes. A separate [monitor key](operator.md#give-a-monitor-one-urgent-action)
+can request a fixed bundle of up to five urgent tasks.
+
 An idle open phase continues to accept work. **Phases → Close intake**
 stops additions and lets the remaining jobs finish. Close intake before
 adding another phase or downgrading the provider. Older versions can
@@ -149,6 +168,11 @@ Applying changes the default for future tasks.
 | `solo` | Verify in the same session → Decide in the UI |
 | `desktop` | Review → Manual build evidence → Lead |
 | `release` | Review → Trusted operator build evidence → Lead |
+
+For a release that requires a confirmed branch update, add the
+[local Git pipeline](publication.md) under a free name in the catalog.
+It requires a full committed build. The ticket stays with the source
+operator through the final delivery.
 
 For a **single-session workflow**, start an empty phase, open **Designer →
 Session Workflow**, choose a slot, and add steps. Each depends on the

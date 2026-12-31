@@ -13859,7 +13859,10 @@ repairable predecessor and the final admission checks are unchanged.
 While a point publication is pending or its predecessor has expired,
 Watch can display verified prompts for existing saved rows before the
 first retry. This does not advance the applied cut, change membership,
-reorder sessions or postpone the first full check.
+reorder sessions or postpone the first full check. On Linux this optional
+read shares a worker with launch verification. A launch hint and its one
+ordinary retry get first use of the idle worker on their respective pulses.
+Saved prompt progress can use the next free pulse without a new event.
 
 The desktop stores up to one million raw rows and 1 GiB of charged catalog
 data across sources, including staging and obsolete generations. SQLite has

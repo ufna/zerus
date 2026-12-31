@@ -35,7 +35,9 @@ startup trust. The operator cannot move a session between projects.
 
 ## What an author implements
 
-Export `native_step(path, call)` from the reviewed Python file. Keep the
+Export `native_step(path, call)` from one reviewed UTF-8 Python file up to
+524,288 bytes (512 KiB), including any desktop header. The same maximum
+applies to an approved update and its reverse migration. Keep the
 [process limits](provider-sdk.md) for file size, state, time, framing and calls.
 The host can restart the process after every step. Return a JSON object for
 the operator. All state needed for the next step belongs under `path`.
@@ -119,9 +121,12 @@ with closing(Host.install(root, program, review, cli=cli)) as host:
     print(host.generation)
 ```
 
-Installation is the opt-in. The total effect budget is 1–10,000, the deadline
-is within 24 hours, and up to eight targets with eight single-use slots each
-are supported. The reviewed package bytes and approval are saved privately.
+Installation is the opt-in. The total effect budget is 1–10,000 and the
+deadline is within 24 hours. The source operator accepts 1–16 ordered
+targets across at most eight computers. Each target has 1–8 single-use
+slots, with at most 64 total across the installation. The desktop uses
+one slot per target and at most four computers. The reviewed package
+bytes and approval are saved privately.
 No further approval is needed per operation within that scope. Agent sign-in,
 startup trust, hook and tool permissions keep their own policies.
 
@@ -224,7 +229,11 @@ full OS access.
 ## Owner protocol
 
 The trusted operator checks `sessionAuthority.api` in
-`hgs extension provider --describe`. Older owners refuse enrollment.
+`hgs extension provider --describe`. An owner without this API cannot
+enroll. `sessionAuthority.maxTargets` advertises the number of distinct
+targets that owner can accept. Current owners advertise 16. The operator
+assumes eight for older owners that omit the field and checks each
+computer's count before sending its approval.
 An owner with any existing-session slot must also advertise
 `sessionAuthority.existingSession` as `true`.
 Each action uses `hgs extension provider OP --json`. Pass control material
@@ -234,7 +243,8 @@ environment or arbitrary commands come from the module.
 
 * `authorize` takes the [grant fields](provider-results.md), including a fresh
   key, plus `owner`, `per_hour` and the owner's flattened `slots`. Each slot
-  includes its opaque 32-hex `target` and zero-based `slot`. Maximum 256 KiB.
+  includes its opaque 32-hex `target` and zero-based `slot` from 0 to 7.
+  One owner approval can contain up to 64 slots and 256 KiB of JSON.
   Record the complete request before contacting the owner. Repeating the
   identical approval recovers a lost response. An inbox created by `grant`
   can never gain this authority. The optional boolean `pinned` in the

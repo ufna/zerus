@@ -3,7 +3,8 @@ import { batch, createSignal } from "solid-js";
 import { inTauri } from "../bridge";
 import { validInput } from "../ui/providers/view";
 import { extensionsPaused } from "./diagnostics";
-import { checkedTargets, validPlacement, type Placement, type SessionTarget } from "./providerTargets";
+import { checkedTargets, sessionOwnerLimit, sessionTargetLimit, validPlacement,
+  type Placement, type SessionTarget } from "./providerTargets";
 import { publishInstalledProviders, validProviderId } from "./providerWorkspace";
 
 type SessionAccess = {
@@ -51,7 +52,7 @@ function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefi
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
   const { targets, phase, expires, placements } = value as SessionAccess;
   if (Object.keys(value).length !== (placements === undefined ? 3 : 4)) return;
-  if (!Number.isInteger(targets) || targets < 1 || targets > 4 ||
+  if (!Number.isInteger(targets) || targets < 1 || targets > sessionTargetLimit ||
       !["ready", "enrolling", "active", "closing", "expired", "ended", "unavailable"].includes(phase) ||
       enabled !== (phase === "active") ||
       (expires === null) !== (phase === "ready" || phase === "unavailable") ||
@@ -65,6 +66,7 @@ function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefi
       new TextEncoder().encode(row.name).length > 512 || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(row.name))) return;
     checked.push({ agent: row.agent, computer: row.computer, ...(row.name && { name: row.name }) });
   }
+  if (new Set(checked.map(row => row.computer)).size > sessionOwnerLimit) return;
   return { targets, phase, expires, placements: checked };
 }
 

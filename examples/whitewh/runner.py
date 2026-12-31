@@ -1,0 +1,738 @@
+"""Review, measure and attest a single WhiteWh build gate from the trusted operator."""
+
+import argparse
+from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
+from itertools import islice
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import stat
+import sys
+import tempfile
+import time
+
+if __name__ == "__main__" and sys.platform != "linux":
+    print('{"error":"unsupported_host"}', file=sys.stderr)
+    raise SystemExit(2)
+
+if sys.platform == "linux":
+    import fcntl
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import runner_sandbox as sandbox
+    import source_archive as source
+    import workspace
+    from source_archive import ReviewError, _read, _require, _sha, canonical, git, validate_ticket
+finally:
+    sys.path.pop(0)
+
+
+BUILD_CACHE_SLOTS = 4
+MAX_PARTICIPANTS = 64
+POOL_ENTRY = re.compile(r"(wait|run)-([0-9]{20})-([0-9a-f]{32})-([0-9]{2})-([0-9a-f]{64})")
+
+
+@dataclass(frozen=True)
+class Job:
+    ticket: str
+    repo: Path
+    head: str
+    recipe: Path
+    files: tuple = ()
+    base: str = None
+    full: bool = False
+    fresh: bool = False
+    pool: Path = None
+    slots: int = 1
+    wait: int = 0
+
+
+def _digest(value):
+    return _sha(canonical(value))
+
+
+def pool_info(pool, *, count=1, wait=0):
+    """Review a private local pool without joining or writing anything."""
+    _require(sys.platform == "linux", "unsupported_host")
+    _require(isinstance(pool, Path) and pool.is_absolute() and pool.resolve(strict=True) == pool
+             and not any(workspace._exists(p / ".git") for p in (pool, *pool.parents)), "invalid_pool")
+    config = pool / "capacity"
+    folder, pin = pool.lstat(), config.lstat()
+    _require(stat.S_ISDIR(folder.st_mode) and stat.S_ISREG(pin.st_mode)
+             and all(i.st_uid == os.geteuid() and not i.st_mode & 0o077 for i in (folder, pin)), "invalid_pool")
+    raw = _read(config, 3, pin)
+    _require(re.fullmatch(rb"[1-9][0-9]?\n", raw) and 1 <= int(raw) <= 32
+             and type(count) is int and 1 <= count <= int(raw)
+             and type(wait) is int and 0 <= wait <= 300, "invalid_resources")
+    identity = _digest([workspace.identity_of(pool, folder), workspace._stamp(pin), int(raw)])
+    return dict(identity=identity, capacity=int(raw), count=count, wait=wait)
+
+
+@contextmanager
+def _try_lock(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _participants(directory, info):
+    """The directory lock serializes registration, admission and dead-marker recovery."""
+    active, used, waiting = 0, 0, []
+    with os.scandir(directory) as entries:
+        names = [entry.name for entry in islice(entries, MAX_PARTICIPANTS + 2)]
+    # Finish the bounded scan before removing abandoned entries.
+    _require(len(names) <= MAX_PARTICIPANTS + 1, "resource_queue_full")
+    for name in names:
+        if name == "capacity":
+            continue
+        match = POOL_ENTRY.fullmatch(name)
+        pin = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        _require(match and pin.st_uid == os.geteuid() and stat.S_ISREG(pin.st_mode)
+                 and not pin.st_mode & 0o077 and pin.st_nlink == 1 and not pin.st_size, "invalid_pool_entry")
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+        try:
+            _require(os.path.samestat(pin, os.fstat(fd)), "changed_pool")
+            with _try_lock(fd) as abandoned:
+                if abandoned:
+                    os.unlink(name, dir_fd=directory)
+                    continue
+        finally:
+            os.close(fd)
+        state, _, _, units, identity = match.groups()
+        _require(identity == info["identity"] and 1 <= int(units) <= info["capacity"], "changed_pool")
+        if state == "run":
+            active += 1
+            used += int(units)
+        else:
+            waiting.append(name)
+    return active, used, sorted(waiting)
+
+
+@contextmanager
+def slots(pool, *, count=1, wait=0):
+    """Claim one FIFO turn and all requested slots, without any operator lock."""
+    info = pool_info(pool, count=count, wait=wait)
+    started = time.monotonic()
+    directory = os.open(pool, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    owner = None
+    try:
+        while True:
+            with _try_lock(directory) as turn:
+                if turn:
+                    _require(os.path.samestat(pool.lstat(), os.fstat(directory))
+                             and pool_info(pool, count=count, wait=wait) == info, "changed_pool")
+                    active, used, waiting = _participants(directory, info)
+                    if owner is None:
+                        _require(active + len(waiting) < MAX_PARTICIPANTS, "resource_queue_full")
+                        order = 1 + (int(waiting[-1].split("-")[1]) if waiting else 0)
+                        name = (f"wait-{order:020d}-{secrets.token_hex(16)}-"
+                                f"{count:02d}-{info['identity']}")
+                        owner = os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+                                        0o600, dir_fd=directory)
+                        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        waiting.append(name)
+                    _require(name in waiting and os.path.samestat(os.fstat(owner),
+                             os.stat(name, dir_fd=directory, follow_symlinks=False)), "changed_pool")
+                    if waiting[0] == name and used + count <= info["capacity"]:
+                        running = "run-" + name[5:]
+                        _require(not workspace._exists(running, directory), "changed_pool")
+                        os.rename(name, running, src_dir_fd=directory, dst_dir_fd=directory)
+                        name = running
+                        break
+            remaining = started + wait - time.monotonic()
+            _require(remaining > 0, "resource_busy")
+            time.sleep(min(0.05, remaining))
+            _require(time.monotonic() < started + wait, "resource_busy")
+        # Only the marker lock is held during work. Its descriptor is close-on-exec.
+        yield dict(info, waitedMs=int((time.monotonic() - started) * 1000))
+    finally:
+        try:
+            if owner is not None:
+                with _try_lock(directory) as turn, suppress(FileNotFoundError):
+                    if turn and os.path.samestat(os.fstat(owner),
+                                                os.stat(name, dir_fd=directory, follow_symlinks=False)):
+                        os.unlink(name, dir_fd=directory)
+        finally:
+            if owner is not None:
+                os.close(owner)
+            os.close(directory)
+
+
+def _hex(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+
+def _id(name):
+    return isinstance(name, str) and re.fullmatch("[a-z][a-z0-9_.-]{0,47}", name)
+
+
+def _unique(items):
+    data = dict(items)
+    _require(len(data) == len(items), "duplicate_key")
+    return data
+
+
+def _recipe(job, root):
+    path = job.recipe
+    _require(path.is_absolute() and path.resolve(strict=True) == path and root not in path.parents
+             and not any(workspace._exists(p / ".git") for p in path.parents), "external_recipe_required")
+    pin = path.lstat()
+    _require(pin.st_uid == os.geteuid() and not pin.st_mode & 0o022, "untrusted_recipe")
+    recipe_id = _digest([str(path), workspace._stamp(pin)])
+    raw = _read(path, 32768, pin)
+    spec = json.loads(raw, object_pairs_hook=_unique)
+    _require(type(spec) is dict and set(spec) - {"buildCacheSeconds"} == {"version", "build", "suites", "cacheSeconds"}
+             and type(spec["version"]) is int and spec["version"] == 1
+             and type(spec["suites"]) is list and 1 <= len(spec["suites"]) <= 8
+             and type(spec["cacheSeconds"]) is int and 0 <= spec["cacheSeconds"] <= 86400,
+             "invalid_recipe")
+    lifetime = spec.get("buildCacheSeconds", 0)
+    _require(type(lifetime) is int and 0 <= lifetime <= 86400 and not (lifetime and spec["cacheSeconds"]),
+             "invalid_build_cache")
+    names = {"build"}
+    for i, step in enumerate([spec["build"], *spec["suites"]]):
+        fields = {"argv", "seconds", "memoryMiB"} | ({"name", "paths"} if i else {"output"})
+        pin_key = "stdoutSha256" if i else "sha256"
+        _require(type(step) is dict and set(step) in (fields, fields | {pin_key})
+                 and type(step["seconds"]) is int and 1 <= step["seconds"] <= 300
+                 and type(step["memoryMiB"]) is int and 64 <= step["memoryMiB"] <= 2048,
+                 "invalid_limits")
+        if spec["cacheSeconds"] or (lifetime and not i) or pin_key in step:
+            _require(_hex(step.get(pin_key)), "output_pin_required")
+        argv = step["argv"]
+        _require(type(argv) is list and 1 <= len(argv) <= 48
+                 and all(isinstance(a, str) and a.isprintable() and 0 < len(a.encode()) <= 512 for a in argv)
+                 and (argv[0] in {"/usr/bin/" + tool for tool in sandbox.TOOLS}
+                      or (i and argv[0] == "/artifact")), "invalid_command")
+        if not i:
+            _require(_id(step["output"]) and step["output"] != "home", "invalid_output")
+            continue
+        _require(_id(step["name"]) and step["name"] not in names, "invalid_suite")
+        names.add(step["name"])
+        paths = step["paths"]
+        _require(type(paths) is list and 1 <= len(paths) <= 32, "invalid_map")
+        for item in paths:
+            _require(isinstance(item, str) and item.isprintable() and 1 <= len(item.encode()) <= 256
+                     and "\\" not in item and "*" not in item
+                     and all(p not in ("", ".", "..", ".git") for p in item.removesuffix("/").split("/")),
+                     "invalid_map")
+    return spec, _sha(raw), recipe_id
+
+
+def _suites(job, spec):
+    _require(type(job.full) is bool and type(job.fresh) is bool and job.full == (job.base is None),
+             "choose_full_or_base")
+    suites = spec["suites"]
+    if job.full:
+        return suites, []
+    _require(re.fullmatch("[0-9a-f]{%d}" % len(job.head), job.base)
+             and git(job.repo, "cat-file", "-t", job.base) == b"commit\n", "invalid_base")
+    git(job.repo, "merge-base", "--is-ancestor", job.base, job.head)
+    raw = git(job.repo, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only",
+              "--no-renames", "--no-ext-diff", "--no-textconv", job.base, job.head, limit=8 << 20)
+    changed = sorted(set(job.files) | {name.decode() for name in raw.split(b"\0") if name})
+    _require(1 <= len(changed) <= source.MAX_FILES, "choose_full")
+    affected = set()
+    for name in changed:
+        matches = [suite["name"] for suite in suites
+                   if any(name.startswith(p) if p.endswith("/") else name == p for p in suite["paths"])]
+        _require(matches, "unmapped_change_choose_full")
+        affected.update(matches)
+    return [s for s in suites if s["name"] in affected], changed
+
+
+def _selection(job):
+    selection, edits = [], {}
+    for name in sorted(job.files):
+        data, pin = workspace._working(job.repo, name)
+        edits[name] = data
+        _require(sum(map(len, edits.values())) <= workspace.MAX_CHANGED_BYTES, "change_limit")
+        selection.append(dict(pathSha256=_sha(name.encode()), identity=pin, sha256=_sha(data)))
+    return selection, edits
+
+
+def _inputs(job, root):
+    """Keep local paths, command arguments and source bytes out of the evidence."""
+    if job.pool is None:
+        _require(type(job.slots) is int and job.slots == 1 and type(job.wait) is int and job.wait == 0,
+                 "pool_required")
+    spec, recipe, recipe_id = _recipe(job, root)
+    admin = workspace._checkout(job.repo)
+    manifest, entries = source.manifest(job.repo, job.head)
+    workspace._paths(entries)
+    tracked = {name: length for name, _, _, length in entries}
+    _require(len(job.files) <= workspace.MAX_CHANGES and len(set(job.files)) == len(job.files)
+             and all(name in tracked for name in job.files), "invalid_selection")
+    selection, edits = _selection(job)
+    size = manifest["sourceBytes"] + sum(len(data) - tracked[name] for name, data in edits.items())
+    _require(size <= source.MAX_TOTAL, "source_limit")
+    suites, changed = _suites(job, spec)
+    snapshot = workspace._archive(job.repo, entries, edits)["artifactSha256"]
+    steps = [spec["build"], *suites]
+    platform = sandbox.toolchain(steps)
+    runtime = _digest([_sha(Path(p).read_bytes()) for p in
+                       (__file__, sandbox.__file__, source.__file__, workspace.__file__)])
+    summary = [dict(name=s.get("name", "build"), seconds=s["seconds"], memoryMiB=s["memoryMiB"],
+                    argvSha256=_digest(s["argv"]), expected=s.get("sha256", s.get("stdoutSha256"))) for s in steps]
+    scope = dict(runner=runtime, source=manifest, admin=admin, selected=len(edits), selection=selection,
+                 snapshotSha256=snapshot, base=job.base, full=job.full, fresh=job.full or job.fresh,
+                 changed=len(changed), changedSha256=_digest(changed), recipeSha256=recipe, recipeFile=recipe_id,
+                 output=spec["build"]["output"], platformSha256=_digest(platform), cacheSeconds=spec["cacheSeconds"],
+                 buildCacheSeconds=spec.get("buildCacheSeconds", 0), steps=summary)
+    if scope["buildCacheSeconds"]:
+        scope["buildStore"] = _store_identity(root)
+    if job.pool is not None:
+        scope["resource"] = pool_info(job.pool, count=job.slots, wait=job.wait)
+    return scope, (entries, edits, steps, platform)
+
+
+def _check_inputs(job, root, approved, steps):
+    """Recheck mutable inputs before launching any project tool or trusting a cached measurement."""
+    if approved["buildCacheSeconds"]:
+        _require(_store_identity(root) == approved["buildStore"], "changed_build_store")
+    if job.pool is not None:
+        _require(pool_info(job.pool, count=job.slots, wait=job.wait) == approved["resource"], "changed_pool")
+    _, recipe, recipe_id = _recipe(job, root)
+    _require(recipe == approved["recipeSha256"] and recipe_id == approved["recipeFile"]
+             and workspace._checkout(job.repo) == approved["admin"]
+             and workspace.identity_of(job.repo, job.repo.stat()) == approved["source"]["checkout"]
+             and git(job.repo, "rev-parse", "--verify", "HEAD").strip() == job.head.encode()
+             and _selection(job)[0] == approved["selection"]
+             and _digest(sandbox.toolchain(steps)) == approved["platformSha256"], "changed_inputs")
+
+
+def _cache_key(scope):
+    # Deliberately exclude the checkout, ticket and individual task identity.
+    # A measurement depends on the entire snapshot, including unaffected paths.
+    return _digest([scope["generation"], scope["program"], scope["source"]["repository"],
+                    scope["runner"], scope["recipeSha256"], scope["platformSha256"],
+                    scope["snapshotSha256"], scope["steps"]])
+
+
+def _store_identity(root):
+    # Store bytes as bounded SQLite blobs in the existing private journal.
+    # A repository never supplies a cache path, and no cache directory is mounted.
+    _require(root.resolve(strict=True) == root, "noncanonical_operator")
+    pins = []
+    for path in (root, root / "operator.db"):
+        source.session_host._private(path)
+        pins.append(workspace.identity_of(path, path.lstat()))
+    return _digest(pins)
+
+
+def _build_key(scope):
+    # Only the checkout identity varies across linked worktrees of one commit.
+    source_id = {k: v for k, v in scope["source"].items() if k != "checkout"}
+    return _digest(["whitewh.build/1", scope["buildStore"], scope["installation"], scope["project"],
+                    scope["generation"], scope["program"], source_id, scope["snapshotSha256"],
+                    scope["recipeSha256"], scope["runner"], scope["platformSha256"],
+                    scope["steps"][0], scope["output"], scope["buildCacheSeconds"]])
+
+
+def _cache_build(scope):
+    return bool(scope.get("buildCacheSeconds") and not scope["cacheSeconds"]
+                and not scope["full"] and not scope["selected"])
+
+
+def _build_reference(db, scope, ticket):
+    """Check original evidence independently of mutable cache storage, also after eviction."""
+    prior = _read_result(db, ticket, original=True)
+    _require(prior["status"] == "applied" and prior["receipt"]["verdict"] == "pass"
+             and _cache_build(prior["scope"]) and _build_key(prior["scope"]) == _build_key(scope),
+             "invalid_build_origin")
+    receipt = prior["receipt"]
+    _require(receipt["artifactSha256"] == scope["steps"][0]["expected"], "invalid_build_origin")
+    return dict(ticket=ticket, evidenceSha256=prior["evidenceSha256"], measuredAt=receipt["measuredAt"],
+                artifactSha256=receipt["artifactSha256"], artifactBytes=receipt["artifactBytes"])
+
+
+def _build_offer(db, scope):
+    if not _cache_build(scope) or scope["fresh"] or not _exists(db, "whitewh_builds"):
+        return None, None
+    row = db.execute("""SELECT ticket, CASE WHEN typeof(artifact)='blob'
+        AND length(artifact) BETWEEN 1 AND ? THEN artifact END FROM whitewh_builds WHERE key=?""",
+        (sandbox.MAX_ARTIFACT, _build_key(scope))).fetchone()
+    if not row:
+        return None, None
+    ticket, raw = row
+    ref = _build_reference(db, scope, ticket)
+    if not 0 <= time.time() - ref["measuredAt"] <= scope["buildCacheSeconds"]:
+        return None, None
+    _require(raw and len(raw) == ref["artifactBytes"] and _sha(raw) == ref["artifactSha256"],
+             "corrupt_build_cache")
+    return ref, raw
+
+
+def _store_build(db, scope, record, raw):
+    """Publish with the receipt. Only an applied notification makes the entry usable."""
+    _require(raw and len(raw) == record["artifactBytes"] <= sandbox.MAX_ARTIFACT
+             and _sha(raw) == record["artifactSha256"] == scope["steps"][0]["expected"], "changed_artifact")
+    db.execute("""CREATE TABLE IF NOT EXISTS whitewh_builds(
+        key TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, artifact BLOB NOT NULL)""")
+    db.execute("INSERT INTO whitewh_builds VALUES(?,?,?)", (_build_key(scope), scope["ticket"], raw))
+    db.execute("""DELETE FROM whitewh_builds WHERE rowid NOT IN
+        (SELECT rowid FROM whitewh_builds ORDER BY rowid DESC LIMIT ?)""", (BUILD_CACHE_SLOTS,))
+
+
+def clear_build_cache(host):
+    with host._lock(seconds=1), host.db:
+        _store_identity(host.root)
+        host.db.execute("BEGIN IMMEDIATE")
+        count = host.db.execute("DELETE FROM whitewh_builds").rowcount if _exists(host.db, "whitewh_builds") else 0
+        return dict(cleared=count)
+
+
+def _exists(db, name):
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def _row(db, ticket):
+    validate_ticket(ticket)
+    if _exists(db, "whitewh_runs"):
+        return db.execute("SELECT * FROM whitewh_runs WHERE ticket=?", (ticket,)).fetchone()
+
+
+def _read_result(db, ticket, *, original=False):
+    row = _row(db, ticket)
+    if not row:
+        return dict(status="missing")
+    scope = json.loads(row["scope"], object_pairs_hook=_unique)
+    validate_ticket(row["request"])
+    _require(scope["ticket"] == ticket and canonical(scope) == row["scope"] and _digest(scope) == row["approved"]
+             and scope["selected"] == len(scope["selection"]) and (not scope["full"] or scope["fresh"])
+             and (not scope.get("requiresLanding") or scope["full"] and not scope["selected"])
+             and row["measured"] == (not scope["reuse"]) and row["cache_key"] == _cache_key(scope), "changed_approval")
+    install = db.execute("SELECT generation,project,package FROM control ORDER BY seq LIMIT 1").fetchone()
+    _require(install and tuple(install) == (scope["installation"], scope["project"], "whitewh.teams"),
+             "wrong_installation")
+    result = dict(status="unconfirmed", request=row["request"], scope=scope, scopeSha256=row["approved"])
+    proof = db.execute("SELECT * FROM whitewh_receipts WHERE ticket=?", (ticket,)).fetchone()
+    if not proof:
+        return result
+    record = json.loads(proof["receipt"], object_pairs_hook=_unique)
+    evidence = _digest(record)
+    _require(canonical(record) == proof["receipt"] and record["request"] == row["request"]
+             and record["scopeSha256"] == row["approved"]
+             and ("resource" in scope) == ("resourceWaitMs" in record)
+             and record["verdict"] in ("pass", "fail")
+             and proof["payload"] == f"{ticket} {record['verdict']} {evidence}", "changed_receipt")
+    build = scope.get("buildReuse")
+    if build is not None:
+        _require(not original and not scope["reuse"] and not scope["fresh"] and _cache_build(scope)
+                 and build == _build_reference(db, scope, build["ticket"])
+                 and record["steps"] and record["steps"][0] == {"name": "build", "state": "reused"}
+                 and 0 <= record["measuredAt"] - build["measuredAt"] <= scope["buildCacheSeconds"]
+                 and all(record[k] == build[k] for k in ("artifactSha256", "artifactBytes")),
+                 "invalid_build_reuse")
+    if scope["reuse"]:
+        _require(not original and not scope["fresh"] and scope["cacheSeconds"] and not record["steps"],
+                 "invalid_reuse")
+        prior = _read_result(db, scope["reuse"]["ticket"], original=True)
+        _require(prior["status"] == "applied" and prior["receipt"]["verdict"] == record["verdict"] == "pass"
+                 and prior["evidenceSha256"] == scope["reuse"]["evidenceSha256"]
+                 and _cache_key(prior["scope"]) == row["cache_key"]
+                 and all(prior["receipt"][k] == record[k] for k in ("artifactSha256", "artifactBytes", "measuredAt")),
+                 "invalid_reuse")
+    elif record["verdict"] == "pass":
+        _require(_hex(record["artifactSha256"]) and 0 < record["artifactBytes"] <= sandbox.MAX_ARTIFACT
+                 and len(scope["steps"]) == len(record["steps"]) >= 2, "invalid_pass")
+        for i, (step, outcome) in enumerate(zip(scope["steps"], record["steps"])):
+            if not i and build is not None:
+                continue
+            actual = outcome["stdoutSha256"] if i else record["artifactSha256"]
+            _require(step["name"] == outcome["name"] and outcome["state"] == "passed" and outcome["exit"] == 0
+                     and (step["expected"] is None or step["expected"] == actual), "invalid_pass")
+    result.update(receipt=record, evidenceSha256=evidence)
+    if _exists(db, "notifications"):
+        note = db.execute("SELECT * FROM notifications WHERE request=?", (row["request"],)).fetchone()
+        if note:
+            _require(note["activation"] == scope["generation"] and note["digest"] == _sha(proof["payload"].encode())
+                     and note["status"] in ("applied", "unknown", "stale", "refused"), "changed_notification")
+            result["status"] = note["status"]
+            journal = db.execute("""SELECT outcome,generation,input_digest FROM control
+                WHERE request=? AND action='notify' ORDER BY seq LIMIT 3""", (row["request"],))
+            states = ["unknown"] + ([] if note["status"] == "unknown" else [note["status"]])
+            expected = [(state, scope["generation"], note["digest"]) for state in states]
+            _require([tuple(r) for r in journal] == expected, "changed_notification")
+    return result
+
+
+def verified(host, ticket):
+    """Read an applied pass while the caller owns the operator lock. Never mutate or acquire it."""
+    result = _read_result(host.db, ticket)
+    _require(result["status"] == "applied" and result["receipt"]["verdict"] == "pass", "no_applied_pass")
+    scope = result["scope"]
+    install = host.db.execute("SELECT * FROM installation").fetchone()
+    _require(install["generation"] == host.generation == scope["generation"] and install["state"] == "active"
+             and install["expires"] > time.time() and time.monotonic() < host._until
+             and install["digest"] == _sha(install["program"]) == scope["program"]
+             and source.recognized(install["program"]) and not source.session_update.pending(host)
+             and not host.unsettled(), "stale_generation")
+    info = {key: scope[key] for key in ("installation", "project", "generation", "program", "ticket",
+            "task", "attempt", "selected", "full", "snapshotSha256", "recipeSha256")}
+    info.update({key: scope["source"][key] for key in ("repository", "head", "tree")})
+    return dict(info, artifactSha256=result["receipt"]["artifactSha256"], evidenceSha256=result["evidenceSha256"])
+
+
+def _reuse(db, scope):
+    if scope["fresh"] or not scope["cacheSeconds"] or not _exists(db, "whitewh_runs"):
+        return None
+    row = db.execute("""SELECT ticket FROM whitewh_runs WHERE cache_key=? AND measured=1
+                        ORDER BY rowid DESC LIMIT 1""", (_cache_key(scope),)).fetchone()
+    if row:
+        prior = _read_result(db, row[0], original=True)
+        if (prior["status"] == "applied" and prior["receipt"]["verdict"] == "pass"
+                and 0 <= time.time() - prior["receipt"]["measuredAt"] <= scope["cacheSeconds"]):
+            return dict(ticket=row[0], evidenceSha256=prior["evidenceSha256"])
+
+
+def _prepare(host, job):
+    _require(sys.platform == "linux", "unsupported_host")
+    with host._lock(seconds=1):
+        gate = source.gate(host, job.ticket, measured=True)
+    if gate.get("requiresLanding"):
+        _require(job.full is True and not job.files, "need_full_committed_run")
+    inputs, data = _inputs(job, host.root)
+    _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
+    scope = dict(gate, **inputs)
+    with host._lock(seconds=1):
+        _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
+        scope["reuse"] = _reuse(host.db, scope)
+        scope["buildReuse"], _ = _build_offer(host.db, scope)
+    return dict(scope=scope, scopeSha256=_digest(scope)), gate, inputs, data
+
+
+def plan(host, job):
+    return _prepare(host, job)[0]
+
+
+def _reserve(host, scope, expected, gate):
+    request = secrets.token_hex(16)
+    with host._lock(seconds=1), host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        _require(source.gate(host, scope["ticket"], measured=True) == gate
+                 and _reuse(host.db, scope) == scope["reuse"], "changed_gate")
+        if scope["buildCacheSeconds"]:
+            _require(_store_identity(host.root) == scope["buildStore"], "changed_build_store")
+        offer, artifact = _build_offer(host.db, scope)
+        _require(offer == scope["buildReuse"], "changed_build_cache")
+        host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_runs(
+            ticket TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, scope BLOB NOT NULL,
+            approved TEXT NOT NULL, cache_key TEXT NOT NULL, measured INTEGER NOT NULL)""")
+        host.db.execute("CREATE INDEX IF NOT EXISTS whitewh_input ON whitewh_runs(cache_key,measured)")
+        host.db.execute("CREATE INDEX IF NOT EXISTS whitewh_note ON control(request) WHERE action='notify'")
+        host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_receipts(
+            ticket TEXT PRIMARY KEY, receipt BLOB NOT NULL, payload TEXT NOT NULL)""")
+        _require(not _row(host.db, scope["ticket"]) and not source._row(host.db, scope["ticket"]), "already_reserved")
+        host.db.execute("INSERT INTO whitewh_runs VALUES(?,?,?,?,?,?)",
+                        (scope["ticket"], request, canonical(scope), expected, _cache_key(scope), not scope["reuse"]))
+        if not offer and _cache_build(scope) and _exists(host.db, "whitewh_builds"):
+            # A fresh attempt invalidates the previous output, even on failure.
+            host.db.execute("DELETE FROM whitewh_builds WHERE key=?", (_build_key(scope),))
+    return request, artifact
+
+
+def _pin(path):
+    info = path.lstat()
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _measure(host, job, gate, inputs, data, cached):
+    entries, edits, steps, platform = data
+    measured = dict(verdict="fail", steps=[], artifactSha256=None, artifactBytes=0, measuredAt=int(time.time()))
+    with tempfile.TemporaryDirectory(prefix="whitewh-run-", dir="/tmp") as scratch:
+        root = Path(scratch)
+        tree, artifact = root / "source", root / "artifact"
+        tree.mkdir(mode=0o700)
+        parents, pins = {tree}, {}
+        for name, mode, base in workspace._blobs(job.repo, entries):
+            raw = edits.get(name, base)
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            parents.update(p for p in path.parents if p.is_relative_to(tree))
+            with path.open("xb") as stream:
+                stream.write(raw)
+            path.chmod(mode)
+            os.utime(path, (1, 1))
+            _require(_read(path, source.MAX_BLOB) == raw, "changed_snapshot")
+            pins[path] = _pin(path)
+        # Pin the complete namespace too. A new file changes its parent's ctime.
+        for folder in parents:
+            folder.chmod(0o755)
+            os.utime(folder, (1, 1))
+            pins[folder] = _pin(folder)
+        for i, step in enumerate(steps):
+            _check_inputs(job, host.root, inputs, steps)
+            with host._lock(seconds=1):
+                _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
+            if i:
+                _require(_pin(artifact) == pins[artifact] and
+                         _sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
+            hit = not i and cached is not None
+            if hit:
+                result, output = dict(state="reused"), cached
+            else:
+                result, output = sandbox.execute(platform, tree, step, artifact if i else None)
+            _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
+            result["name"] = step.get("name", "build")
+            measured["steps"].append(result)
+            if not hit and result["state"] != "passed":
+                return measured, None
+            if not i:
+                _require(0 < len(output) <= sandbox.MAX_ARTIFACT, "missing_artifact")
+                digest = _sha(output)
+                measured.update(artifactSha256=digest, artifactBytes=len(output))
+                if step.get("sha256", digest) != digest:
+                    result["state"] = "wrong_artifact"
+                    return measured, None
+                with artifact.open("xb") as stream:
+                    stream.write(output)
+                artifact.chmod(0o500)
+                os.utime(artifact, (1, 1))
+                pins[artifact] = _pin(artifact)
+                pins[root] = _pin(root)
+        raw = _read(artifact, sandbox.MAX_ARTIFACT)
+        _require(_sha(raw) == measured["artifactSha256"], "changed_artifact")
+        measured["verdict"] = "pass"
+        return measured, raw
+
+
+def run(host, job, expected, *, authorize=None):
+    if job.pool is None:
+        return _run(host, job, expected, authorize=authorize)
+    review = plan(host, job)
+    _require(review["scopeSha256"] == expected, "different_proposal")
+    # Wait outside every operator lock. After admission to the local pool,
+    # recompute the complete proposal before reserving this gate or starting a tool.
+    with slots(job.pool, count=job.slots, wait=job.wait) as lease:
+        waited = lease.pop("waitedMs")
+        _require(lease == review["scope"]["resource"], "changed_pool")
+        return _run(host, job, expected, waited, authorize=authorize)
+
+
+def _run(host, job, expected, waited=None, *, authorize=None):
+    proposal, gate, inputs, data = _prepare(host, job)
+    _require(proposal["scopeSha256"] == expected, "different_proposal")
+    scope = proposal["scope"]
+    sandbox.execute(data[-1])  # Probe isolation without a project, before admission.
+    _check_inputs(job, host.root, inputs, data[2])
+    if authorize is not None:
+        authorize()
+    request, cached = _reserve(host, scope, expected, gate)
+    if scope["reuse"]:
+        prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)
+        _require(prior["status"] == "applied" and prior["evidenceSha256"] == scope["reuse"]["evidenceSha256"],
+                 "changed_measurement")
+        record = dict(prior["receipt"], steps=[])
+    else:
+        record, output = _measure(host, job, gate, inputs, data, cached)
+    _require(_inputs(job, host.root)[0] == inputs, "changed_inputs")
+    record.pop("resourceWaitMs", None)  # A reused verdict cannot inherit another ticket's queue time.
+    if waited is not None:
+        record["resourceWaitMs"] = waited
+    record.update(request=request, scopeSha256=expected)
+    payload = f"{job.ticket} {record['verdict']} {_digest(record)}"
+    with host._lock(seconds=1), host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
+        if scope["reuse"]:
+            _require(_reuse(host.db, scope) == scope["reuse"], "changed_measurement")
+        elif scope["buildReuse"]:
+            _require(_build_offer(host.db, scope)[0] == scope["buildReuse"], "changed_build_cache")
+        elif _cache_build(scope) and record["verdict"] == "pass":
+            _store_build(host.db, scope, record, output)
+        host.db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
+        saved = _read_result(host.db, job.ticket)
+        _require(saved["scope"] == scope and saved["receipt"] == record, "changed_reservation")
+    host.notify(request, payload)
+    return status(host.root, job.ticket)
+
+
+def status(root, ticket):
+    source.session_host._private(root)
+    path = root / "operator.db"
+    source.session_host._private(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        return _read_result(db, ticket)
+
+
+def recover(host, ticket):
+    with host._lock(seconds=1):
+        result = _read_result(host.db, ticket)
+        if result["status"] != "unknown":
+            return result
+        _require(result["scope"]["generation"] == host.generation, "stale_generation")
+        payload = host.db.execute("SELECT payload FROM whitewh_receipts WHERE ticket=?", (ticket,)).fetchone()[0]
+    # Only an admitted, unresolved notification enters Host's outcome lookup.
+    host.notify(result["request"], payload)
+    return status(host.root, ticket)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+    clear = commands.add_parser("clear-build-cache", allow_abbrev=False)
+    clear.add_argument("--operator", required=True, type=Path)
+    for name in ("plan", "run", "status", "recover"):
+        cmd = commands.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--operator", required=True, type=Path)
+        cmd.add_argument("--ticket", required=True)
+        if name in ("plan", "run"):
+            cmd.add_argument("--repo", required=True, type=Path)
+            cmd.add_argument("--head", required=True)
+            cmd.add_argument("--recipe", required=True, type=Path)
+            cmd.add_argument("--file", dest="files", action="append", default=[])
+            cmd.add_argument("--fresh", action="store_true")
+            cmd.add_argument("--pool", type=Path)
+            cmd.add_argument("--slots", type=int, default=1)
+            cmd.add_argument("--wait", type=int, default=0, metavar="SECONDS")
+            select = cmd.add_mutually_exclusive_group(required=True)
+            select.add_argument("--base")
+            select.add_argument("--full", action="store_true")
+        if name == "run":
+            cmd.add_argument("--scope", required=True)
+    args = parser.parse_args(argv)
+    try:
+        root = args.operator
+        _require(root.resolve(strict=True) == root, "noncanonical_operator")
+        if args.action == "status":
+            result = status(root, args.ticket)
+        else:
+            with closing(source.session_host.Host(root, cli="/usr/bin/false")) as host:
+                if args.action == "clear-build-cache":
+                    print(json.dumps(clear_build_cache(host)))
+                    return 0
+                if args.action == "recover":
+                    result = recover(host, args.ticket)
+                else:
+                    job = Job(args.ticket, args.repo, args.head, args.recipe, tuple(args.files),
+                              args.base, args.full, args.fresh, args.pool, args.slots, args.wait)
+                    result = plan(host, job) if args.action == "plan" else run(host, job, args.scope)
+    except ReviewError as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return 2
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, TypeError, KeyError, EOFError,
+            source.channel.ProtocolError):
+        print('{"error":"runner_unavailable"}', file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    passed = args.action == "plan" or (result["status"] == "applied" and result["receipt"]["verdict"] == "pass")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

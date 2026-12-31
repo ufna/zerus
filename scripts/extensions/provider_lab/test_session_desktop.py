@@ -3,6 +3,7 @@ from contextlib import closing, ExitStack
 from pathlib import Path
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,6 +18,17 @@ if sys.platform in ("linux", "darwin"):
 
 
 WORKROOM = Path(__file__).resolve().parents[3] / "examples/workroom/workroom.py"
+
+SOURCE = '''# zerus-provider: {"id":"test.large","name":"Large","api":"provider.session/1","targets":"16"}
+import json
+API = {"view": 1}
+def view(path, event):
+    count = len(json.loads(path.read_bytes())) if path.exists() else 0
+    return {"title": "Targets", "revision": 1, "rows": [{"label": "Count", "value": str(count)}], "actions": []}
+def native_step(path, call):
+    path.write_text(json.dumps(call({"op": "targets"})["targets"]))
+    return {"idle": True}
+#'''
 
 
 ISOLATED = ((sys.platform == "linux" and os.environ.get("ZERUS_LAB_BWRAP") == "1")
@@ -47,7 +59,7 @@ class Installed(unittest.TestCase):
         if argv[-2] == "caller":
             return b'{"status":"verified"}'
         if argv[-1].endswith("--describe"):
-            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true}}'
+            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true,"maxTargets":16}}'
         if argv[0] == "/usr/bin/ssh":
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             route, op = argv[-2], argv[-1].split()[-2]
@@ -192,7 +204,7 @@ class Installed(unittest.TestCase):
         for name in ("studio.workroom", "zerus.abc", "review.x", "p.0x", "a.x-", "a." + "a" * 41):
             with self.subTest(name=name), self.assertRaisesRegex(manager.Failure, "invalid"):
                 self.add(name)
-        for key, value in (("targets", 3), ("targets", "8"), ("account", "default"), ("api", "provider.session/2")):
+        for key, value in (("targets", 3), ("targets", "17"), ("account", "default"), ("api", "provider.session/2")):
             source = WORKROOM.read_text()
             header, body = source.split("\n", 1)
             meta = json.loads(header.removeprefix(manager.desktop.HEADER))
@@ -201,6 +213,116 @@ class Installed(unittest.TestCase):
                 self.request("add", source=manager.desktop.HEADER + json.dumps(meta) + "\n" + body)
         self.assertEqual(self.request("list"), {"providers": []})
         self.assertFalse(self.calls)
+
+    def test_strict_counts_escaped_installer_and_separate_display_limit(self):
+        for count in ("0", "00", "01", " 1", "1 ", "1\n", "+16", "1.6e1", "١٦", "17", [], {}, None, True, 16):
+            with self.subTest(count=count), self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.request("add", source=SOURCE.replace('"16"', json.dumps(count)))
+        for source in (SOURCE.replace('"16"', '"16","targets":"3"'),
+                       SOURCE.replace('"test.large"', '["test.large"]'),
+                       SOURCE.replace("import json", "# coding: latin1"),
+                       SOURCE.replace("import json", "if True"), SOURCE + "\x00",
+                       SOURCE.ljust(524289), SOURCE.ljust(524287) + "é"):
+            with self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.request("add", source=source)
+
+        def exchange(payload):
+            result = subprocess.run(
+                [sys.executable, "-ISB", "-c",
+                 "import sys; sys.path.insert(0,sys.argv.pop(1)); from provider_lab.session_desktop import main; main()",
+                 str(Path(__file__).resolve().parents[1]), self.root, "/unused"],
+                input=payload, capture_output=True, timeout=14, cwd=self.root.parent, env={})
+            self.assertEqual((result.returncode, result.stderr), (0, b""))
+            return json.loads(result.stdout)
+
+        display = SOURCE.replace("provider.session/1", "provider.view/1").replace(',"targets":"16"', '')
+        for body in (b'{"op":"list"}'.ljust(524289), manager._bytes(dict(op="add", source=display.ljust(65537))),
+                     manager._bytes(dict(op="add", source=SOURCE.ljust(524289)))):
+            self.assertEqual(exchange(body), {"error": "invalid"})
+        # Control bytes in a Python comment expand to six bytes on the JSON wire.
+        exact = SOURCE.ljust(524288, "\x01")
+        payload = manager._bytes(dict(op="add", source=exact))
+        self.assertGreater(len(payload), 3_000_000)
+        item, = exchange(payload)["ok"]["providers"]
+        self.assertEqual(item["session"]["targets"], 16)
+        self.assertEqual(item["digest"], manager.sha256(exact.encode()).hexdigest())
+        self.assertEqual(self.request("list"), {"providers": [item]})
+        self.assertFalse(self.calls)
+
+    def test_maximum_plan_pins_every_selected_origin_and_bounds_owners(self):
+        ready, = self.request("add", source=SOURCE)["providers"]
+        owners = [self.local] + [dict(self.peer, machine=str(uuid.uuid4()), computer="peer" + str(n))
+                                 for n in range(4)]
+        valid = [owners[i % 4] for i in range(16)]
+        self.assertEqual(len(manager._targets({"targets": valid}, self.machine, 16)), 16)
+        for bad in (valid[:-1], valid + [self.local], valid[:-1] + [owners[-1]]):
+            with self.assertRaises(manager.Failure):
+                self.configure(ready, bad)
+        self.assertFalse(self.calls)
+        plan, replies = zip(*(self.selected(dict(self.local, account=f"review-{i}")) for i in range(16)))
+        with patch.object(manager._OwnerCLI, "_run", side_effect=[manager._bytes(o) for o in replies]):
+            active = self.configure(ready, list(plan))
+        approval, = self.grants.values()
+        self.assertEqual([s["existing"] for s in approval["slots"]], list(replies))
+        self.assertEqual([s["account"] for s in approval["slots"]], [s["account"] for s in plan])
+        self.assertEqual(len({s["target"] for s in approval["slots"]}), 16)
+        self.assertEqual(len(active["session"]["placements"]), 16)
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+        self.assertEqual(self.calls, ["authorize", "revoke"])
+
+    def test_upgrade_active_legacy_registry_is_atomic_and_preserves_every_identity(self):
+        active = self.configure(self.add(), self.plan)
+        with manager.desktop._store(self.root, False) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ALTER TABLE session_packages RENAME TO fresh")
+            db.execute("""CREATE TABLE session_packages(
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, installation TEXT UNIQUE NOT NULL,
+                digest TEXT NOT NULL, program BLOB NOT NULL CHECK(length(program)<=65536),
+                targets INTEGER NOT NULL CHECK(targets BETWEEN 1 AND 4), owner_generation TEXT)""")
+            db.execute("INSERT INTO session_packages SELECT * FROM fresh")
+            db.execute("DROP TABLE fresh")
+        with manager.desktop._store(self.root, False) as db:
+            def saved():
+                return [tuple(db.execute("SELECT * FROM " + table).fetchone())
+                        for table in ("session_packages", "session_reservations")]
+
+            before = saved()
+            db.set_authorizer(lambda op, *_: manager.sqlite3.SQLITE_DENY
+                              if op == manager.sqlite3.SQLITE_DROP_TABLE else manager.sqlite3.SQLITE_OK)
+            with self.assertRaises(manager.sqlite3.DatabaseError):
+                manager._records(db)
+            db.set_authorizer(None)
+            self.assertEqual(saved(), before)
+            self.assertEqual(manager._records(db)[active["id"]]["digest"], active["digest"])
+            self.assertEqual(saved(), before)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='previous_session_packages'").fetchone())
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        original, large = self.request("add", source=SOURCE.ljust(524288))["providers"]
+        self.assertEqual(original, active)
+        self.assertEqual(large["session"]["targets"], 16)
+        self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+        self.assertEqual(self.calls, ["authorize", "authorize", "revoke", "revoke"])
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_full_size_session_preview_tick_view_and_retirement(self):
+        # A generated program can carry a large one-line literal immediately
+        # after its manifest. This is source, never a guest callback frame.
+        source = SOURCE.replace("import json", "DATA = " + repr("x" * (400 * 1024)) + "\nimport json")
+        ready, = self.request("add", source=source.ljust(524288))["providers"]
+        active, = self.change(ready, "enable")
+        self.assertEqual(self.change_tick(active), {"idle": True})
+        page = dict(provider=active["id"], surface="page", selection=None, op="view")
+        self.assertEqual(self.request("display", request=page)["view"]["rows"][0]["value"], "16")
+        approval, = self.grants.values()
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            targets = json.loads((host.state_dir / "checkpoint").read_bytes())
+            self.assertEqual(targets, [s["target"] for s in approval["slots"]])
+            self.assertEqual(targets, list(host.targets))
+        ended, = self.change(active, "disable")
+        self.assertEqual(self.change(ended, "remove"), [])
+        self.assertEqual(self.calls, ["authorize", "revoke"])
 
     def test_display_channel_cannot_arm_or_drive_a_program(self):
         row = self.add()

@@ -142,7 +142,7 @@ class WhiteWh(unittest.TestCase):
 
     def test_installer_and_empty_projection(self):
         source = Path(w.__file__).read_text()
-        self.assertEqual(desktop._validate(source, session_desktop._manifest)[:2],
+        self.assertEqual(desktop._validate(source, session_desktop._manifest, session=True)[:2],
                          ("whitewh.teams", "WhiteWh Teams"))
         self.assertEqual(w.groups(self.path, {}), {"groups": []})
         self.assertEqual(w.outcome(self.path, {"request": token()}), {"status": "unknown"})

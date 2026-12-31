@@ -443,6 +443,51 @@ mod tests {
         assert_eq!(watch.peek_launches(), Some(vec![]));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pending_saved_progress_yields_both_launch_attempts_then_resumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(
+            Sink::default(),
+            protocol::QUEUE_BYTES,
+            Duration::from_secs(3600),
+            || {},
+        );
+        let (sender, received) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, sender, dir.path().to_owned());
+        let now = Instant::now();
+        let due = now + FULL;
+        watch.indexed = true;
+        watch.listed = true;
+        watch.snapshot_sent = true;
+        watch.listed_at = Some(now);
+        watch.probed_at = Some(now);
+        watch.scan = stamps::global(&watch.root, &config.dir);
+        watch.listing_due = Some(due);
+        watch.refresh_due = None;
+        watch.point_pending_since = Some(now);
+        watch.applied_cut = Some(crate::state::WatchCut::unpublished_for_test());
+        let name = format!("session:{}", Uuid::new_v4());
+        let journal = Journal::Names(BTreeSet::from([name]));
+        for (i, hints) in [&journal, &Journal::Unchanged].into_iter().enumerate() {
+            let candidates = watch.launches.next(hints);
+            assert_eq!(candidates.len(), 1);
+            watch.check_publication(now + PULSE * i as u32, Journal::Unchanged, candidates);
+            assert!(watch.catalog_job == Some(CatalogJob::Launch));
+            let Input::Launched(sample) = received.recv_timeout(FULL).unwrap() else { panic!() };
+            watch.finish_launches(sample);
+            assert!(watch.catalog_idle());
+        }
+        let candidates = watch.launches.next(&Journal::Unchanged);
+        assert!(candidates.is_empty());
+        watch.check_publication(now + 2 * PULSE, Journal::Unchanged, candidates);
+        assert!(watch.catalog_job == Some(CatalogJob::Progress));
+        assert!(matches!(received.recv_timeout(FULL), Ok(Input::Progress(None))));
+        assert_eq!(watch.listing_due, Some(due));
+        assert_eq!(watch.point_pending_since, Some(now));
+    }
+
     #[test]
     fn new_row_is_sent_once_without_certifying_or_cancelling_a_replacement() {
         let dir = tempfile::tempdir().unwrap();

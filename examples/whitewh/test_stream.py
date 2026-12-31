@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 import test_whitewh as base
 import whitewh as w
@@ -51,6 +52,219 @@ class Stream(unittest.TestCase):
         self.click("balance")
         self.click("home")
         self.click("approve")
+
+    def automatic(self, phase="1", draft=True):
+        self.click("phases")
+        if draft:
+            self.click("mode")
+        self.click("auto", phase)
+        self.assertIn("manual", self.offers())
+        self.click("home")
+        self.assertIn("Auto-accept ON", str(self.team.view()))
+
+    def propose(self, title):
+        self.click("workflow")
+        self.click("operations")
+        self.click("inbox")
+        self.click("propose", title)
+
+    def test_auto_accept_never_sweeps_existing_drafts_or_upgrades_draft_only_edits(self):
+        self.click("phases")
+        self.assertNotIn("auto", self.offers())
+        self.click("mode")
+        self.click("auto", "2", status="refused")
+        self.click("home")
+        self.assertIn("Auto-accept off", str(self.team.view()))
+        self.click("add", "Unapproved draft")
+        self.click("phases")
+        self.click("auto", "1", status="refused")
+        self.click("extend", "Skip the closed gate", status="refused")
+        self.assertTrue(self.team.step()["idle"])
+        self.assertFalse(self.owner.requests)
+        self.click("home")
+        self.click("open", "1")
+        self.click("settings")
+        self.click("remove", "1")
+        self.automatic(draft=False)
+        self.click("add", "Offline Designer draft", status="refused")
+        self.assertEqual(self.sql("SELECT count(*) FROM task"), [(0,)])
+        self.click("designer")
+        self.click("session")
+        self.click("step", "Explicit step still needs approval")
+        self.click("home")
+        self.assertIn("Auto-accept off", str(self.team.view()))
+        self.assertTrue(self.team.step()["idle"])
+        self.assertFalse(self.owner.requests)
+
+    def test_auto_first_addition_opens_only_the_free_phase_and_keeps_barrier(self):
+        self.click("add", "Unapproved earlier phase")
+        self.click("phases")
+        self.click("extend", "Open queue")
+        self.automatic("2")
+        self.click("auto-add", "[2] Invalid", status="refused")
+        self.assertTrue(self.team.step()["idle"])
+        event = self.click("auto-add", "[1] Review the earlier work")
+        self.assertEqual(self.task(2)["admitted"], event["revision"] + 1)
+        self.assertNotIn("admitted", self.task(1))
+        self.assertIn("append", self.offers())
+        self.assertTrue(self.team.step()["idle"])
+        self.assertFalse(self.owner.requests)
+        self.click("phases")
+        self.click("select", "1")
+        self.assertIn("approve", self.offers())
+        self.click("approve")
+        self.assertEqual(self.team.state("open")["completed"], 2)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(201,)])
+        self.click("phases")
+        self.click("select", "2")
+        self.assertIn("Auto-accept ON", str(self.team.view()))
+        for old, new in ((1, 2), (2, 1)):
+            w.migrate(self.team.path, {"from": old, "to": new})
+            self.assertEqual(self.sql("PRAGMA user_version"), [(200 + new,)])
+            self.assertIn("Auto-accept off", str(self.team.view()))
+        self.click("open", "2")
+        self.assertIn("Auto-accepted", str(self.team.view()))
+        self.click("home")
+        self.close()
+        self.assertEqual(self.team.step()["status"], "done")
+
+    def test_new_lead_addition_auto_accepts_once_and_obeys_the_pipeline(self):
+        self.automatic()
+        self.owner.votes["consult-0-1"] = 2
+        self.owner.after = "consult-0-1"
+        self.propose("Restore a missing section")
+        self.assertIn("Auto-accept ON", str(self.team.view()))
+        with self.assertRaises(base.LostReply):
+            self.team.state("open")
+        self.assertEqual(self.sql("SELECT count(*) FROM task"), [(0,)])
+        result = self.team.state("open")
+        self.assertEqual((result["completed"], result["effects"]), (1, 6))
+        self.assertIn("review-1-1", self.owner.requests)
+        self.assertTrue(self.task(1)["urgent"])
+        self.assertIn("Auto-accepted", str(self.team.view()))
+        self.assertNotIn("allow", self.offers())
+        self.click("home")
+        self.propose("[1] Check links")
+        self.assertEqual(self.team.state("open")["completed"], 2)
+        self.assertEqual(self.task(2)["deps"], [1])
+        self.assertEqual(self.sql("SELECT count(*) FROM attempt"), [(2,)])
+
+    def test_lead_ideas_from_before_opt_in_or_an_earlier_opt_in_stay_manual(self):
+        self.free()
+        self.owner.hold.add("consult-0-1")
+        self.propose("Previous request")
+        self.team.until(lambda r: "consult-0-1" in r["pending"])
+        self.click("home")
+        self.automatic(draft=False)
+        self.owner.replies["consult-0-1"]["result"] = 1
+        self.team.state("open")
+        self.assertEqual(self.sql("SELECT count(*) FROM task"), [(0,)])
+        self.owner.hold.add("consult-0-2")
+        self.propose("Previous activation")
+        self.team.until(lambda r: "consult-0-2" in r["pending"])
+        self.click("home")
+        self.click("phases")
+        self.click("manual")
+        self.click("auto", "1")
+        self.click("home")
+        self.owner.replies["consult-0-2"]["result"] = 2
+        self.team.state("open")
+        self.assertEqual(self.sql("SELECT count(*) FROM task"), [(0,)])
+        self.click("workflow")
+        self.click("waiting")
+        self.click("inbox")
+        for number in ("1", "2"):
+            self.click("letter", number)
+            self.assertIn("allow", self.offers())
+            self.click("inbox")
+
+    def test_pause_or_settings_changes_retire_standing_approval(self):
+        self.free()
+        self.automatic(draft=False)
+        self.click("pause")
+        self.click("resume")
+        self.assertIn("Auto-accept off", str(self.team.view()))
+        self.automatic(draft=False)
+        self.owner.hold.add("consult-0-1")
+        self.propose("Preserve approved checks")
+        self.team.until(lambda r: "consult-0-1" in r["pending"])
+        self.click("home")
+        self.click("designer")
+        self.click("catalog")
+        self.click("default", "none")
+        self.click("default", "docs")
+        self.click("home")
+        self.assertIn("Auto-accept off", str(self.team.view()))
+        self.owner.replies["consult-0-1"]["result"] = 1
+        self.team.state("open")
+        self.assertFalse(self.sql("SELECT * FROM task"))
+
+    def test_owner_can_pause_empty_draft_before_pending_lead_decision(self):
+        self.automatic()
+        self.owner.hold.add("consult-0-1")
+        self.propose("Await a decision")
+        self.team.until(lambda r: "consult-0-1" in r["pending"])
+        self.click("home")
+        self.click("phases")
+        self.click("pause")
+        self.owner.replies["consult-0-1"]["result"] = 1
+        self.team.step()
+        self.click("resume")
+        self.assertIn("auto", self.offers())
+        self.click("home")
+        self.assertIn("Auto-accept off", str(self.team.view()))
+        self.assertTrue(self.team.step()["idle"])
+        self.assertFalse(self.sql("SELECT * FROM task"))
+
+    def test_auto_accept_only_for_additions_and_no_late_sweep_after_stale_or_invalid_result(self):
+        self.click("add", "Older draft")
+        self.click("phases")
+        self.click("extend", "Stream")
+        self.automatic("2")
+        self.click("approve")
+        self.owner.votes["consult-0-1"] = 3
+        self.propose("Invalid numeric choice")
+        self.team.state("open")
+        self.click("inbox")
+        self.click("assess", "1")
+        self.team.state("open")
+        self.assertIn("allow", self.offers())
+        self.assertEqual(self.task(1)["pipeline"], "docs")
+        self.click("home")
+        self.propose("Stale after another owner addition")
+        self.click("home")
+        self.click("append", "Original request number taken")
+        self.team.state("open")
+        self.assertEqual(self.sql("SELECT count(*) FROM task"), [(2,)])
+        self.assertNotIn("work-2-1", self.owner.requests)
+
+    def test_auto_accept_counts_every_start_and_send_including_the_consultation(self):
+        with patch.object(w, "EFFECTS", 5):
+            self.automatic()
+            self.click("workflow")
+            self.click("operations")
+            self.click("inbox")
+            self.click("propose", "Needs six effects", status="refused")
+            self.assertFalse(self.owner.requests)
+        with patch.object(w, "EFFECTS", 6):
+            self.click("propose", "Exactly six effects")
+            self.assertEqual(self.team.state("open")["effects"], 6)
+            self.click("home")
+            self.assertNotIn("append", self.offers())
+
+    def test_auto_accept_rechecks_remaining_budget_at_receipt(self):
+        self.free()
+        self.automatic(draft=False)
+        self.owner.hold.add("consult-0-1")
+        self.propose("New work")
+        self.team.until(lambda r: "consult-0-1" in r["pending"])
+        self.owner.replies["consult-0-1"]["result"] = 1
+        with patch.object(w, "EFFECTS", 5):
+            self.team.state("open")
+        for _ in range(3):
+            self.team.step()
+        self.assertFalse(self.sql("SELECT * FROM task"))
+        self.assertIn("allow", self.offers())
 
     def test_explicit_intake_stale_offers_restart_and_drain(self):
         self.assertNotIn("approve", self.offers())

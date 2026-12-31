@@ -1,0 +1,263 @@
+# Run an approved build and its tests
+
+Use [runner.py](runner.py) from a trusted source operator for a WhiteWh
+build stage. It builds one artifact, tests it and sends a verdict for
+the exact build ticket. The provider sees only the ticket, verdict and
+evidence digest. A pass lets the lead review the task. A failure follows
+the team's correction and attempt policy.
+
+Use Linux with Python 3.11+, Git, Bubblewrap at `/usr/bin/bwrap` and working
+unprivileged user namespaces. Keep the operator directory private. Review
+the local kit, source, recipe, system tools and OS libraries before use.
+Run only code you trust to use the chosen resources. Never put secrets in
+the project, command arguments, suite names or outputs. Install only the
+provider in Zerus. Leave this companion on the operator computer.
+
+## Write the recipe
+
+Save a JSON file you own outside the checkout and the operator directory.
+Keep it in a private folder. Do not copy commands from a task, a member
+message or an unreviewed repository. Here is a recipe for a project with
+`sum.c` that prints `9455` and a newline.
+
+```json
+{
+  "version": 1,
+  "cacheSeconds": 0,
+  "build": {
+    "argv": ["/usr/bin/cc", "sum.c", "-o", "/tmp/program"],
+    "output": "program",
+    "seconds": 15,
+    "memoryMiB": 512
+  },
+  "suites": [
+    {
+      "name": "arithmetic",
+      "paths": ["sum.c", "include/"],
+      "argv": ["/artifact"],
+      "stdoutSha256": "b952b8fce3a53e3f044b151f151ee15d05c5f08cf1aec73bc797ea579df97b53",
+      "seconds": 5,
+      "memoryMiB": 128
+    }
+  ]
+}
+```
+
+Each command starts in the read-only snapshot at `/src`. The build writes
+one regular, nonempty file named by `output` under its private `/tmp`. Each
+test gets those bytes read-only at `/artifact`, with a new empty scratch
+area. A suite may execute the artifact or run a test such as
+`["/usr/bin/python3", "-ISB", "tests/check.py"]` that reads it.
+
+* Specify one build and 1–8 named suites. Supported entry points are
+  `/usr/bin/` tools `python3`, `cc`, `gcc`, `c++`, `g++`, `clang`, `clang++`,
+  `rustc` and `node`, plus `/artifact` for tests. Arguments are literal.
+  Tools must already be installed with a compatible system runtime.
+* Use 1–300 seconds of wall time and 64–2048 MiB of address space per
+  process. Each sandbox has 64 MiB of scratch. The artifact limit is
+  16 MiB and the stdout limit is 1 MiB per command. The first failure,
+  crash, timeout or wrong output fails the gate. There is no automatic
+  retry. These limits do not provide a machine-wide memory quota.
+* A zero exit is required. Add `sha256` to the build to check the artifact
+  against a known digest. Add `stdoutSha256` to a suite to check exact stdout
+  bytes including newlines. Both pins are optional when caching is off.
+
+## Choose inputs and approve
+
+1. Compare the ticket, task and attempt in the operator's `build` report
+   with **Workflow → Waiting for you**. Set `TICKET` to that ticket.
+   Set `OPERATOR`, `REPO` and `RECIPE` to canonical absolute paths and
+   `HEAD_ID` to the independently reviewed full commit ID at HEAD.
+2. Select `--full` to measure all suites from scratch. To select affected
+   suites, replace it with `--base "$BASE_ID"` using a full ancestor commit
+   ID. Exact file names and directory prefixes ending in `/` match the
+   changed paths, including deletions and both sides of renames. Unknown
+   paths or an empty change set require a new selection. Review the map
+   for indirect dependencies.
+3. For shared folders append one `--file relative/path` per selected working
+   file to the Bash array below. The [snapshot rules](workspace.md) apply.
+   The runner takes each selected file in full and includes it in the test
+   selection. Every other path and executable bit comes from HEAD.
+
+If the pipeline includes `land`, use `--full` with no working files.
+The runner refuses affected-only or overlaid inputs for that pipeline.
+
+```bash
+inputs=(--operator "$OPERATOR" --ticket "$TICKET"
+        --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE" --full)
+python3 -IB examples/whitewh/runner.py plan "${inputs[@]}"
+```
+
+Check the installation, project, generation, task, attempt, HEAD, tree,
+snapshot digest, working-file count and hashes, recipe digest, selected
+steps, budgets, output and any proposed reuse. Compare `recipeSha256`
+with `sha256sum -- "$RECIPE"`. Set `SCOPE` to the reviewed `scopeSha256`.
+
+```bash
+python3 -IB examples/whitewh/runner.py run "${inputs[@]}" --scope "$SCOPE"
+```
+
+Require both `status: applied` and `receipt.verdict: pass`. Exit 0 means a
+plan or an applied pass, 1 means another recorded state and 2 means the
+operation could not complete. Missing tools are named before reservation.
+There is no installer and no fallback to direct execution. Resume the
+normal operator loop after an applied verdict.
+
+## Limit simultaneous jobs on one computer
+
+Operators running as the same Linux user can share a local slot pool.
+Choose an absolute path for a **new, dedicated directory** in private
+storage outside Git checkouts. Use a local filesystem supporting Linux
+`flock` on files and directories. To create a pool with four slots once,
+run
+
+```bash
+(umask 077 && mkdir -m 700 -- "$POOL" && printf '4\n' > "$POOL/capacity")
+```
+
+Append these options to the `inputs` array **before** planning and use
+the identical array for the reviewed run.
+
+```bash
+inputs+=(--pool "$POOL" --slots 2 --wait 60)
+```
+
+* The private `capacity` file holds an integer from 1 to 32 and a newline.
+  Leave the folder, file and reservation markers untouched while in use.
+  To resize, drain all jobs, change the file and review fresh plans.
+* Each job requests 1 slot by default, up to the whole pool. The runner
+  takes all requested slots together. `--wait` is an integer from 0 to 300
+  seconds. The default 0 tries once. Omit all three options to run
+  independently. Slots are cooperative weights, with no CPU or memory
+  enforcement beyond the existing sandbox limits.
+* Review `scope.resource` for the pool identity, capacity, count and wait.
+  Planning never joins a queue. Up to 64 active and waiting jobs share a
+  pool. Registered jobs go in order, so a large request at the front
+  may leave some slots idle while earlier jobs finish.
+* Waiting holds no operator lock and reserves no build ticket.
+  `resource_busy` or `resource_queue_full` stops before admission. On
+  obtaining slots the runner rechecks the proposal, source, recipe,
+  tools, gate and cache offers. Slots cover the run through notification.
+  The receipt records `resourceWaitMs`. Suite timeouts remain separate.
+* On exit or process death Linux releases the marker lock. The next
+  participant removes abandoned markers. A suspended holder still owns
+  its slots. Recover an interrupted build by its original ticket as usual.
+  Loss of a slot never authorizes another build or notification.
+
+Trusted Python callers can preview `runner.pool_info(pool, count=2, wait=60)`
+with a `pathlib.Path`, or use `with runner.slots(pool, count=2, wait=60) as lease:`
+around other local work. The lease adds `waitedMs` to the preview. Keep
+operator locks outside the wait and avoid forking while holding slots.
+For a runner job set `Job(..., pool=pool, slots=2, wait=60)` directly.
+An optional `runner.run(..., authorize=check)` calls the trusted zero-argument
+check once immediately before reservation, after any wait. Raise to refuse.
+
+## Reuse across worktrees
+
+The recipe above keeps both caches off. Enable at most one mode for
+deterministic work. Full runs always rebuild and run every suite.
+
+| Recipe fields | What an affected run can reuse | What runs on a hit |
+|---|---|---|
+| `cacheSeconds: 0` with no `buildCacheSeconds` | Nothing | Build and selected suites |
+| `cacheSeconds: 0`, `buildCacheSeconds: 1800` | The single pinned artifact | Every selected suite |
+| `cacheSeconds: 1800` with no `buildCacheSeconds` | A passing verdict for the same ordered steps | No project command |
+
+### Share a built artifact
+
+1. Verify the exact output from a trusted build. Set `build.sha256` to
+   the reviewed 64-character lowercase SHA-256 digest. Add
+   `"buildCacheSeconds": 1800` beside `"cacheSeconds": 0`. Keep that
+   same recipe for both worktrees. A suite's stdout pin remains optional.
+2. Plan and approve an affected run with `--base "$BASE_ID"` and no
+   `--file`. A successful build and tests populate the cache. Only an
+   applied pass can supply an artifact. Runs with working files and full
+   runs bypass artifact storage.
+3. For a new ticket, select a second linked worktree at the **same
+   commit**, adjust the base if needed, and plan again. Inspect
+   `scope.buildReuse` for the original ticket, evidence digest, time,
+   artifact size and SHA-256. A null value means no build hit. Approve
+   this new scope independently. On a hit the first receipt step is
+   `{"name":"build","state":"reused"}`. Each selected test still runs
+   in its own sandbox and a failure still fails the gate.
+
+The key covers the private operator, installation, generation, project,
+program, common Git directory identity, HEAD, tree, complete snapshot,
+recipe bytes, runner and tool environment. A separate clone misses even
+at the same commit. The input file map can select different suites
+provided the tool environment is unchanged. This saves the complete
+build step for identical inputs. It cannot reuse individual compiler
+objects across source changes.
+
+Choose a lifetime of 1–86400 seconds, long enough for the original run
+and later tests. Hits never extend it. The operator verifies the bytes
+against the approved pin and original receipt during planning, admission
+and final checks. A changed hit cannot silently switch to a different
+build. Use `--fresh` on both plan and run to force a new measurement.
+For artifact caching, the reservation retires the old matching entry.
+A successful affected run can then populate it again.
+
+**Storage is private and persistent.** Up to four artifacts of 16 MiB
+each live in a separate table of the operator's `operator.db`. Treat
+backups as containing the same data. The oldest entry is evicted first.
+Expiry stops reuse. Bytes can remain until replacement or clearing.
+With the runner idle, clear the operator's artifact cache using
+
+```bash
+python3 -IB examples/whitewh/runner.py clear-build-cache --operator "$OPERATOR"
+```
+
+Clearing leaves approvals, receipts and the notification journal intact.
+It does not guarantee secure erasure. If the cache changes or expires
+during an admitted run, inspect its status before taking further action.
+
+### Reuse a verdict
+
+Pin the build digest and every suite's stdout digest. Set `cacheSeconds`
+to 1–86400 and omit `buildCacheSeconds`. An affected run may use the
+latest matching applied pass from the same generation and Git repository,
+including another linked worktree. The complete snapshot, recipe, tools,
+runner and ordered step selection must match. This mode retains evidence
+only. `scope.reuse` identifies the original ticket and evidence digest.
+The new receipt has an empty step list. Use `--fresh` to measure again.
+
+## Isolation
+
+Tool identity includes direct executable hashes, kernel, machine
+architecture and system directory identities. It cannot certify every
+transitive library. Use `--fresh` after runtime changes.
+
+Each command uses a new offline Bubblewrap namespace with an empty home,
+fixed environment, private temporary filesystem, selected executables
+and read-only OS library and compiler directories. No user home, original
+checkout, operator state, credential environment or network is shared.
+The runner discards stderr, raw stdout and temporary sources. Only the
+explicit artifact cache retains build output. Test sandboxes receive
+one verified copy at `/artifact` and cannot see the cache.
+Receipts keep approved labels, digests, limits, outcomes and timings.
+
+## Recover after interruption
+
+```bash
+python3 -IB examples/whitewh/runner.py status --operator "$OPERATOR" --ticket "$TICKET"
+python3 -IB examples/whitewh/runner.py recover --operator "$OPERATOR" --ticket "$TICKET"
+```
+
+The runner and source archive companion share the ticket exclusion check.
+Only one attempt may reserve it. The operator writes an immutable approval
+record before project execution and a separate receipt before notification.
+`missing` means this runner has no reservation. `unconfirmed` needs manual
+inspection. `unknown` allows only lookup of the admitted notification's
+original outcome. `stale` and `refused` are terminal. Recovery never builds,
+retests or initiates a fresh delivery.
+
+Trusted callers holding the operator lock can call
+`runner.verified(host, ticket)` to read an applied pass after journal,
+generation and evidence checks. It returns `installation`, `project`,
+`generation`, `program`, `ticket`, `task`, `attempt`, `repository`, `head`,
+`tree`, `selected` (working-file count), `full`, `snapshotSha256`,
+`recipeSha256`, `artifactSha256` and `evidenceSha256`. Task acceptance and
+permission to land remain separate decisions.
+
+Run the disposable fixtures from the kit root with
+`ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -p test_runner.py -v`.

@@ -3,6 +3,9 @@ import { catalog, visitCandidates } from "../store/catalog";
 import { machineCards } from "../store/machines";
 import type { Session } from "../ui/sessions/types";
 
+export const sessionTargetLimit = 16;
+export const sessionOwnerLimit = 4;
+
 export type Placement = { agent: "codex" | "claude"; computer: string; name?: string };
 export type SelectedSession = { launch_id: string; session_id: string; run_id: string; conversation_id: string };
 export type SessionTarget = Placement & { machine?: string; folder?: string; account?: string; selected?: SelectedSession };
@@ -65,7 +68,7 @@ export function providerAccounts(computer: string, agent: Placement["agent"]) {
 // Recheck at submission. An SSH alias may have moved while the form was open.
 // The native owner verifies identity and binds the actual working folder.
 export function checkedTargets(rows: SessionTarget[], count: number): SessionTarget[] | undefined {
-  if (!Array.isArray(rows) || rows.length !== count || count < 1 || count > 4) return;
+  if (!Array.isArray(rows) || rows.length !== count || count < 1 || count > sessionTargetLimit) return;
   const checked: SessionTarget[] = [];
   for (const row of rows) {
     if (!validPlacement(row)) return;
@@ -89,5 +92,6 @@ export function checkedTargets(rows: SessionTarget[], count: number): SessionTar
       checked.push({ ...identity, machine, folder });
     }
   }
+  if (new Set(checked.map(row => row.computer)).size > sessionOwnerLimit) return;
   return checked;
 }

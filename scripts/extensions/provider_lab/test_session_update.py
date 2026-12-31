@@ -202,6 +202,24 @@ class Updates(unittest.TestCase):
         h.pump()
         self.assertEqual(update.resume(h), "active")
 
+    def test_full_size_migrator_and_reverse_preserve_state_and_slots(self):
+        h = self.install()
+        h.state_dir.mkdir(exist_ok=True)
+        (h.state_dir / "checkpoint").write_text('{"seen":[1,2]}')
+        original, targets = h.generation, list(h.targets)
+        self.two.write_text(V2.ljust(524289))
+        with self.assertRaisesRegex(update.ProtocolError, "unapproved fixture"):
+            update.upgrade(h, self.two, digest(self.two), schema=2)
+        self.assertEqual(h.generation, original)
+        self.assertFalse(update.pending(h))
+        self.two.write_text(V2.ljust(524288))
+        self.assertEqual(update.upgrade(h, self.two, digest(self.two), schema=2), "active")
+        self.assertEqual(json.loads((h.state_dir / "checkpoint").read_bytes()), {"values": [1, 2]})
+        self.assertEqual(list(h.targets), targets)
+        self.assertEqual(update.rollback(h, digest(self.one)), "active")
+        self.assertEqual(json.loads((h.state_dir / "checkpoint").read_bytes()), {"seen": [1, 2]})
+        self.assertEqual(list(h.targets), targets)
+
     def test_pending_upgrade_and_rollback_preserve_receipts_slots_and_budget(self):
         h = self.install()
         stale = self.reopen()

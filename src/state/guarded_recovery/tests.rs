@@ -595,3 +595,21 @@ fn recovery_fixture() {
         b"kept original binding"
     );
 }
+
+#[test]
+fn equal_metadata_cannot_hide_a_difference_past_the_first_buffer() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = crate::platform::canonical(temp.path())
+        .unwrap()
+        .join("receipt.json");
+    let mut data = vec![b'a'; 8193];
+    fs::write(&path, &data).unwrap();
+    let mut held = Original::read_existing(&path, 16384).unwrap().unwrap();
+    held.verify().unwrap();
+    data[8192] = b'b';
+    fs::write(&path, &data).unwrap();
+    // Model the colliding metadata on every filesystem, keeping the old bytes.
+    let now = version(held.file().unwrap()).unwrap();
+    Arc::get_mut(&mut held.0).unwrap().version = Some(now);
+    assert!(held.verify().is_err());
+}
