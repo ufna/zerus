@@ -350,9 +350,12 @@ class WorkroomDesktop(unittest.TestCase):
         self.test = terminals.SessionHost()
         self.addCleanup(self.test.doCleanups)
         answer = '''
-    assert agent == "codex" and item.startswith(("Do task #", "Review #"))
-    event("UserPromptSubmit", prompt=text, require_success=True)
-    prompt()
+    assert item.startswith(("Do task #", "Review #"))
+    if agent == "codex":
+        event("UserPromptSubmit", prompt=text, require_success=True)
+        prompt()
+    else:
+        assert agent == "claude" and item.startswith("Review #")
     if "Hold for revocation" in item:
         (home / "holding").touch()
         deadline = time.monotonic() + 20
@@ -407,6 +410,49 @@ class WorkroomDesktop(unittest.TestCase):
             if time.monotonic() >= deadline:
                 self.fail(f"Workroom timed out. Last view {self.display('view', **self.page)['view']!r}")
             time.sleep(.05)
+
+    def test_ordered_agents_and_saved_dependencies(self):
+        source = test_pause.REPO / "examples/workroom/workroom.py"
+        ready, = self.request("add", source=source.read_text())["providers"]
+        package = ready["id"]
+        self.page = dict(provider=package, surface="page", selection=None)
+        folder = self.fixture.project
+        info = folder.stat()
+        slots = [dict(computer="", agent=agent, folder=str(folder),
+                      device=str(info.st_dev), inode=str(info.st_ino))
+                 for agent in ("codex", "codex", "claude")]
+        active, = self.request("enable", id=package, generation=ready["generation"],
+                               digest=ready["digest"], scope=dict(targets=slots))["providers"]
+        self.assertEqual(active["session"]["placements"],
+                         [dict(computer="", agent=slot["agent"]) for slot in slots])
+        pin = dict(id=package, generation=active["generation"])
+        for title in ("Prepare text", "Prepare examples", "Combine both"):
+            self.click("add", value=title)
+        for action in ("dependencies", "choose-3", "require-1", "require-2", "save-links"):
+            self.click(action)
+        self.assertEqual(self.display("view", **self.page)["view"]["graph"][-1]["after"],
+                         ["task-1", "task-2"])
+        self.assertFalse(self.test.admissions)
+        self.click("resume")
+        self.drive(pin, lambda tick: tick["idle"])
+        self.assertEqual(self.display("view", **self.page)["view"]["rows"][0]["value"],
+                         "3 of 3 accepted, 0 returned")
+        sends = [r["id"] for r in self.test.calls if r["op"] == "send"]
+        self.assertEqual(len(sends), 6)
+        for number in (1, 2):
+            self.assertLess(sends.index(f"review-{number}-1"), sends.index("work-3-1"))
+        group, = self.display("groups", provider=package)["groups"]
+        members = group["members"]
+        self.assertEqual(len({m["launch"] for m in members}), 3)
+        for action, (name, request, _) in zip(sends, self.test.sends, strict=True):
+            binding = self.fixture.binding(name)
+            index = 2 if action.startswith("review-") else int(action == "work-2-1")
+            self.assertEqual(binding["agent"], slots[index]["agent"])
+            self.assertEqual(binding["launch_id"], members[index]["launch"])
+            self.assertEqual(self.fixture.cli("receipt", self.test.lookups[request]),
+                             {"active": True, "status": "confirmed", "value": 1})
+        ended, = self.request("disable", **pin)["providers"]
+        self.assertEqual(ended["session"]["phase"], "ended")
 
     def test_dependent_tasks_member_tabs_and_stop_during_send(self):
         source = test_pause.REPO / "examples/workroom/workroom.py"

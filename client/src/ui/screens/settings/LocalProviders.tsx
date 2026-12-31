@@ -1,4 +1,4 @@
-import { For, Show, onCleanup } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { extensionsPaused } from "../../../extensions/diagnostics";
 import {
   canRemoveProvider, providerAction, providerLimit, providerRegistry, type InstalledProvider, type ProviderIssue,
@@ -7,6 +7,7 @@ import { openInstalledProvider } from "../../../extensions/providerWorkspace";
 import { tr, trNoop, uiLanguage } from "../../../i18n";
 import { Icon } from "../../lib/icons";
 import { ExtensionCard } from "./ExtensionCard";
+import { SessionPlacements, SessionSetup } from "./ProviderSessions";
 import { Group, Status } from "./ui";
 
 const { inventory, pending, issue } = providerRegistry;
@@ -28,6 +29,10 @@ function providerHint() {
 function providerError(reason: ProviderIssue) {
   switch (reason) {
     case "invalid": return tr("Choose a valid Zerus provider file (.py).");
+    case "destination": return tr("Check the selected computers and folders. A computer may be offline or may have changed.");
+    case "enrolling": return tr("Setup stopped before all computers confirmed access. Check their SSH connections and Zerus versions, then select Finish disabling.");
+    case "closing": return tr("New work has stopped. Reconnect any offline computers and select Finish disabling to close access everywhere.");
+    case "recovered": return tr("The change could not be confirmed directly. Check the refreshed access status before continuing.");
     case "duplicate": return tr("A provider with this ID is already installed.");
     case "limit": return tr("The file is too large or the provider limit has been reached.");
     case "stale": return tr("The provider changed. Refresh and review it again.");
@@ -95,10 +100,13 @@ export function LocalProviders(props: {
       const action = providerAction(item);
       const session = item.session;
       const key = localProviderKey(item);
+      const [editing, setEditing] = createSignal(false);
+      const cannotEnable = () => !!pending() || !inventory()?.available || extensionsPaused();
+      createEffect(() => { if (props.selected !== key) setEditing(false); });
       return <ExtensionCard kind="local-provider" id={item.id} title={item.name}
         location={session ? "provider.session/1" : "provider.view/1"}
         icon={<Icon name="layers" size={18} />}
-        summary={session ? tr("Codex sessions (%1)", session.targets) : <bdi dir="ltr">{item.id}</bdi>}
+        summary={session ? tr("Agent sessions (%1)", session.targets) : <bdi dir="ltr">{item.id}</bdi>}
         status={providerStatus(item)}
         tone={active() || session?.phase === "active" ? "active" :
           action === "disable" || session?.phase === "unavailable" ? "neutral" : "muted"}
@@ -108,9 +116,9 @@ export function LocalProviders(props: {
             <button type="button" class="btn small" disabled={!!pending()}
               onClick={() => current && !pending() && openInstalledProvider(item)}>{tr("Open")}</button>
           </Show>
-          <Show when={action}>{op =>
-            <button type="button" class="btn small" disabled={!!pending() || (op() === "enable" && (!inventory()?.available || extensionsPaused()))}
-              onClick={() => current && providerRegistry.change(op(), item)}>
+          <Show when={!editing() && action}>{op =>
+            <button type="button" class="btn small" disabled={op() === "enable" ? cannotEnable() : !!pending()}
+              onClick={() => current && !editing() && providerRegistry.change(op(), item)}>
               {op() === "enable" ? tr("Enable…") : item.enabled ? tr("Disable") : tr("Finish disabling")}
             </button>
           }</Show>
@@ -125,18 +133,36 @@ export function LocalProviders(props: {
             <p role="alert">{tr("Zerus cannot read the operation log. The provider may still have access.")}</p>
             <AccessHelp />
           </Show>
-          <p>{tr("This provider can start Codex sessions in one local folder you choose and send instructions to them. Agents use your default settings and account permissions.")}</p>
+          <Show when={access().placements}>{rows => <SessionPlacements rows={rows()} />}</Show>
+          <Show when={!access().placements && access().expires}>
+            <p>{tr("All sessions use Codex on this computer.")}</p>
+          </Show>
+          <p>{tr("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders.")}</p>
+          <p>{tr("Automatic account selection uses each computer’s settings and priorities at launch.")}</p>
           <p>{tr("One approval covers up to 128 starts and messages combined over 24 hours.")}</p>
+          <Show when={access().phase === "ready"}>
+            <Show when={editing()} fallback={<>
+              <p>{tr("By default, all sessions use Codex on this computer.")}</p>
+              <button type="button" class="btn small" disabled={cannotEnable()}
+                onClick={() => setEditing(true)}>{tr("Choose agents and computers")}</button>
+            </>}>
+              <SessionSetup item={item} disabled={cannotEnable()} cancel={() => setEditing(false)} />
+            </Show>
+          </Show>
           <Show when={access().phase === "active" && access().expires}>{stamp =>
             <p>{tr("Expires %1", new Date(stamp() * 1000).toLocaleString(uiLanguage()))}</p>
           }</Show>
-          <p>{tr("Disabling ends access. Agents keep running. Removing the provider keeps the session history and operation log.")}</p>
+          <p>{tr("Disabling stops new work. Existing sessions stay open. Removing the provider keeps session history and the operation log.")}</p>
+          <Show when={access().phase === "ready" || access().placements?.some(row => !!row.computer)}>
+            <p>{tr("Zerus does not copy files between computers. Each folder is separate unless you share it.")}</p>
+            <p>{tr("If a computer is offline, disabling stays pending. Reconnect it and select Finish disabling.")}</p>
+          </Show>
           <Show when={access().phase === "ended"}>
             <p>{tr("To start fresh, remove this provider and add its file again.")}</p>
           </Show>
         </>}</Show>
         <p>SHA-256 <code dir="ltr">{item.digest}</code></p>
-        <Show when={canRemoveProvider(item)}>
+        <Show when={!editing() && canRemoveProvider(item)}>
           <div class="set-actions">
             <button type="button" class="btn small" disabled={!!pending()}
               onClick={() => current && providerRegistry.change("remove", item)}>{tr("Remove…")}</button>

@@ -32,28 +32,47 @@ class Installed(unittest.TestCase):
         self.root = home / "registry"
         self.scope = dict(folder=str(home), device=str(home.stat().st_dev), inode=str(home.stat().st_ino))
         self.machine = str(uuid.uuid4())
+        self.local = dict(self.scope, agent="claude", computer="", account="local-claude")
+        self.peer = dict(machine=str(uuid.uuid4()), agent="codex", computer="mac", folder="/peer/work")
+        self.plan = [dict(self.peer, agent="claude", account="peer.account"), self.local, self.peer]
         mocks = ExitStack()
         self.addCleanup(mocks.close)
         mocks.enter_context(patch.object(manager, "_local", return_value=self.machine))
-        self.calls = []
-        mocks.enter_context(patch.object(manager.Host, "_grant", self.grant))
-        mocks.enter_context(patch.object(manager.Host, "_provider", self.owner))
-        mocks.enter_context(patch.object(manager.Host, "_run", side_effect=AssertionError("unexpected CLI")))
+        self.calls, self.routes, self.grants, self.failures = [], [], {}, set()
+        mocks.enter_context(patch.object(manager.Host, "_run", autospec=True, side_effect=self.cli))
 
-    def grant(self, row):
-        self.calls.append("authorize")
-        self.assertEqual(row["machine"], self.machine)
-        grant = json.loads(row["approval"])
-        self.assertEqual((grant["limit"], len(grant["slots"])), (128, 3))
-        # Use the actual prepared record. Registration is still enrolling.
-        with closing(manager.Host(self.path(grant["package"]), cli="/unused")) as host, host.db:
-            host.db.execute("UPDATE owners SET attempted=1,grant_id=?", (str(uuid.uuid4()),))
-
-    def owner(self, machine, op, data):
-        self.assertEqual(machine, self.machine)
+    def cli(self, host, argv, stdin):
+        if argv[-1] == "version":
+            return b"hgs"
+        if argv[-2] == "caller":
+            return b'{"status":"verified"}'
+        if argv[-1].endswith("--describe"):
+            return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+        if argv[0] == "/usr/bin/ssh":
+            self.assertIn("-oStrictHostKeyChecking=yes", argv)
+            route, op = argv[-2], argv[-1].split()[-2]
+        else:
+            self.assertEqual(argv[0], "/unused")
+            route, op = "", argv[-2]
+        body = json.loads(stdin)
+        self.assertNotIn(body["key"], " ".join(argv))
         self.calls.append(op)
-        if op == "revoke":
-            return {"status": "revoked"}
+        self.routes.append((route, op))
+        if op == "authorize":
+            self.assertEqual(body["owner"], self.peer["machine"] if route else self.machine)
+            if route:
+                self.assertIn(body["owner"], argv[-1])
+            self.assertEqual(body["limit"], 128)
+            self.grants[host.generation, route] = body
+        elif op in ("revoke", "close"):
+            self.assertEqual(host.cli_timeout, 15)
+            self.assertEqual(body["key"], self.grants[host.generation, route]["key"])
+        if (route, op) in self.failures:
+            raise TimeoutError("link down")
+        if op == "authorize":
+            return manager._bytes(dict(owner=body["owner"], key=body["key"], grant=str(uuid.uuid4())))
+        if op in ("revoke", "close"):
+            return b'{"status":"revoked"}'
         self.fail(f"unexpected operation {op}")
 
     def request(self, op, **args):
@@ -72,6 +91,12 @@ class Installed(unittest.TestCase):
     def change(self, row, op):
         fields = dict(scope=self.scope, digest=row["digest"]) if op == "enable" else {}
         return self.request(op, id=row["id"], generation=row["generation"], **fields)["providers"]
+
+    def configure(self, row, targets):
+        with patch.object(manager.desktop._Program, "invoke", return_value=({}, {})), \
+                patch.object(manager.views, "validate"):
+            return self.request("enable", id=row["id"], generation=row["generation"],
+                                digest=row["digest"], scope=dict(targets=targets))["providers"][0]
 
     def test_reserved_labels_and_unknown_authority_are_refused_before_import(self):
         for name in ("studio.workroom", "zerus.abc", "review.x", "p.0x", "a.x-", "a." + "a" * 41):
@@ -97,6 +122,222 @@ class Installed(unittest.TestCase):
             self.request("enable", id=row["id"], generation=row["generation"], digest=row["digest"])
         self.assertFalse(self.calls)
         self.assertEqual(self.request("display", request=dict(op="list")), {"providers": []})
+
+    def test_older_operator_cannot_refund_shared_capacity_or_block_disable(self):
+        active = self.configure(self.add(), self.plan)
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host, \
+                closing(manager.sqlite3.connect(":memory:")) as saved:
+            host.db.backup(saved)
+            port = host.connect(host.generation)
+            targets = port({"op": "targets"})["targets"]
+            port(dict(op="start", id="one", target=targets[0]))
+            with patch.object(manager.Host, "pump", side_effect=RuntimeError("lost response")):
+                with self.assertRaisesRegex(RuntimeError, "lost response"):
+                    self.change_tick(active)
+            self.assertEqual(self.request("list"), {"providers": [active]})
+            with host.db:
+                host.db.execute("UPDATE effects SET target=? WHERE id='one'", (targets[1],))
+            with self.assertRaisesRegex(manager.Failure, "stale"):
+                self.change_tick(active)
+            saved.backup(host.db)
+            with self.assertRaisesRegex(manager.Failure, "stale"):
+                self.change_tick(active)
+            # Changing owners while restoring the same count is also stale.
+            port(dict(op="start", id="two", target=targets[1]))
+            with self.assertRaisesRegex(manager.Failure, "stale"):
+                self.change_tick(active)
+        self.assertEqual(self.calls, ["authorize", "authorize"])
+        pending, = self.request("list")["providers"]
+        self.assertEqual(pending["session"]["phase"], "closing")
+        ended, = self.change(pending, "disable")
+        self.assertEqual(ended["session"]["phase"], "ended")
+        self.assertEqual(self.calls.count("revoke"), 2)
+        self.assertEqual(self.change(ended, "remove"), [])
+
+    def test_pre_authorize_snapshot_still_closes_each_previously_contacted_owner(self):
+        active = self.configure(self.add(), self.plan)
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host, host.db:
+            host.db.execute("UPDATE installation SET state='enrolling'")
+            host.db.execute("UPDATE owners SET attempted=0,grant_id=NULL")
+        pending, = self.request("list")["providers"]
+        ended, = self.change(pending, "disable")
+        self.assertEqual(ended["session"]["phase"], "ended")
+        self.assertEqual(self.routes[-2:], [("mac", "close"), ("", "close")])
+
+    def test_restoring_active_journal_cannot_undo_partial_revoke(self):
+        active = self.configure(self.add(), self.plan)
+        self.failures.add(("mac", "revoke"))
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host, \
+                closing(manager.sqlite3.connect(":memory:")) as saved:
+            host.db.backup(saved)
+            with self.assertRaises(TimeoutError):
+                self.change(active, "disable")
+            saved.backup(host.db)
+        with self.assertRaisesRegex(manager.Failure, "stale"):
+            self.change_tick(active)
+        pending, = self.request("list")["providers"]
+        self.assertEqual(pending["session"]["phase"], "closing")
+        self.failures.clear()
+        ended, = self.change(pending, "disable")
+        self.assertEqual(ended["session"]["phase"], "ended")
+
+    def test_missing_checkpoint_blocks_active_work_but_preserves_revocation(self):
+        active = self.configure(self.add(), self.plan)
+        with manager.desktop._store(self.root, False) as db, db:
+            db.execute("DROP TABLE session_reservations")
+        with self.assertRaisesRegex(manager.Failure, "stale"):
+            self.change_tick(active)
+        pending, = self.request("list")["providers"]
+        ended, = self.change(pending, "disable")
+        self.assertEqual(self.routes[-2:], [("mac", "revoke"), ("", "revoke")])
+        self.assertEqual(self.change(ended, "remove"), [])
+
+    def test_explicit_destinations_preserve_order_and_share_one_budget(self):
+        active = self.configure(self.add(), self.plan)
+        self.assertTrue(active["enabled"])
+        self.assertEqual(active["session"]["placements"],
+                         [dict(agent=p["agent"], computer=p["computer"]) for p in self.plan])
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        self.assertEqual(self.request("display", request=dict(op="list")), {"providers": [active["id"]]})
+        remote, local = self.grants.values()
+        for secret in (remote["key"], local["key"], self.machine, self.peer["machine"], self.scope["folder"],
+                       self.peer["folder"], "local-claude", "peer.account"):
+            self.assertNotIn(secret, json.dumps(active))
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            port = host.connect(host.generation)
+            targets = port({"op": "targets"})["targets"]
+            self.assertEqual(len(set(targets)), 3)
+            self.assertEqual(local["slots"], [dict(target=targets[1], slot=0, agent="claude", account="local-claude",
+                             folder=self.scope["folder"], expected_directory=[int(self.scope["device"]),
+                                                                             int(self.scope["inode"])])])
+            self.assertEqual(remote["slots"], [
+                dict(target=targets[0], slot=0, agent="claude", folder="/peer/work", account="peer.account"),
+                dict(target=targets[2], slot=0, agent="codex", folder="/peer/work")])
+            self.assertEqual(remote["expires"], local["expires"])
+            self.assertEqual(remote["expires"], active["session"]["expires"])
+            for n, target in enumerate(targets):
+                self.assertEqual(port(dict(op="start", id=str(n), target=target)), {"status": "unknown"})
+            self.assertEqual(port(dict(op="start", id="repeat", target=targets[0]))["reason"], "limit")
+            # Simulate confirmed launches and settled sends without any CLI.
+            with host.db:
+                host.db.execute("UPDATE effects SET state='confirmed'")
+            handles = [r[0] for r in host.db.execute("SELECT handle FROM effects ORDER BY seq")]
+            for n in range(125):
+                self.assertEqual(port(dict(op="send", id=str(n + 3), session=handles[n % 3], text="ok")),
+                                 {"status": "unknown"})
+                with host.db:
+                    host.db.execute("UPDATE effects SET state='confirmed',result=1 WHERE op='send'")
+            for handle in handles:
+                self.assertEqual(port(dict(op="send", id="spent", session=handle, text="ok"))["reason"], "limit")
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        stopped, = self.change(active, "disable")
+        self.assertEqual(stopped["session"]["placements"], active["session"]["placements"])
+        self.assertEqual(self.change(stopped, "remove"), [])
+
+    def test_invalid_or_inconsistent_destinations_never_contact_an_owner(self):
+        row = self.add()
+        peer = self.peer
+        wrong = [None, dict(peer, agent="other"), dict(peer, inode="123"), dict(peer, machine=self.machine),
+                 dict(peer, machine=uuid.uuid4().hex), dict(peer, machine=str(uuid.UUID(int=0))),
+                 dict(peer, computer="elsewhere"), dict(peer, machine=str(uuid.uuid4())),
+                 dict(peer, computer="MAC", machine=str(uuid.uuid4())), dict(peer, folder="/different"),
+                 dict(self.local, inode="0"), dict(self.local, machine=self.machine),
+                 dict(self.local, account=None), dict(self.local, account="a" * 129), dict(peer, account="-bash")]
+        wrong += [dict(peer, computer=s) for s in ("-oProxy", "guest@mac", "@mac", "m ac", "m/a", "a" * 64)]
+        wrong += [dict(peer, folder=s) for s in ("", "/", "relative", "//peer", "/peer/", "/peer//work",
+                 "/./peer", "/peer/../work", "/peer\n", "/peer\u200b", "/peer\u202e", "/peer ", "/" + "я"*512)]
+        for plan in [None, [], self.plan[:2], self.plan * 2] + [[peer, self.local, x] for x in wrong]:
+            with self.subTest(plan=plan), self.assertRaises(manager.Failure):
+                self.configure(row, plan)
+        self.assertEqual(self.request("list"), {"providers": [row]})
+        self.assertFalse(self.calls)
+
+    def test_lost_first_revoke_still_fences_other_owners_and_retries_only_missing(self):
+        active = self.configure(self.add(), self.plan)
+        self.failures.add(("mac", "revoke"))
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            port = host.connect(host.generation)
+            first = port({"op": "targets"})["targets"][0]
+            with self.assertRaises(TimeoutError):
+                self.change(active, "disable")
+            self.assertEqual(self.routes[-2:], [("mac", "revoke"), ("", "revoke")])
+            self.assertEqual(port(dict(op="start", id="1", target=first))["reason"], "inactive")
+            with self.assertRaisesRegex(manager.Failure, "stale"):
+                self.change_tick(active)
+        closing_row, = self.request("list")["providers"]
+        self.assertEqual(closing_row["session"]["phase"], "closing")
+        self.assertEqual(closing_row["session"]["placements"], active["session"]["placements"])
+        self.failures.clear()
+        closed, = self.change(closing_row, "disable")
+        self.assertEqual(self.routes[-1], ("mac", "revoke"))
+        self.assertEqual(self.calls.count("revoke"), 3)
+        self.assertEqual(closed["session"]["phase"], "ended")
+
+    def test_partial_enrollment_closes_the_uncertain_grant_without_authorizing_again(self):
+        self.failures.add(("", "authorize"))
+        with self.assertRaises(TimeoutError):
+            self.configure(self.add(), self.plan)
+        pending, = self.request("list")["providers"]
+        self.assertEqual(pending["session"]["phase"], "enrolling")
+        self.assertFalse(pending["enabled"])
+        with self.assertRaisesRegex(manager.Failure, "stale"):
+            self.configure(pending, self.plan)
+        closed, = self.change(pending, "disable")
+        self.assertEqual(closed["session"]["phase"], "ended")
+        self.assertEqual(self.routes, [("mac", "authorize"), ("", "authorize"), ("mac", "revoke"), ("", "close")])
+
+    def test_remote_only_never_stats_a_peer_path(self):
+        with patch.object(manager, "_folder", side_effect=AssertionError("unexpected local directory")):
+            row = self.configure(self.add(), [self.peer] * 3)
+            self.assertTrue(row["enabled"])
+            self.assertEqual(self.routes, [("mac", "authorize")])
+            self.assertEqual(self.change(row, "disable")[0]["session"]["phase"], "ended")
+
+    def test_interrupted_removal_finishes_without_owner_credentials(self):
+        active = self.configure(self.add(), self.plan)
+        stopped, = self.change(active, "disable")
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            host.remove()  # Simulate interruption before the registry commits deletion.
+        self.assertEqual(self.change(stopped, "remove"), [])
+        self.assertEqual(self.calls, ["authorize", "authorize", "revoke", "revoke"])
+
+    def test_operator_rewrites_cannot_change_the_registered_approval(self):
+        active = self.configure(self.add(), self.plan)
+
+        def refused():
+            unavailable, = self.request("list")["providers"]
+            self.assertEqual(unavailable["session"]["phase"], "unavailable")
+            self.assertNotIn("placements", unavailable["session"])
+            with self.assertRaisesRegex(manager.Failure, "store"):
+                self.change_tick(active)
+            self.assertEqual(self.calls, ["authorize", "authorize"])
+
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host, \
+                closing(manager.sqlite3.connect(":memory:")) as saved:
+            db = host.db
+            db.backup(saved)
+            for change in ("UPDATE control SET scope_digest='changed'", "DELETE FROM control",
+                           "UPDATE installation SET budget=127", "UPDATE installation SET program=x'00'",
+                           "UPDATE owners SET alias='local' WHERE alias IS NULL", "UPDATE owners SET approval=NULL",
+                           "UPDATE owners SET grant_id=NULL", "DELETE FROM owners WHERE alias IS NULL"):
+                with self.subTest(change=change):
+                    with db:
+                        db.execute(change)
+                    refused()
+                    saved.backup(db)
+            # A consistent rewrite of the operator's targets, approval and
+            # history must still disagree with the separate registration.
+            with db:
+                approval = json.loads(db.execute("SELECT approval FROM owners WHERE alias='mac'").fetchone()[0])
+                approval["slots"][0]["account"] = "other"
+                next(iter(host.targets.values()))["slots"][0]["account"] = "other"
+                targets = manager._bytes(["session.owner/1", list(host.targets.items())])
+                db.execute("UPDATE owners SET approval=? WHERE alias='mac'", (manager._bytes(approval),))
+                db.execute("UPDATE installation SET targets=?", (targets,))
+                db.execute("UPDATE control SET scope_digest=?", (manager.sha256(targets).hexdigest(),))
+            refused()
+            saved.backup(db)
+        self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
 
     def test_recover_precontact_interruption_and_retire_old_timer(self):
         row = self.add()

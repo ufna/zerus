@@ -11,6 +11,7 @@ from contextlib import closing, contextmanager
 API = {"view": 1, "command": 1, "outcome": 1, "groups": 1}
 ROLES = ("Worker A", "Worker B", "Reviewer")
 PAGE = 8
+CHOICES = 4  # Leave four buttons for paging, save and cancel.
 MAX_TASKS = 64
 MAX_BYTES = 120
 RECHECK_BUDGET = 128
@@ -50,7 +51,7 @@ def _store(path):
             db.commit()
             marker.touch(exist_ok=True)
             db.execute("BEGIN IMMEDIATE")
-        elif schema not in (1, 2) or not initialized:
+        elif schema not in (1, 2, 3) or not initialized:
             raise ValueError("Unrecognized Workroom state")
         db.execute("SELECT request FROM decisions LIMIT 0")
         yield db
@@ -61,7 +62,11 @@ def _reader(path):
 
 
 def _load(db):
-    return json.loads(db.execute("SELECT state FROM board").fetchone()[0])
+    board = json.loads(db.execute("SELECT state FROM board").fetchone()[0])
+    if "links" in board and (db.execute("PRAGMA user_version").fetchone()[0] != 3
+                             or not _valid_draft(board)):
+        raise ValueError("Invalid dependency draft")
+    return board
 
 
 def _save(db, board):
@@ -283,6 +288,101 @@ def groups(path, event):
     return dict(groups=[dict(id="team", label="Workroom", members=members)], memberTabs=1)
 
 
+def _editable(board):
+    return [t for t in board["tasks"] if t["number"] > 1 and t["state"] == "queued"]
+
+
+def _valid_draft(board):
+    draft = board["links"]
+    if not isinstance(draft, dict) or board["running"] or _pending(board) or _reason(board):
+        return False
+    choices = _editable(board)
+    count = len(choices)
+    if set(draft) != {"page"}:
+        if set(draft) != {"page", "task", "needs"}:
+            return False
+        n, needs = draft["task"], draft["needs"]
+        if (type(n) is not int or n not in [t["number"] for t in choices]
+                or type(needs) is not list or len(needs) > 4
+                or not all(type(d) is int and 1 <= d < n for d in needs)
+                or len(needs) != len(set(needs))):
+            return False
+        count = n - 1
+    return type(draft["page"]) is int and 0 <= draft["page"] * CHOICES < count
+
+
+def _links_view(board):
+    """Keep the saved graph fixed until one explicit, revision-checked save."""
+    draft = board["links"]
+    tasks, number = board["tasks"], draft.get("task")
+    rows, actions = [], []
+    result = dict(revision=board["revision"], title="Workroom", rows=rows, actions=actions)
+    if number is None:
+        choices = _editable(board)
+        rows.append(dict(label="Edit dependencies", value="Choose a queued task. Assignments stay paused."))
+    else:
+        task = tasks[number - 1]
+        choices = tasks[:number - 1]
+        needs = draft["needs"]
+        rows.append(dict(label=f"Task #{number}", value=task["text"]))
+        for label, links in (("Saved", task["needs"]), ("Preview", needs)):
+            rows.append(dict(label=label, value=", ".join(f"#{n}" for n in links) or "No prerequisites"))
+        # Show all direct prerequisites, even across pages. Include other
+        # links among these nodes so the preview preserves their ordering.
+        result["graph"] = [
+            dict(id=f"task-{n}", label=f"#{n}  {_label(board, tasks[n - 1])}",
+                 after=[f"task-{d}" for d in tasks[n - 1]["needs"] if d in needs])
+            for n in needs
+        ] + [dict(id=f"task-{number}", label=f"#{number}  Preview", after=[f"task-{n}" for n in needs])]
+        if len(needs) == 4:
+            rows.append(dict(label="Four prerequisites", value="Remove one before adding another."))
+    start = draft["page"] * CHOICES
+    if len(choices) > CHOICES:
+        rows.append(dict(label="Choices", value=f"{start + 1} to {min(start + CHOICES, len(choices))} of {len(choices)}"))
+    for candidate in choices[start:start + CHOICES]:
+        n = candidate["number"]
+        rows.append(dict(label=f"#{n}  {_label(board, candidate)}", value=candidate["text"]))
+        if number is None:
+            actions.append(dict(id=f"choose-{n}", label=f"Edit #{n}"))
+        elif n in needs:
+            actions.append(dict(id=f"drop-{n}", label=f"Remove #{n}"))
+        elif len(needs) < 4 and candidate["state"] != "blocked":
+            actions.append(dict(id=f"require-{n}", label=f"Require #{n}"))
+    if start:
+        actions.append(dict(id="links-prev", label="Earlier tasks"))
+    if start + CHOICES < len(choices):
+        actions.append(dict(id="links-next", label="Later tasks"))
+    if number is not None and set(needs) != set(task["needs"]):
+        actions.append(dict(id="save-links", label="Save dependencies"))
+    actions.append(dict(id="cancel-links", label="Cancel"))
+    return result
+
+
+def _change_links(board, key):
+    draft = board["links"]
+    # Accept only buttons shown for this page, revision and current draft.
+    if not any(a["id"] == key for a in _links_view(board)["actions"]):
+        return "refused"
+    if key in ("links-prev", "links-next"):
+        draft["page"] += 1 if key == "links-next" else -1
+    elif key in ("cancel-links", "save-links"):
+        if key == "save-links":
+            n = draft["task"]
+            board["tasks"][n - 1]["needs"] = draft["needs"]
+            board["page"] = (n - 1) // PAGE
+        del board["links"]
+    else:
+        action, item = key.split("-")
+        n = int(item)
+        if action == "choose":
+            draft.update(task=n, needs=board["tasks"][n - 1]["needs"].copy(), page=(n - 2) // CHOICES)
+        elif action == "drop":
+            draft["needs"].remove(n)
+        else:
+            draft["needs"] = sorted([*draft["needs"], n])
+    return "applied"
+
+
 def _actions(board):
     actions = []
     if not _reason(board):
@@ -297,6 +397,8 @@ def _actions(board):
         if any(t["state"] == "queued" for t in board["tasks"]):
             actions.append(dict(id="edit", label="Edit queued task",
                                 input="Task number and replacement, e.g. 3 [1,2] Check files"))
+        if not board["running"] and not _pending(board) and _editable(board):
+            actions.append(dict(id="dependencies", label="Edit dependencies"))
         if not checking:
             first = "oldest" if board["newest"] else "newest"
             actions.append(dict(id="order", label=f"Choose {first} ready task first"))
@@ -325,7 +427,7 @@ def _member(board, event):
              "queued": 2, "blocked": 3, "accepted": 4}
     tasks = sorted(assigned, key=lambda t: (ranks[t["state"]], t["number"]))[:PAGE]
     offers = {}
-    if role < 2 and not _reason(board):
+    if role < 2 and not _reason(board) and "links" not in board:
         for t in tasks:
             if t["state"] == "queued":
                 offers[f"move-{role}-{t['number']}.{event['selection']}"] = t
@@ -358,6 +460,8 @@ def view(path, event):
     with _store(path) as db:
         board = _load(db)
     page = event.get("surface") == "page" and event.get("selection") is None and "member" not in event
+    if page and "links" in board:
+        return _links_view(board)
     summary = _summary(board)
     rows = [dict(label=summary["status"].title(),
                  value=f"{summary['completed']} of {summary['total']} accepted, {summary['returns']} returned")]
@@ -411,6 +515,8 @@ def _change(board, event):
     if (event.get("surface") != "page" or event.get("selection") is not None
             or "selection" not in event):
         return "refused"
+    if "links" in board:
+        return "refused" if "value" in event else _change_links(board, key)
     action = next((a for a in _actions(board) if a["id"] == key), None)
     if not action or ("input" in action) != ("value" in event):
         return "refused"
@@ -440,6 +546,10 @@ def _change(board, event):
             return "refused"
         task["worker"] = tasks[number - 1]["worker"]
         tasks[number - 1] = task
+    elif key == "dependencies":
+        choices = _editable(board)
+        index = sum(t["number"] <= board["page"] * PAGE for t in choices)
+        board["links"] = dict(page=min(index, len(choices) - 1) // CHOICES)
     elif key == "order":
         board["newest"] = not board["newest"]
     elif key in ("prev", "next"):
@@ -464,9 +574,11 @@ def command(path, event):
         board = _load(db)
         status = _change(board, event)
         if status == "applied":
-            # A v1 scheduler could treat a failed final check as a request
-            # for correction. Fence it in the same commit as the decision.
-            if event["id"] == "verify":
+            # Fence older writers before they can ignore an active editor
+            # or interpret a failed final check as a request for correction.
+            if event["id"] == "dependencies":
+                db.execute("PRAGMA user_version=3")
+            elif event["id"] == "verify" and db.execute("PRAGMA user_version").fetchone()[0] == 1:
                 db.execute("PRAGMA user_version=2")
             _save(db, board)
         db.execute("INSERT INTO decisions VALUES (?,?,?)", (request, digest, status))

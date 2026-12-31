@@ -3,12 +3,14 @@ import { batch, createSignal } from "solid-js";
 import { inTauri } from "../bridge";
 import { validInput } from "../ui/providers/view";
 import { extensionsPaused } from "./diagnostics";
+import { checkedTargets, validPlacement, type Placement, type SessionTarget } from "./providerTargets";
 import { publishInstalledProviders, validProviderId } from "./providerWorkspace";
 
 type SessionAccess = {
   targets: number;
   phase: "ready" | "enrolling" | "active" | "closing" | "expired" | "ended" | "unavailable";
   expires: number | null;
+  placements?: readonly Placement[];
 };
 export type InstalledProvider = {
   id: string;
@@ -24,8 +26,9 @@ type Inventory = {
   providers: InstalledProvider[];
 };
 type Change = "enable" | "disable" | "remove";
-type Request = { op: "list" | "add" } | { op: Change; id: string; generation: string };
-export type ProviderIssue = "invalid" | "duplicate" | "limit" | "stale" | "busy" | "unavailable" | "store" | "read" | "unknown";
+type Request = { op: "list" | "add" } | { op: Change; id: string; generation: string; targets?: SessionTarget[] };
+export type ProviderIssue = "invalid" | "destination" | "duplicate" | "limit" | "stale" | "busy" | "unavailable" |
+  "store" | "read" | "unknown" | "enrolling" | "closing" | "recovered";
 export const providerLimit = 4;
 
 // Pending activations and incomplete revocations share a single way out.
@@ -45,14 +48,22 @@ export function canRemoveProvider(item: InstalledProvider) {
 }
 
 function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 3) return;
-  const { targets, phase, expires } = value as SessionAccess;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return;
+  const { targets, phase, expires, placements } = value as SessionAccess;
+  if (Object.keys(value).length !== (placements === undefined ? 3 : 4)) return;
   if (!Number.isInteger(targets) || targets < 1 || targets > 4 ||
       !["ready", "enrolling", "active", "closing", "expired", "ended", "unavailable"].includes(phase) ||
       enabled !== (phase === "active") ||
       (expires === null) !== (phase === "ready" || phase === "unavailable") ||
       (expires !== null && (!Number.isSafeInteger(expires) || expires <= 0 || expires > 253402300799))) return;
-  return { targets, phase, expires };
+  if (placements === undefined) return { targets, phase, expires };
+  if (expires === null || !Array.isArray(placements) || placements.length !== targets) return;
+  const checked: Placement[] = [];
+  for (const row of placements) {
+    if (!validPlacement(row) || Object.keys(row).length !== 2) return;
+    checked.push({ agent: row.agent, computer: row.computer });
+  }
+  return { targets, phase, expires, placements: checked };
 }
 
 export function providerInventory(value: unknown, previous?: Inventory): Inventory | undefined {
@@ -77,7 +88,10 @@ export function providerInventory(value: unknown, previous?: Inventory): Invento
     const same = previous?.providers.find(p => p.id === id && p.generation === generation &&
       p.digest === digest && p.name === name && p.enabled === enabled &&
       p.session?.phase === session?.phase && p.session?.targets === session?.targets &&
-      p.session?.expires === session?.expires);
+      p.session?.expires === session?.expires &&
+      p.session?.placements?.length === session?.placements?.length &&
+      !session?.placements?.some((row, i) => row.agent !== p.session?.placements?.[i].agent ||
+        row.computer !== p.session?.placements?.[i].computer));
     checked.push(same ?? { id, name, generation, digest, enabled, ...(session && { session }) });
   }
   return { available, reason, providers: checked };
@@ -104,24 +118,47 @@ function scheduleExpiry(started: number) {
     Math.min(2_147_483_647, Math.max(0, deadline - Date.now())));
 }
 
+function problemFor(error: unknown, op: Request["op"]): ProviderIssue {
+  return error === "invalid" || error === "destination" || error === "duplicate" || error === "limit" ||
+    error === "stale" || error === "busy" || error === "unavailable" || error === "store" ? error :
+      op === "list" ? "read" : "unknown";
+}
+
 async function send(request: Request) {
   if (!inTauri() || pending()) return;
   const previous = inventory();
   const started = Date.now();
   batch(() => { setPending(request.op); setIssue(undefined); });
   try {
-    const next = providerInventory(await invoke("local_provider", { request }), previous);
-    if (!next) throw "unknown";
+    const read = async (command: Request) => {
+      const state = providerInventory(await invoke("local_provider", { request: command }), previous);
+      if (!state) throw "unknown";
+      return state;
+    };
+    let recovered: ProviderIssue | undefined;
+    const next = await read(request).catch(async error => {
+      // One owner may already have changed its grant when another disappears.
+      // Keep the writer busy through one fresh list, never a second write.
+      if (!("id" in request) || (request.op === "remove" && error !== "busy") ||
+          !previous?.providers.some(item => item.id === request.id && item.session)) throw error;
+      const fresh = await read({ op: "list" }).catch(() => { throw "unknown"; });
+      const phase = fresh.providers.find(item => item.id === request.id)?.session?.phase;
+      const reason = problemFor(error, request.op);
+      if (phase === "enrolling" || phase === "closing") recovered = phase;
+      else if ((request.op === "enable" && phase === "active") || (request.op === "disable" && phase === "ended") ||
+          reason === "unknown") recovered = "recovered";
+      else recovered = reason === "invalid" || reason === "unavailable" ? "destination" : reason;
+      return fresh;
+    });
     batch(() => {
+      setIssue(recovered);
       setInventory(next);
       if (next.reason !== "operator")
         publishInstalledProviders(next.available ? next.providers.filter(item => item.enabled) : []);
     });
-    return next;
+    return recovered ? undefined : next;
   } catch (error) {
-    const problem: ProviderIssue = error === "invalid" || error === "duplicate" || error === "limit" ||
-      error === "stale" || error === "busy" || error === "unavailable" || error === "store" ? error :
-        request.op === "list" ? "read" : "unknown";
+    const problem = problemFor(error, request.op);
     batch(() => {
       setIssue(problem);
       // Do not retry a write, or reuse a possibly retired installation. A
@@ -152,16 +189,18 @@ export const providerRegistry = {
     const next = await send({ op: "add" });
     return next?.providers.find(item => !previous.providers.some(p => p.id === item.id));
   },
-  change(op: Change, item: InstalledProvider) {
+  change(op: Change, item: InstalledProvider, choices?: SessionTarget[]) {
     const snapshot = inventory();
     if (!snapshot?.providers.includes(item) ||
         (op === "remove" ? !canRemoveProvider(item) : op !== providerAction(item)) ||
         (op === "enable" && (!snapshot.available || extensionsPaused()))) return;
-    return send({ op, id: item.id, generation: item.generation }).then(async result => {
-      // The local fence may have committed while another process was
-      // still using the operator. Read its new pin without retrying a write.
-      if (!result && item.session && issue() === "busy") await providerRegistry.refresh();
-      return result;
-    });
+    const request: Request = { op, id: item.id, generation: item.generation };
+    if (choices !== undefined) {
+      if (op !== "enable" || item.session?.phase !== "ready") return;
+      const targets = checkedTargets(choices, item.session.targets);
+      if (!targets) return;
+      request.targets = targets;
+    }
+    return send(request);
   },
 };

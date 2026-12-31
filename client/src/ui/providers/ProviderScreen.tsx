@@ -52,7 +52,7 @@ function Providers(props: { session?: string }) {
         <p>{!activeProvider(provider())
           ? tr("Only use providers you trust. Providers with session access can change live sessions.")
           : activeProvider(provider())?.session
-            ? tr("This provider can direct Codex agents with your account permissions. Disable it in Extensions to end access.")
+            ? tr("This provider can direct agents with your account permissions. Disable it in Extensions to end access.")
             : tr("This provider can use its own files and what you enter here. It cannot read your conversations or use the network.")}</p>
       </header>
       <div class="provider-picker" role="group" aria-label={tr("Provider")}>

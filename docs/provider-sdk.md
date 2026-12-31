@@ -82,7 +82,8 @@ four keys on the first line.
 ```
 
 The target count is a **string** from `"1"` to `"4"`. Each target is one
-fresh local Codex launch in the folder the person selects. Both ID labels
+fresh launch. Document what the order means to your module. The operator
+returns the handles in that order. Both ID labels
 must start with a lowercase ASCII letter, contain at most 40 characters
 and end with a letter or digit. The combined limit stays at 64. The
 prefixes `studio`, `zerus` and `review` are reserved.
@@ -92,9 +93,16 @@ prefixes `studio`, `zerus` and `review` are reserved.
    during approval. Supply `command` and `outcome` for edits and optionally
    [groups](provider-sessions.md#session-groups) for the Sessions list.
    The step decides what to do. It alone can call the operator.
-2. Install the file as above. Check the digest, choose **Enable…** and
-   select an empty disposable folder. Check the folder and launch count
-   in the native dialog. Confirm only if you trust the module to issue
+2. Install the file as above. Check the digest. For local Codex choose
+   **Enable…** and select an empty disposable folder. To customize the
+   launches, expand the card and choose **Choose agents and computers**.
+   For each slot choose Codex or Claude, a computer and an account.
+   **Automatic at launch** follows the computer's current account settings
+   and project priorities. Selecting a profile pins its ID. Enter one
+   existing absolute folder per remote computer. Choose **Review and
+   enable…**. If any slot is local, select the local folder in the picker.
+   Review the ordered slots and folders in the native dialog.
+   Confirm only if you trust the module to issue
    instructions to agents running with your account and OS permissions.
    The folder sets the working directory. Agents can access other files.
 3. Keep Zerus running. One approval covers up to 128 starts and messages
@@ -106,16 +114,21 @@ prefixes `studio`, `zerus` and `review` are reserved.
    text, a read is running or an action needs attention. Keep `view`
    cheap and safe to call again. Close the page to stop these reads.
    Pausing the display for diagnostics leaves session authority in effect.
-4. Choose **Disable** to end access. Retry a pending closure until it
-   finishes. Existing agents and already admitted work may continue.
+4. Choose **Disable** to end access. If setup or shutdown lost contact
+   with an owner, reconnect and choose **Finish disabling**. Check that
+   the card reports **Access ended**. Existing agents and already
+   admitted work may continue.
    Inspect those sessions separately. If the manager is unavailable,
    [suspend the owner approval](provider-sessions.md#stop-a-module-on-this-computer).
    Remove the ended installation and add the file again for a new
    approval. Removal retains private operator records and receipts.
 
-The desktop uses its own local operator on Linux and macOS. It does not
-need a development socket. For multiple computers, other agent types
-or program migration use the source SDK below.
+The desktop runs its own operator on Linux and macOS. A remote computer
+must be live in Zerus, reachable using the same SSH alias with a verified
+host key, and support [owner admission](provider-sessions.md). Each owner
+binds its directory when it accepts the grant. Zerus does not synchronize
+working files. Arrange shared storage yourself if multiple sessions need
+the same outputs. Use the source SDK below for program migration.
 
 ## Source SDK experiments
 

@@ -3,6 +3,20 @@
 use super::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
+use tauri::Manager;
+use zerus_client_core::{ComputerId, MachineMeta};
+
+mod targets;
+
+pub(super) fn valid_selection(value: &Value) -> bool {
+    targets::parse(value).is_ok()
+}
+
+fn live_peer(app: &AppHandle, alias: &str) -> Option<MachineMeta> {
+    app.try_state::<crate::commands::AppState>()?
+        .pump()
+        .live_machine(&ComputerId::from(alias))
+}
 
 static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
@@ -40,6 +54,7 @@ pub(super) fn review(
     let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
     let id = request["id"].as_str().ok_or("invalid")?.to_owned();
     let mut held = None;
+    let mut selection = None;
     let (title, message, accept) = if remove {
         if !matches!(session["phase"].as_str(), Some("ready" | "ended")) {
             return Err("stale");
@@ -55,24 +70,54 @@ pub(super) fn review(
             .as_u64()
             .filter(|n| (1..=4).contains(n))
             .ok_or("invalid")?;
-        let Some(file) = app
-            .dialog()
-            .file()
-            .set_title(render(&text!("Choose a working folder for new sessions")))
-            .set_parent(&window)
-            .blocking_pick_folder()
-        else {
-            return Ok(None);
+        if let Some(raw) = request
+            .as_object_mut()
+            .and_then(|body| body.remove("targets"))
+        {
+            let plan = targets::parse(&raw)?;
+            if plan.len() as u64 != count {
+                return Err("invalid");
+            }
+            targets::verify(&plan, |alias| live_peer(app, alias))?;
+            selection = Some(plan);
+        }
+        let local = if selection
+            .as_ref()
+            .is_none_or(|plan| plan.iter().any(targets::Target::local))
+        {
+            let prompt = if selection.is_some() {
+                text!("Choose a working folder on this computer")
+            } else {
+                text!("Choose a working folder for new sessions")
+            };
+            let Some(file) = app
+                .dialog()
+                .file()
+                .set_title(render(&prompt))
+                .set_parent(&window)
+                .blocking_pick_folder()
+            else {
+                return Ok(None);
+            };
+            let (scope, handle) = folder(file.into_path().map_err(|_| "invalid")?)?;
+            held = Some(handle);
+            Some(scope)
+        } else {
+            None
         };
-        let (scope, handle) = folder(file.into_path().map_err(|_| "invalid")?)?;
-        held = Some(handle);
-        let line = render(&text!("New local Codex sessions"));
-        let risk = render(&text!("This Python extension can start agents and send them instructions without asking again. Agents use your current defaults and normal account permissions. They can act outside this folder."));
-        let limit = render(&text!("Access ends after 24 hours or 128 operations, including launches. End access in Extensions to stop new work. Existing agents keep running."));
-        let message = format!(
-            "{line} — {count}\n{}\n\n{risk}\n\n{limit}",
-            scope["folder"].as_str().ok_or("invalid")?
-        );
+        let (scope, message) = if let Some(plan) = &selection {
+            targets::confirmed_scope(plan, local.as_ref())?
+        } else {
+            let scope = local.ok_or("invalid")?;
+            let line = render(&text!("New local Codex sessions"));
+            let risk = render(&text!("This Python extension can start agents and send them instructions without asking again. Agents use your current defaults and normal account permissions. They can act outside this folder."));
+            let limit = render(&text!("Access ends after 24 hours or 128 operations, including launches. End access in Extensions to stop new work. Existing agents keep running."));
+            let message = format!(
+                "{line} — {count}\n{}\n\n{risk}\n\n{limit}",
+                scope["folder"].as_str().ok_or("invalid")?
+            );
+            (scope, message)
+        };
         request["scope"] = scope;
         (
             text!("Allow this extension to use new sessions?"),
@@ -91,7 +136,13 @@ pub(super) fn review(
             render(&text!("Cancel")),
         ))
         .blocking_show();
-    Ok((confirmed && crate::main_window(app).is_some()).then_some((request, held)))
+    if !confirmed || crate::main_window(app).is_none() {
+        return Ok(None);
+    }
+    if let Some(plan) = &selection {
+        targets::verify(plan, |alias| live_peer(app, alias))?;
+    }
+    Ok(Some((request, held)))
 }
 
 #[test]

@@ -23,7 +23,7 @@ if __package__:
     from . import channel, desktop, session_views, views
     from .desktop import Failure, _check
     from .protocol import opaque
-    from .session_host import Host, _id
+    from .session_host import Host, _bytes, _id
 else:
     import channel
     import desktop
@@ -31,7 +31,7 @@ else:
     import views
     from desktop import Failure, _check
     from protocol import opaque
-    from session_host import Host, _id
+    from session_host import Host, _bytes, _id
 
 
 # Older desktops cannot execute these records as display-only packages.
@@ -65,13 +65,51 @@ def _manifest(source):
 
 
 def _folder(scope):
-    _check(type(scope) is dict and set(scope) == {"folder", "device", "inode"})
+    _check(type(scope) is dict and set(scope) == {"folder", "device", "inode"}
+           and type(scope["folder"]) is str)
     path = Path(scope["folder"])
     _check(path.is_absolute() and path.resolve(strict=True) == path and str(path) == scope["folder"])
     info = path.lstat()
     _check(stat.S_ISDIR(info.st_mode) and scope["device"] == str(info.st_dev)
            and scope["inode"] == str(info.st_ino), "stale")
     return [info.st_dev, info.st_ino]
+
+
+def _targets(scope, machine, count):
+    """Translate the reviewed destinations to ordered, single-use slots."""
+    _check(type(scope) is dict)
+    if "targets" not in scope:
+        pin = _folder(scope)
+        return [dict(machine=machine, slots=[dict(agent="codex", folder=scope["folder"],
+                                                 expected_directory=pin)]) for _ in range(count)]
+    _check(set(scope) == {"targets"} and type(scope["targets"]) is list and len(scope["targets"]) == count)
+    targets, owners, aliases = [], {}, {}
+    for item in scope["targets"]:
+        _check(type(item) is dict and item.get("agent") in ("claude", "codex")
+               and type(item.get("computer")) is str and type(item.get("folder")) is str)
+        alias, folder = item["computer"], item["folder"]
+        spec = dict(agent=item["agent"], folder=folder)
+        if "account" in item:
+            _check(type(item["account"]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", item["account"]))
+            spec["account"] = item["account"]
+        if not alias:
+            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account")}
+            spec["expected_directory"] = _folder(local)
+            target = dict(machine=machine, slots=[spec])
+        else:
+            # Native resolves the registered computer. Only that owner can
+            # inspect its directory and pin it during authorization.
+            _check(set(item) - {"account"} == {"agent", "computer", "machine", "folder"}
+                   and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", alias)
+                   and _id(item["machine"]) and item["machine"] != machine
+                   and aliases.setdefault(alias.lower(), item["machine"]) == item["machine"]
+                   and folder.startswith("/") and folder.isprintable() and len(folder.encode()) <= 1024
+                   and all(p and p == p.strip() and p not in (".", "..") for p in folder.split("/")[1:]))
+            target = dict(machine=item["machine"], alias=alias, slots=[spec])
+        origin = (alias, folder, spec.get("expected_directory"))
+        _check(owners.setdefault(target["machine"], origin) == origin)
+        targets.append(target)
+    return targets
 
 
 def _local(cli):
@@ -84,30 +122,79 @@ def _local(cli):
     return machine
 
 
-def _verify(host, row):
-    info = host.db.execute("SELECT digest,expires,state FROM installation").fetchone()
-    _check(_id(host.generation) and host.generation == row["owner_generation"] and info["digest"] == row["digest"]
-           and info["state"] in PHASES and len(host.targets) == row["targets"]
-           and all("alias" not in target for target in host.targets.values()), "store")
+def _owners(host):
+    return host.db.execute("SELECT * FROM owners ORDER BY machine LIMIT 5").fetchall()
+
+
+def _registration(host, owners):
+    # Pin the ordered slots, routes and every original grant in the separate
+    # registry. Old desktops only accept a bare generation UUID and will
+    # therefore refuse to drive a customized installation.
+    grants = [[r["machine"], r["alias"], sha256(r["approval"]).hexdigest()] for r in owners]
+    return host.generation + "/" + sha256(_bytes([list(host.targets.items()), grants])).hexdigest()
+
+
+def _verified(host, row):
+    info, = host.db.execute("""SELECT *, (SELECT count(*) FROM (SELECT 1 FROM effects LIMIT 129)) AS spent
+                                FROM installation LIMIT 2""")
     state = info["state"]
-    if state in ("enrolling", "active"):
-        owner, = host.db.execute("SELECT machine,alias,approval FROM owners LIMIT 2")
-        grant = json.loads(owner["approval"])
-        slots, original = [], None
-        for key, target in host.targets.items():
-            spec, = target["slots"]
-            _check(set(spec) == {"folder", "agent", "expected_directory"} and spec["agent"] == "codex"
-                   and target["machine"] == owner["machine"] and owner["alias"] is None
-                   and (original is None or spec == original), "store")
-            original = spec
-            slots.append(dict(spec, target=key, slot=0))
-        _check(grant["package"] == row["id"] and grant["project"] == str(uuid.UUID(hex=row["installation"]))
-               and grant["sha256"] == row["digest"] and grant["generation"] == host.generation
-               and grant["owner"] == owner["machine"] and grant["slots"] == slots
-               and grant["expires"] == info["expires"] and grant["limit"] == grant["per_hour"] == 128, "store")
+    _check(_id(host.generation) and host.generation == info["generation"] and info["digest"] == row["digest"]
+           and state in PHASES and len(host.targets) == row["targets"]
+           and info["targets"] == _bytes(["session.owner/1", list(host.targets.items())])
+           and info["program"] == (None if state == "removed" else row["program"])
+           and 0 <= info["budget"] == 128 - info["spent"], "store")
+    project = str(uuid.UUID(hex=row["installation"]))
+    original, = host.control(limit=1)
+    _check(original["action"] == "install" and original["outcome"] == "approved" and original["version"] == 1
+           and original["generation"] == host.generation and original["program_digest"] == row["digest"]
+           and original["package"] == row["id"] and original["project"] == project
+           and original["scope_digest"] == sha256(info["targets"]).hexdigest()
+           and original["budget"] == 128 and original["expires"] == info["expires"], "store")
+    owners = _owners(host)
+    custom = row["owner_generation"] != host.generation
+    if state == "removed":
+        # A crash can leave the registry row after erasing all credentials.
+        # Only the final registry deletion is still possible.
+        _check((not custom or re.fullmatch(host.generation + "/[a-f0-9]{64}", row["owner_generation"]))
+               and all(r["approval"] is None for r in owners), "store")
+        return state, info["expires"], None
+    if custom:
+        _check(row["owner_generation"] == _registration(host, owners), "store")
+    else:
+        _check(len(owners) == 1 and owners[0]["alias"] is None, "store")
+    routes = {r["machine"]: r["alias"] for r in owners}
+    slots, placements = {}, []
+    for key, target in host.targets.items():
+        spec, = target["slots"]
+        machine = target["machine"]
+        _check(_id(machine) and routes[machine] == target.get("alias"), "store")
+        if not custom:
+            _check(set(target) == {"machine", "slots"} and set(spec) == {"folder", "agent", "expected_directory"}
+                   and spec["agent"] == "codex" and target == next(iter(host.targets.values())), "store")
+        slots.setdefault(machine, []).append(dict(spec, target=key, slot=0))
+        placements.append(dict(agent=spec["agent"], computer=routes[machine] or ""))
+    _check(slots.keys() == routes.keys(), "store")
+    for owner in owners:
+        machine = owner["machine"]
+        key = json.loads(owner["approval"])["key"]
+        grant = dict(package=row["id"], project=project, sha256=row["digest"], generation=host.generation,
+                     owner=machine, slots=slots[machine], expires=info["expires"], limit=128, per_hour=128, key=key)
+        _check(_id(key) and owner["approval"] == _bytes(grant)
+               and (owner["grant_id"] is None or _id(owner["grant_id"]) and owner["attempted"])
+               and 0 <= owner["closed"] <= owner["attempted"] <= 1
+               and (state in ("closing", "revoked") or not owner["closed"])
+               and (state != "revoked" or owner["closed"] == owner["attempted"])
+               and (state not in ("active", "expired") or owner["grant_id"]), "store")
+    return state, info["expires"], placements if custom else None
+
+
+def _verify(host, row):
+    with host.db:
+        host.db.execute("BEGIN")
+        state, expires, placements = _verified(host, row)
     if state == "active" and not host.active(host.generation):
         state = host._status()
-    return PHASES[state], info["expires"]
+    return PHASES[state], expires, placements
 
 
 def _root(root, row):
@@ -115,8 +202,47 @@ def _root(root, row):
     return root / ("sessions-" + row["installation"])
 
 
-def _entry(root, cli, row, *, inventory=False):
-    phase, expires = "ready", None
+def _note_contact(root, row, machine):
+    # Called after feature discovery, before an owner can receive a key.
+    # A stale operator may no longer know which approvals require closure.
+    with desktop._store(root, False) as db, db:
+        saved = db.execute("SELECT contacted FROM session_reservations WHERE installation=? AND closing=0",
+                           (row["installation"],)).fetchone()
+        _check(saved, "stale")
+        owners = sorted(set(json.loads(saved[0])) | {machine})
+        _check(len(owners) <= 4, "store")
+        db.execute("UPDATE session_reservations SET contacted=? WHERE installation=?",
+                   (_bytes(owners), row["installation"]))
+
+
+def _progress(db, row):
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_reservations'").fetchone():
+        return db.execute("SELECT * FROM session_reservations WHERE installation=?",
+                          (row["installation"],)).fetchone()
+    return None
+
+
+def _reservations(db, host, row, *, advance=False):
+    """Keep the last issued prefix outside the operator's restorable journal."""
+    saved = _progress(db, row)
+    if not saved or saved["closing"]:
+        return False
+    spent = saved["spent"]
+    requests = [[*r[:-1], sha256(r[-1]).hexdigest()] for r in host.db.execute(
+        "SELECT seq,id,op,request,target,slot,handle,body FROM effects ORDER BY seq LIMIT 129")]
+    if not 0 <= spent <= len(requests) <= 128:
+        return False
+    if sha256(_bytes(requests[:spent])).digest() != saved["digest"]:
+        return False
+    if advance and len(requests) != spent:
+        with db:
+            db.execute("UPDATE session_reservations SET spent=?,digest=? WHERE installation=?",
+                       (len(requests), sha256(_bytes(requests)).digest(), row["installation"]))
+    return True
+
+
+def _entry(root, cli, row, db, *, inventory=False):
+    phase, expires, placements = "ready", None, None
     try:
         source = row["program"].decode()
         _check(sha256(row["program"]).hexdigest() == row["digest"] and
@@ -124,7 +250,10 @@ def _entry(root, cli, row, *, inventory=False):
                _header(source)["targets"] == str(row["targets"]), "store")
         if row["owner_generation"] is not None:
             with closing(Host(_root(root, row), cli=cli)) as host:
-                phase, expires = _verify(host, row)
+                phase, expires, placements = _verify(host, row)
+                if phase == "active" and placements and not _reservations(db, host, row):
+                    # Preserve the route to revoke, never restore spent authority.
+                    phase = "closing"
     except (Failure, OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError, RecursionError):
         if not inventory:
             raise Failure("store") from None
@@ -133,20 +262,21 @@ def _entry(root, cli, row, *, inventory=False):
     # UI pins change on every state transition. The operator owns its
     # separate UUID, which is not an identifier chosen by the renderer.
     pin = sha256((row["installation"] + "/" + phase).encode()).hexdigest()[:32]
+    session = dict(targets=row["targets"], phase=phase, expires=expires)
+    if placements is not None:
+        session["placements"] = placements
     return dict(id=row["id"], name=row["name"], digest=row["digest"], generation=pin,
-                enabled=phase == "active", session=dict(targets=row["targets"], phase=phase, expires=expires))
+                enabled=phase == "active", session=session)
 
 
 def _enroll(root, db, cli, row, scope, machine):
-    pin = _folder(scope)
+    targets = _targets(scope, machine, row["targets"])
     # Allocate a fresh journal on every pre-contact attempt. A crash before
     # the registry commit can leave an inert file, never a live grant.
     installation = opaque()
-    target = dict(machine=machine, slots=[dict(agent="codex", folder=scope["folder"],
-                                              expected_directory=pin)])
     review = dict(package=row["id"], project=str(uuid.UUID(hex=installation)),
                   sha256=row["digest"], limit=128, expires=int(time.time()) + 86400,
-                  targets=[target] * row["targets"])
+                  targets=targets)
     # Preview checks run only after user approval. They have no live port
     # and cannot publish a checkpoint or command.
     try:
@@ -162,9 +292,17 @@ def _enroll(root, db, cli, row, scope, machine):
     with closing(host), db:
         # Never contact an owner before a reopenable registration. Losing
         # the response cannot authorize a second grant under a fresh key.
+        _check(list(host.targets.values()) == targets, "store")
+        registration = _registration(host, _owners(host)) if "targets" in scope else host.generation
+        if "targets" in scope:
+            db.execute("""CREATE TABLE IF NOT EXISTS session_reservations(
+                       installation TEXT PRIMARY KEY, spent INTEGER NOT NULL, digest BLOB NOT NULL,
+                       contacted BLOB NOT NULL, closing INTEGER NOT NULL)""")
+            db.execute("INSERT INTO session_reservations VALUES(?,0,?,?,0)",
+                       (installation, sha256(_bytes([])).digest(), _bytes([])))
         changed = db.execute("UPDATE session_packages SET owner_generation=?,installation=? "
                              "WHERE installation=? AND owner_generation IS NULL",
-                             (host.generation, installation, row["installation"]))
+                             (registration, installation, row["installation"]))
         _check(changed.rowcount == 1, "stale")
 
 
@@ -180,13 +318,20 @@ def _records(db):
     return result
 
 
-def _tick(host):
+def _tick(host, root, row):
     # The issuer lock serializes ticks across overlapping desktop processes.
     # Pump may observe work from before a crash. It never replays delivery.
     fd = os.open(host.root / "tick.lock", os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        host.pump()
+        if row["owner_generation"] != host.generation:
+            # Only pump can contact an owner. Checkpoint every reservation
+            # before that call and release the registry before any SSH I/O.
+            with desktop._store(root, False) as db:
+                _check(db is not None and _reservations(db, host, row, advance=True), "stale")
+        # At most four single-slot targets. Reserve time in the native 95 s
+        # window for one action (30 s) and the isolated guest step.
+        host.pump(read_timeout=10)
         step = host.step()
         return {"idle": step.get("idle") is True}
     finally:
@@ -195,6 +340,7 @@ def _tick(host):
 
 def dispatch(root, req, *, cli):
     op = req.get("op")
+    contacted = ()
     if op == "probe":
         return desktop.dispatch(root, req)
     display = op == "display"
@@ -228,7 +374,7 @@ def dispatch(root, req, *, cli):
             else:
                 base.add(*desktop._validate(req["source"]))
         if op == "add" or body == {"op": "list"}:
-            items = base.catalog()["providers"] + [_entry(root, cli, r, inventory=True) for r in sessions.values()]
+            items = base.catalog()["providers"] + [_entry(root, cli, r, db, inventory=True) for r in sessions.values()]
             if display:
                 return {"providers": [v["id"] for v in items if v["enabled"]]}
             return {"providers": sorted(items, key=lambda x: x["id"])}
@@ -246,8 +392,8 @@ def dispatch(root, req, *, cli):
                                     else {"op", "id", "generation"}))
             base.change(req)
             return {"providers": sorted(base.catalog()["providers"] +
-                    [_entry(root, cli, r, inventory=True) for r in sessions.values()], key=lambda x: x["id"])}
-        entry = _entry(root, cli, row)
+                    [_entry(root, cli, r, db, inventory=True) for r in sessions.values()], key=lambda x: x["id"])}
+        entry = _entry(root, cli, row, db)
         phase = entry["session"]["phase"]
         if display:
             _check(phase == "active", "unavailable")
@@ -267,9 +413,20 @@ def dispatch(root, req, *, cli):
                     with closing(Host(_root(root, row), cli=cli)) as host:
                         host.remove()
                 with db:
+                    if "/" in (row["owner_generation"] or "") and _progress(db, row):
+                        db.execute("DELETE FROM session_reservations WHERE installation=?", (row["installation"],))
                     db.execute("DELETE FROM session_packages WHERE installation=?", (row["installation"],))
             elif op == "disable":
                 _check(phase in ("active", "enrolling", "expired", "closing"), "stale")
+                if "/" in row["owner_generation"]:
+                    saved = _progress(db, row)
+                    if saved:
+                        with db:
+                            db.execute("UPDATE session_reservations SET closing=1 WHERE installation=?",
+                                       (row["installation"],))
+                        contacted = json.loads(saved["contacted"])
+                    else:
+                        contacted = None  # Lost evidence. Close every original key.
             else:
                 _check(op == "tick" and phase == "active", "stale")
     # Neither a slow owner nor module work may monopolize the manager.
@@ -281,11 +438,18 @@ def dispatch(root, req, *, cli):
                 return session_views.SessionViews.installed(host, name, project).request(body)
             if op == "tick":
                 host.desktop_limits = True
-                return _tick(host)
+                return _tick(host, root, row)
             if op == "enable":
-                host.enroll()
+                contact = None
+                if "/" in row["owner_generation"]:
+                    host.cli_timeout = 9
+                    contact = lambda machine: _note_contact(root, row, machine)
+                host.enroll(before_authorize=contact)
             else:
-                host.revoke()
+                # Keep all four revocations inside the native 95 s window.
+                # One stalled SSH route must not starve a later owner.
+                host.cli_timeout = 15
+                host.revoke(attempted=contacted if contacted is not None else [r["machine"] for r in _owners(host)])
     return dispatch(root, {"op": "list"}, cli=cli)
 
 
