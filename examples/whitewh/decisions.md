@@ -17,6 +17,11 @@ or change Git. It never pumps session work. A separate running coordinator
 can dispatch newly eligible tasks. Review the original work and evidence
 before authorizing a correction.
 
+A correction to an attempt with a reviewed file scope stays queued until
+the [operator checks the files again](auto.md#separate-a-shared-task-from-pre-existing-edits).
+Look for `files` in the queue. This applies to both a direct retry and
+an accepted Lead recommendation.
+
 ## Open and review
 
 Use a private terminal and a new private file outside checkouts. The
@@ -61,7 +66,14 @@ If apply is interrupted or uncertain, query only that offer.
 python3 -IB "$tool" outcome --operator "ship=$SHIP" --scope "$APPROVAL" < "$REVIEW"
 ```
 
-An outcome query retires an unused offer. If review itself stopped with
+An outcome query retires an unused offer. Recovery checks the original
+checkpoint and initialization marker. If the checkpoint changed, it must
+still contain that command's recorded decision. A replacement checkpoint
+or missing evidence after a change leaves the outcome unresolved.
+New uncertain session deliveries or local Git updates block review and
+apply even if they arise after the queue was read.
+
+If review itself stopped with
 `navigationOffer`, use [control.py outcome](control.md) with that reference
 on the selected operator. No decision was submitted during navigation.
 An unavailable operator, expired admission history or an unknown outcome

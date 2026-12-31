@@ -38,6 +38,7 @@ ACTIONS = {
     "error": "Inspect the operator audit and Waiting for you before continuing.",
     "exhausted": "Check the remaining grant and unfinished work before dispatch.",
     "held": "Open the task and inspect Attempts and evidence before authorizing a correction.",
+    "files": "Review clean output paths and prior changes again with the operator for this attempt.",
     "slot": "Review the unavailable member and affected assignments.",
     "parked": "Inspect the task's waiting condition before resuming.",
     "build": "Review the Build inputs with the operator for this attempt.",
@@ -186,7 +187,10 @@ def checkpoint(db, team, targets, history, now, add):
         if not phases[phase-1]["released"]:
             drafts.add(phase)
         active |= state != "accepted"
-        if state == "held":
+        if task.get("renew_baseline"):
+            require(state == "queued" and not task["index"])
+            add("files", **fields)
+        elif state == "held":
             if n not in delegated:
                 add("held", **fields, **failures.get((n, attempt), {}))
         elif state == "parked":

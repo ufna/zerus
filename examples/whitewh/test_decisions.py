@@ -210,6 +210,67 @@ class Decisions(unittest.TestCase):
             self.assertEqual(self.resolve(review, outcome=True), settled)
             self.assertEqual(self.task()["state"], "queued" if committed else "parked")
 
+    def lost_commit(self):
+        self.park()
+        review = self.review("parked", "unpark")
+        before = self.team.path.read_bytes()
+        with self.lost(committed=True):
+            self.assertEqual(self.resolve(review), {"status": "unknown"})
+        self.assertEqual(self.task()["state"], "queued")
+        return review, before
+
+    def assert_unresolved(self, review):
+        with self.assertRaisesRegex(control.Refused, "changed_checkpoint"):
+            self.resolve(review, outcome=True)
+        with closing(sqlite3.connect(self.queue.root / "operator.db")) as db:
+            self.assertEqual(db.execute("SELECT status FROM view_tickets WHERE status='unknown'").fetchall(),
+                             [("unknown",)])
+
+    def test_lost_commit_rejects_replaced_checkpoint(self):
+        review, before = self.lost_commit()
+        replacement = self.team.path.with_name("copy")
+        replacement.write_bytes(before)
+        replacement.replace(self.team.path)
+        self.assert_unresolved(review)
+
+    def test_lost_commit_rejects_in_place_rollback_with_absent_decision(self):
+        review, before = self.lost_commit()
+        self.team.path.write_bytes(before)
+        self.assert_unresolved(review)
+
+    def test_lost_commit_rejects_replaced_initialized_marker(self):
+        review, _ = self.lost_commit()
+        marker = self.team.path.with_name("checkpoint.initialized")
+        replacement = self.team.path.with_name("copy")
+        replacement.write_bytes(marker.read_bytes())
+        replacement.replace(marker)
+        self.assert_unresolved(review)
+
+    def test_new_unknowns_between_snapshot_and_display_lease_block_decisions(self):
+        self.park()
+        proposal = self.review("parked", "unpark")
+        ticket = decisions._ticket
+        with closing(sqlite3.connect(self.queue.root / "operator.db")) as db, db:
+            db.execute("CREATE TABLE whitewh_land(state TEXT)")
+        for sql in ("INSERT INTO whitewh_land VALUES('unknown')",
+                    "INSERT INTO effects(state) VALUES('unknown')",
+                    "INSERT INTO effects(state) VALUES('declining')",
+                    "INSERT INTO effects(delivery) VALUES('unknown')"):
+            def raced(host, scope):
+                row = ticket(host, scope)
+                with host.db:
+                    host.db.execute(sql)
+                return row
+
+            with self.subTest(sql=sql), patch.object(decisions, "_ticket", raced), self.assertRaisesRegex(
+                    control.Refused, "unresolved_input"):
+                self.resolve(proposal)
+            self.assertEqual(self.task()["state"], "parked")
+            with closing(sqlite3.connect(self.queue.root / "operator.db")) as db, db:
+                db.execute("DELETE FROM whitewh_land")
+                db.execute("DELETE FROM effects")
+        self.assertEqual(self.resolve(proposal), {"status": "applied"})
+
     def test_lost_navigation_stops_before_decision_and_returns_original_offer_reference(self):
         self.park()
         self.click("home")

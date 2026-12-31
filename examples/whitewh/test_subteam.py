@@ -197,6 +197,132 @@ class Subteam(unittest.TestCase):
         self.owner.unknown = None
         self.assertEqual(self.state("done")["completed"], 3)
 
+    def resume_first_child(self, refused):
+        self.with_outputs()
+        self.click("open", "1")
+        self.click("defer", "external Signoff")
+        self.owner.votes["work-1-1"] = 6
+        self.assertEqual(self.state("parked")["parked"], [1])
+        self.click("unpark")
+        self.owner.reject[refused] = "session"
+        report = self.state("blocked")
+        self.assertIn("work-1-1-resume", self.owner.requests)
+        self.assertEqual(report["pending"], [])
+        self.click("home")
+        return report["held"]
+
+    def test_lead_loss_after_resumed_work_allows_replacement_before_retry(self):
+        self.assertEqual(self.resume_first_child("start-2"), [1])
+        self.click("open", "1")
+        self.click("history")
+        self.click("subteam")
+        self.click("replace", "1")
+        self.assertEqual(self.step()["held"], [1])
+        self.assertNotIn("work-2-1", self.owner.requests)
+        self.click("task")
+        self.click("retry", "Check the resumed work")
+        self.assertEqual(self.state("done")["completed"], 3)
+        self.assertEqual(self.owner.requests["lead-1-2"]["session"], self.owner.handles[0])
+
+    def test_accepted_resumed_child_keeps_its_original_decision_on_replacement(self):
+        self.assertEqual(self.resume_first_child("lead-2-1"), [2])
+        earlier = self.plan()[1]
+        self.assertEqual(earlier["state"], "accepted")
+        self.click("open", "2")
+        self.click("history")
+        self.click("subteam")
+        self.click("replace", "1")
+        self.click("task")
+        self.click("retry", "Run with the new lead")
+        self.assertEqual(self.state("done")["completed"], 3)
+        self.assertEqual(self.plan()[1], earlier)
+        self.assertEqual(self.sql("SELECT slot,state FROM stage_run WHERE task=1 AND kind='lead'"), [(2, "passed")])
+        self.assertEqual(self.owner.requests["lead-2-2"]["session"], self.owner.handles[0])
+
+    def test_repair_unstarted_tester_behind_a_shared_output_before_replacing_lead(self):
+        self.prepare()
+        c = self.click
+        c("delegate", "1,2")
+        for n in ("1", "2"):
+            c("home")
+            c("open", n)
+            if n == "2":
+                c("pipeline", "code")  # Slot 2 is both the automatic tester and the sub-team lead.
+            c("settings")
+            c("output", "paths src/api")
+        c("home")
+        self.owner.reject["start-2"] = "session"
+        c("approve")
+        self.assertEqual(self.state("blocked")["held"], [1])
+        c("open", "2")
+        self.assertIn("Output held by #1", str(self.view()))
+        c("settings")
+        c("routing")
+        c("subteam")
+        c("replace", "1", status="refused")
+        c("task")
+        c("settings")
+        self.assertIn("routes", self.offers())
+        c("routes", "0 4 1", status="refused")
+        c("routing")
+        c("stage", "lead 1", status="refused")
+        c("stage", "test 4")
+        c("subteam")
+        c("replace", "1")
+        self.assertEqual(self.step()["held"], [1])
+        self.assertNotIn("work-2-1", self.owner.requests)
+        c("open", "1")
+        c("retry", "Inspect the module")
+        self.assertEqual(self.state("done")["completed"], 3)
+        self.assertEqual(self.owner.requests["test-2-1"]["session"], self.owner.handles[3])
+        self.assertEqual(self.owner.requests["lead-2-1"]["session"], self.owner.handles[0])
+
+    def test_replacement_does_not_override_an_outstanding_wait(self):
+        self.with_outputs()
+        self.click("open", "2")
+        self.click("park", "external Ready")
+        self.owner.reject["start-2"] = "session"
+        self.assertEqual(self.state("blocked")["held"], [1])
+        self.click("history")
+        self.click("subteam")
+        self.click("replace", "1", status="refused")
+        self.assertEqual(self.plan()[2]["state"], "parked")
+        self.click("task")
+        self.click("unpark")
+        self.click("history")
+        self.click("subteam")
+        self.click("replace", "1")
+        self.assertNotIn("work-2-1", self.owner.requests)
+
+    def test_template_after_replacement_rebinds_only_the_new_draft(self):
+        self.with_outputs()
+        self.owner.reject["lead-2-1"] = "session"
+        self.assertEqual(self.state("blocked")["held"], [2])
+        c = self.click
+        c("open", "2")
+        c("history")
+        c("subteam")
+        c("replace", "1")
+        c("task")
+        c("retry", "Check again")
+        self.assertEqual(self.state("done")["completed"], 3)
+        earlier = self.plan()
+        self.assertEqual([earlier[n]["sublead"] for n in (1, 2)], [2, 1])
+        c("home")
+        c("designer")
+        c("templates")
+        c("save", "Repaired")
+        c("apply", "Repaired")
+        plan = self.plan()
+        self.assertEqual([plan[n]["sublead"] for n in (4, 5)], [1, 1])
+        self.assertEqual(plan[6]["children"], [4, 5])
+        self.assertEqual({n: plan[n] for n in earlier}, earlier)
+        self.assertFalse(any(key.startswith("work-4-") for key in self.owner.requests))
+        c("approve")
+        self.assertEqual(self.state("done")["completed"], 6)
+        for key in ("lead-4-1", "lead-5-1", "work-6-1"):
+            self.assertEqual(self.owner.requests[key]["session"], self.owner.handles[0])
+
 
 if __name__ == "__main__":
     unittest.main()

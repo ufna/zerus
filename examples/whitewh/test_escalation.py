@@ -241,6 +241,35 @@ class Escalation(unittest.TestCase):
         self.app.state("blocked")
         self.assertFalse(self.letters())
 
+    def test_scoped_retry_waits_for_a_new_file_decision_on_both_paths(self):
+        for advice in (False, True):
+            with self.subTest(advice=advice):
+                self.new_team()
+                self.plan("release", "1")
+                def files(number):
+                    return w.notify(self.app.path, dict(request=base.token(), value=(
+                        f"baseline 1 {number} " + "c"*64 + " a.h b.h")))
+                self.assertEqual(files(1)["status"], "applied")
+                self.app.state("blocked")
+                if advice:
+                    self.click("workflow")
+                    self.click("operations")
+                    self.click("inbox")
+                    self.click("assess", "1")
+                    self.app.state("blocked")
+                    self.assertIn("file review", str(self.app.view()))
+                    self.click("allow")
+                else:
+                    self.click("open", "1")
+                    self.click("retry", "Correct files")
+                self.assertEqual(self.app.state("blocked")["held"], [1])
+                self.assertNotIn("work-1-2", self.owner.requests)
+                self.assertEqual(self.sql("PRAGMA user_version"), [(501,)])
+                self.assertEqual(files(1)["status"], "stale")
+                self.assertEqual(files(2)["status"], "applied")
+                self.app.state("build")
+                self.assertIn("Edit only a.h. Prior edits at approval in b.h", self.owner.requests["work-1-2"]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

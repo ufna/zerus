@@ -44,6 +44,9 @@ and gates have settled. The change covers unfinished decisions and
 the parent summary. Earlier verdicts retain their original assignments.
 A held task needs an explicit new attempt. Its [output locks](outputs.md)
 stay in place. A missing receipt never authorizes sending again.
+If the unavailable lead was also the tester or reviewer of another
+unstarted child, open that child's **Task settings → Set stage slots**
+and move the affected check to an eligible member first.
 
 One approval releases the whole group. Nested groups, separate child
 approvals and transferring membership to a different installation are

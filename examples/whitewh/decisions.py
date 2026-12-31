@@ -38,6 +38,27 @@ def _identity(root):
                    attention.stamp(root / "operator.db")[:2]])
 
 
+def _checkpoint(host):
+    path = host.state_dir / "checkpoint"
+    require(path.resolve(strict=True) == path, "unsafe_checkpoint")
+    stamp = attention.stamp(path, private=False)
+    marker = attention.stamp(path.with_name("checkpoint.initialized"), private=False)
+    identity = digest([str(path), stamp[:2], marker])
+    return path, identity, digest([stamp, marker])
+
+
+def _check_recovery(host, token, identity, before):
+    # The display host converts an absent guest decision to a final refusal.
+    # Only the original, unchanged pre-command checkpoint may prove absence.
+    path, current, pin = _checkpoint(host)
+    require(current == identity, "changed_checkpoint")
+    if pin != before:
+        with attention.snapshot(path) as db:
+            decision = db.execute("SELECT status FROM decision WHERE request=?", (token,)).fetchone()
+            require(decision and decision[0] in ("applied", "refused", "stale"), "changed_checkpoint")
+        require(_checkpoint(host) == (path, current, pin), "changed_checkpoint")
+
+
 def _current(root, team, item, *, outcome=False):
     # Reuse attention's private snapshot, including the reviewed variant,
     # roster, installation binding, supported checkpoint and history checks.
@@ -63,6 +84,7 @@ class _Page(session_views.SessionViews):
         self.team = team
         self.storage = storage
         self.checkpoint = None
+        self.checkpoint_identity = None
         self.outcome_sha = None
         super().__init__([host])
 
@@ -87,12 +109,18 @@ class _Page(session_views.SessionViews):
                         WHERE generation=? AND request=? AND action='command' AND outcome='unknown' LIMIT 2""",
                                             (host.generation, req["token"])).fetchall()
                     require([r[0] for r in proof] == [self.outcome_sha], "different_command")
+                    if row[0] == "unknown":
+                        _check_recovery(host, req["token"], self.checkpoint_identity, self.checkpoint)
             else:
-                require(not host.unsettled(), "unresolved_input")
-                path = host.state_dir / "checkpoint"
-                require(path.resolve(strict=True) == path, "unsafe_checkpoint")
-                pin = digest([attention.stamp(path, private=False),
-                              attention.stamp(path.with_name("checkpoint.initialized"), private=False)])
+                require(not host.unsettled() and not host.db.execute(
+                    "SELECT 1 FROM effects WHERE state IN ('unknown','declining') "
+                    "OR delivery='unknown' LIMIT 1").fetchone(), "unresolved_input")
+                require(not host._has("whitewh_land") or not host.db.execute(
+                    "SELECT 1 FROM whitewh_land WHERE state='unknown' LIMIT 1").fetchone(), "unresolved_input")
+                _, identity, pin = _checkpoint(host)
+                if self.checkpoint_identity is not None:
+                    require(self.checkpoint_identity == identity, "changed_checkpoint")
+                self.checkpoint_identity = identity
                 if self.checkpoint is not None:
                     require(self.checkpoint == pin, "changed_checkpoint")
                 self.checkpoint = pin
@@ -180,7 +208,8 @@ def review(operators, expected, row, decision, note=None):
         require(ticket and ticket["status"] is None, "stale_offer")
         scope = dict(format=FORMAT, queueSha256=expected, row=row, initialRevision=initial,
                      team=team, item=item, command=command,
-                     storageSha256=storage, checkpointSha256=page.checkpoint, view=view,
+                     storageSha256=storage, checkpointSha256=page.checkpoint,
+                     checkpointIdentitySha256=page.checkpoint_identity, view=view,
                      offer=control.reference(token), expires=ticket["expires"])
         return dict(scope=scope, scopeSha256=digest(scope))
 
@@ -209,6 +238,9 @@ def resolve(operator, proposal, expected, *, outcome=False):
     with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
         page = _Page(host, team, scope["storageSha256"])
         page.checkpoint = scope["checkpointSha256"]
+        page.checkpoint_identity = scope["checkpointIdentitySha256"]
+        require(all(re.fullmatch("[a-f0-9]{64}", s) for s in (page.checkpoint, page.checkpoint_identity)),
+                "invalid_checkpoint")
         ticket = _ticket(host, scope)
         if not ticket:
             return {"status": "unknown" if outcome else "stale"}

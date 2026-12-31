@@ -592,6 +592,8 @@ class Project:
     def wait(self, task):
         if self.draft(task):
             return "Draft"
+        if task.get("renew_baseline"):
+            return "Review files for the new attempt"
         if self.phase(task["phase"])["barrier"]:
             for n in range(1, task["phase"]):
                 if not self.phase(n)["released"] or any(t["state"] != "accepted" for t in self.rows(n)):
@@ -696,7 +698,8 @@ class Project:
     def report(self):
         m = self.meta
         completed = sum(t["state"] == "accepted" for t in self.tasks.values())
-        held = [t["n"] for t in self.tasks.values() if t["state"] == "held" and not escalating(self, t)]
+        held = [t["n"] for t in self.tasks.values() if t.get("renew_baseline") or
+                t["state"] == "held" and not escalating(self, t)]
         parked = [t for t in self.tasks.values() if t["state"] == "parked"]
         missing = [k for k, row in self.pending.items() if row["state"] == "missing"]
         active = any(not self.draft(t) and t["state"] != "accepted" for t in self.tasks.values())
@@ -862,7 +865,8 @@ def finish(p, task, state, reason):
 
 def retry(task, note):
     require(len(note.encode()) <= 32)
-    task.pop("baseline", None)
+    if task.pop("baseline", None):
+        task["renew_baseline"] = True
     task.pop("continuation", None)
     task.update(ordinal=task["ordinal"] + 1, index=0, state="queued", note=note, reason="")
 
@@ -1150,6 +1154,7 @@ def baseline(p, value):
     require(len(names) <= 16 and len(set(names)) == len(names)
             and all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", part)
                     for name in names for part in name.split("/")))
+    task.pop("renew_baseline", None)
     task["baseline"] = dict(attempt=int(attempt), scope=scope, outputs=outputs, prior=prior)
     for kind in p.stages(task):
         if kind not in GATES:
@@ -1580,6 +1585,8 @@ def proposed_change(p, item):
 def allow_change(p, item):
     candidate = proposed_change(p, item)
     require(candidate)
+    if candidate.get("renew_baseline"):
+        enable_v5(p.db)
     if item["kind"] == "add":
         candidate["created"] = p.meta["revision"] + 1
         if item["released"]:
@@ -2089,6 +2096,12 @@ def templates(ui):
                     task["children"] = [base + n for n in item["children"]]
                 if "parent" in item:
                     task["parent"] = base + item["parent"]
+            for task in p.rows():
+                if "parent" in task:
+                    replacement = p.tasks[task["parent"]]["owner"]
+                    if task["routes"][2] == task["sublead"]:
+                        task["routes"] = [*task["routes"][:2], replacement]
+                    task["sublead"] = replacement
             p.goto("home")
         ui.action("apply", "Create phase from template", apply, "Template name")
     ui.action("designer", "Designer")
@@ -2155,7 +2168,7 @@ def record(ui):
 
 def editable_assignment(p, task):
     return ((task["state"] == "held" or
-             (not {"baseline", "may_wait", "continuation"}.intersection(task)
+             (not {"baseline", "may_wait", "continuation", "renew_baseline"}.intersection(task)
               and task["state"] == "queued" and task["index"] == 0))
             and not escalating(p, task)
             and not any(run["task"] == task["n"] for run in p.pending.values()))
@@ -2253,8 +2266,11 @@ def full_task(ui):
     if state == "held" and not issue and t["ordinal"] < 10 and not m["error"] and editable_assignment(p, t):
         def restart(value):
             retry(t, value)
+            if t.get("renew_baseline"):
+                enable_v5(p.db)
             p.goto("task")
-        ui.action("retry", "Authorize a new attempt", restart, "Correction for the worker, up to 32 UTF-8 bytes")
+        label = "Retry after a new file review" if "baseline" in t else "Authorize a new attempt"
+        ui.action("retry", label, restart, "Correction for the worker, up to 32 UTF-8 bytes")
     if state == "gate":
         ui.action("waiting", "Review gate")
     if state == "parked":
@@ -2265,6 +2281,7 @@ def full_task(ui):
         if state == "queued":
             ui.action("disarm", "Remove wait option", lambda: t.pop("may_wait"))
     elif (not draft and state == "queued" and "baseline" not in t and "continuation" not in t
+          and not t.get("renew_baseline")
           and not issue and not m["error"] and t["index"] <= 1
           and p.stages(t)[t["index"]] in ("work", "review")):
         example = "after SECONDS, task NUMBER, or external LABEL"
@@ -2276,6 +2293,10 @@ def full_task(ui):
             p.goto("preview")
         ui.action("preview", "Preview workflow", preview)
     ui.home()
+
+
+def repair_route(p, t):
+    return t.get("sublead") in p.meta["unavailable"] and unstarted(t)
 
 
 def settings(ui):
@@ -2299,7 +2320,7 @@ def settings(ui):
             enable_extended(p.db)
             p.goto("routing")
         ui.action("routing", "Choose members and roles", editor)
-    if editable_assignment(p, t) and (p.draft(t) or t["state"] == "held"):
+    if editable_assignment(p, t) and (p.draft(t) or t["state"] == "held" or repair_route(p, t)):
         def roles(value):
             fields = value.split(" ")
             require(len(fields) == len(CHECKS))
@@ -2364,8 +2385,8 @@ def routing(ui):
         ui.action("subteam", "Sub-team", lambda: show_subteam(p))
     if editable_assignment(p, task):
         offer_assignment(ui, task)
-        if p.draft(task) or task["state"] == "held":
-            if m.get("pools") or task.get("work_role"):
+        if p.draft(task) or task["state"] == "held" or repair_route(p, task):
+            if (m.get("pools") or task.get("work_role")) and not repair_route(p, task):
                 ui.action("work-role", "Assign by role", lambda value: p.staff(task, value),
                           "Role with worker slots, or - to choose from all workers")
             if checks:
@@ -2412,8 +2433,9 @@ def replaceable_lead(p, parent, children):
     return (not p.draft(parent) and parent["owner"] in p.meta["unavailable"]
             and parent["state"] in ("held", "queued") and not parent["index"]
             and not p.meta["error"] and not p.pending and not p.meta["gate"]
-            and all(t["state"] in ("queued", "held", "accepted") and not escalating(p, t)
-                    and not {"continuation", "may_wait", "baseline"}.intersection(t) for t in group))
+            and all(t["state"] in ("held", "accepted") and not escalating(p, t) or
+                    t["state"] == "queued" and not {"may_wait", "baseline", "renew_baseline"}.intersection(t)
+                    for t in group))
 
 
 def replace_lead(p, parent, children, value):
@@ -2718,7 +2740,8 @@ def letter(ui):
             elif kind == "pipeline":
                 decision = "Change draft pipeline"
             else:
-                decision = f"Authorize attempt {candidate['ordinal']}"
+                decision = (f"Queue attempt {candidate['ordinal']} for file review" if candidate.get("renew_baseline")
+                            else f"Authorize attempt {candidate['ordinal']}")
                 ui.row("Correction", candidate["note"])
             ui.row("Author", f"Slot {candidate['owner']}  /  {p.role(candidate['owner'])}")
             ui.row("Pipeline", f"{candidate['pipeline']}  /  {candidate['rounds']} automatic attempts")
@@ -2857,8 +2880,9 @@ def waiting(ui):
             ui.row("Review", "Check the work and the self-check before deciding.")
             ui.action("accept", "Accept this step", lambda: resolve_gate(p, True, "Owner accepted"))
             ui.action("return", "Return for correction", lambda: resolve_gate(p, False, "Owner returned"))
-    for t in ui.window([t for t in p.tasks.values() if t["state"] == "held" and not escalating(p, t)], 4):
-        ui.row(f"Held #{t['n']}", t["reason"])
+    for t in ui.window([t for t in p.tasks.values() if t.get("renew_baseline") or
+                        t["state"] == "held" and not escalating(p, t)], 4):
+        ui.row(f"Held #{t['n']}", "Review new file scope with the operator" if t.get("renew_baseline") else t["reason"])
     ui.open()
     ui.action("phases", "Phases")
     ui.action("workflow", "Workflow")
