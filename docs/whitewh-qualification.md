@@ -88,7 +88,12 @@ scripted session responses, isolated compiler and Git state changes.
   A local second process tests the protocol. Record transport and machine
   identity separately for a cross-computer trial.
 * Assign different writers and reviewers, reassign a returned task and
-  check that neither author can approve it.
+  check that neither author can approve it. [Close one missing reply](../examples/whitewh/recovery.md)
+  after a confirmed submission. Lose the closure response, reconcile,
+  and check that a late result earns no credit. Assign a different
+  approved worker. Require a fresh attempt with its own request and
+  independent review. Repeat with a result that wins the race and
+  with an unknown delivery. Neither permits replacement by this path.
 * [Defer an assignment](../examples/whitewh/README.md#let-a-member-work-on-something-else)
   to a version check. Run another job on the same slot. Check the
   [owner queue](../examples/whitewh/attention.md), then admit the expected

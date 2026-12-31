@@ -14,7 +14,7 @@ try:
     import branch_git
     import control
     import whitewh
-    from control import canonical, digest, encode, require
+    from control import canonical, digest, encode, operator, require
     from integration import ReviewError, git, source, tracked
 finally:
     sys.path.pop(0)
@@ -36,16 +36,6 @@ def parse(argv):
         if name == "confirm":
             command.add_argument("--effect", required=True)
     return parser.parse_args(argv)
-
-
-def operator(host):
-    host._current()
-    active = host.active(host.generation)
-    require(active and not host.unsettled() and not control.session_update.pending(host), "inactive")
-    row = host.db.execute("SELECT * FROM whitewh_control WHERE generation=?", (host.generation,)).fetchone()
-    require(row and row["binding"] == control.binding(host, row["cli"], row["cli_sha"], row["scope_sha"]),
-            "changed_installation")
-    return row
 
 
 def options(policy, area):
@@ -332,6 +322,18 @@ def prepare(host, row, machine, slot):
     grant = policy(host)
     seat = str(list(host.targets).index(row["target"]) + 1)
     if seat not in grant["slots"]:
+        # A new author must not silently downgrade an earlier Work assignment.
+        # Check reservations too, including a refusal before switching Git.
+        match = re.fullmatch(r"work-([1-9][0-9]?)-[0-9]+(?:-resume)?", row["id"])
+        if grant.get("pinReviews") and match:
+            ordered = list(host.targets)
+            pinned = {ordered[int(i) - 1] for i in grant["slots"]}
+            prior = host.db.execute("SELECT target FROM effects WHERE id GLOB ? AND op='send' LIMIT 128",
+                                    (f"work-{match[1]}-*",))
+            if any(target in pinned for (target,) in prior):
+                require(row["state"] == "reserved" and row["wire"] is None, "changed_reservation")
+                host._record(row, "refused", problem="branch_pin_required")
+                return False
         return True
     task = _work(host, row, seat, review_base=grant["head"] if grant.get("pinReviews") else None)
     if task is False:

@@ -354,6 +354,25 @@ a new decision. On a transport error query the original outcome. If a
 controller loop encounters `BlockingIOError`, back off and schedule another
 bounded turn. A lost effect response still requires reconciliation.
 
+## Retire one missing result
+
+The trusted source operator can call
+`Host.abandon_result(effect_id, request, digest, generation)` after an
+explicit decision on one confirmed, submitted send. Bind the original
+effect ID, request UUID, SHA-256 of the stored request body and active
+generation. The guest has no operation to close a ticket.
+
+The original owner's receipt decides the outcome. A winning result
+returns `confirmed`. A successful closure returns `abandoned` and keeps
+`delivery=submitted` in the audit. The exact guest receipt then reports
+`refused` with reason `abandoned`. This is a refusal to accept a result
+for an already delivered request. Future sends on that handle are
+refused. Neither result stops a process or restores budget. Keep
+unresolved delivery separate. After a lost reply the pump checks the
+original ticket and cannot issue a closure or repeat the send. Keep the
+current operator tooling with the journal. Earlier operators do not
+recognize retired handles. This also applies when rolling guest code back.
+
 ## Updating
 
 Use the [transition guide](../scripts/extensions/provider_lab/updates.md)

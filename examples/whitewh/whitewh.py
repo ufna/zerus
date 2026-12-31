@@ -1133,10 +1133,17 @@ def settle(p, run, reply, *, submitted_directly=False):
         end_run(p, run, "refused", reason)
         if reason == "conflict":
             m["error"] = "Conflicting operator record for " + run["id"]
-        if run["kind"] == "start" or reason == "session":
-            m["unavailable"].append(slot)
+        if run["kind"] == "start" or reason in ("session", "abandoned"):
+            if slot not in m["unavailable"]:
+                m["unavailable"].append(slot)
         if run["kind"] == "work":
             clear_commit(task)
+            if reason == "abandoned":
+                # This closes a submitted request. The worker may still be
+                # acting on it, so no standby or automatic correction applies.
+                finish(p, task, "held", f"Work on slot {slot} was abandoned. It may still be running. "
+                       "Inspect the session and its output. Check folder access before reassigning.")
+                return
         if task and use_standby(p, task, run, reason, submitted_directly):
             return
         if task:
@@ -2386,6 +2393,38 @@ def offer_assignment(ui, task):
     ui.action("assign", "Assign work", assign, f"Pin slot 1 to {TARGET_COUNT}. This replaces any worker role.")
 
 
+def reassignments(p, task):
+    """Offer one new attempt only after the exact submitted Work was abandoned."""
+    m = p.meta
+    if (task["state"] != "held" or task["ordinal"] >= 10 or task["index"]
+            or task["owner"] not in m["unavailable"] or task.get("run") != work_id(task)
+            or m["error"] or m["gate"] or p.wait(task) or not editable_assignment(p, task)
+            or {"parent", "children", "baseline", "renew_baseline"} & task.keys()
+            or "verify" in p.stages(task) or any(row["state"] != "delivered" for row in p.pending.values())):
+        return {}
+    prior = p.db.execute("""SELECT 1 FROM stage_run s JOIN attempt a
+                            ON a.task=s.task AND a.ordinal=s.ordinal AND a.slot=s.slot
+                            WHERE s.id=? AND s.task=? AND s.ordinal=? AND s.slot=? AND s.kind='work'
+                              AND s.state='refused' AND s.result='abandoned' AND a.state='held'""",
+                         (task["run"], task["n"], task["ordinal"], task["owner"])).fetchone()
+    if not prior:
+        return {}
+    busy = {row["slot"] for row in p.pending.values()}
+    choices = {}
+    for slot in p.authors(task):
+        if slot in busy or slot in m["unavailable"]:
+            continue
+        candidate = dict(task, owner=slot)
+        retry(candidate, "")
+        candidate.pop("run", None)
+        candidate.pop("automatic_slot", None)
+        if (p.issue(candidate) or any(executor(task, k) != executor(candidate, k) for k in p.stages(task)[1:])
+                or p.estimate([candidate], phase_number=task["phase"]) + m["effects"] > EFFECTS):
+            continue
+        choices[slot] = candidate
+    return choices
+
+
 def full_task(ui):
     p, m = ui.p, ui.m
     t = p.tasks[m["focus"]]
@@ -2466,6 +2505,16 @@ def full_task(ui):
     if editable_assignment(p, t):
         offer_assignment(ui, t)
         ui.action("settings", "Task settings")
+    if choices := reassignments(p, t):
+        def reassign(value):
+            raw, _, confirm = value.partition(" ")
+            slot = positive(raw, TARGET_COUNT)
+            require(confirm == "retry" and slot in choices)
+            enable_extended(p.db)
+            p.tasks[t["n"]] = choices[slot]
+            p.goto("task")
+        ui.action("reassign", "Reassign and retry", reassign,
+                  f"After inspection enter {next(iter(choices))} retry. Eligible slots {slot_list(choices)}")
     if state == "held" and not issue and t["ordinal"] < 10 and not m["error"] and editable_assignment(p, t):
         def restart(value):
             retry(t, value)

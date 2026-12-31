@@ -90,6 +90,9 @@ attempt. Checks need room for two full IDs. If the check text exceeds
 the program's byte limit, the operator refuses Work before delivery.
 Look for `branch_commit_text_limit` in the audit. Shorten the request
 or prepare a [plan with details](new-team.md) for a new installation.
+After a Work reservation on a pinned slot, use another pinned slot for
+any later reassignment of that task. An unpinned successor records
+`branch_pin_required` and receives no Work message.
 Shared-folder tasks and ordinary branch switching keep their original
 behavior without this option.
 
