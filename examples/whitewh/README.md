@@ -53,7 +53,14 @@ changes over HEAD. These tools stay outside the installed file.
 2. Choose **Choose agents and computers**. Set up the four default slots
    below or the 3–16 slots in your generated installation.
    Use Codex or Claude. For a new session, choose an
-   account and the project folder. To continue a conversation, select **Use
+   account and the project folder. New sessions share a folder per
+   computer by default. To give two authors independent checkouts, prepare
+   the worktrees first. Choose **Separate folder** for each author and
+   select those existing directories. Leave the lead and reviewer on the
+   shared folder. Give them the branch or commit to inspect in the task
+   instructions. Uncommitted changes stay in the author's worktree.
+   On Linux the [batch tool](checkouts.md) can also prepare this layout.
+   To continue a conversation, select **Use
    an existing session** and choose the running session by name. Verify
    the exact account, folder and session identity in the native dialog.
 3. Choose **Review and enable…**. Accept only if the program should be able

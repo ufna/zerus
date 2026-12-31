@@ -83,6 +83,119 @@ class Checkouts(unittest.TestCase):
     def create(self):
         return self.call("create", self.call("plan")["scopeSha256"])["controlScopeSha256"]
 
+    def mixed(self):
+        git(self.repo, "switch", "base")
+        self.data["slots"][0]["placement"] = "shared"
+        self.data["slots"][1]["placement"] = "worktree"
+        self.data["slots"][3]["placement"] = "read_only"
+        self.spec.write_bytes(control.encode(self.data))
+
+    def test_mixed_placement_review_preserves_local_data_and_installs_only_after_second_review(self):
+        self.mixed()
+        tracked = self.repo / "sum.c"
+        tracked.write_text("staged change")
+        git(self.repo, "add", "sum.c")
+        tracked.write_text("working change")
+        (self.repo / ".gitignore").write_text("/ignored\n")
+        (self.repo / "ignored").write_text("outside the commit")
+        (self.repo / "untracked").write_text("local notes")
+        (self.repo / "link").symlink_to(self.home)
+        index = Path(git(self.repo, "rev-parse", "--path-format=absolute", "--git-path", "index").decode().strip())
+        files = [tracked, index, self.repo / ".gitignore", self.repo / "ignored", self.repo / "untracked"]
+        before = [(file.read_bytes(), file.stat().st_ctime_ns) for file in files]
+        plan = self.call("plan")
+        scope = plan["scope"]
+        self.assertIn("advisory only", scope["shared"]["notice"])
+        self.assertIn("ignored", scope["shared"]["notice"])
+        self.assertNotIn("local notes", str(scope))
+        pin = [self.repo.stat().st_dev, self.repo.stat().st_ino]
+        self.assertEqual(scope["shared"]["pin"]["directory"], pin)
+        areas = scope["areas"]
+        self.assertEqual([a["placement"] for a in areas], ["shared", "worktree", "worktree", "read_only"])
+        self.assertEqual([a["branch"] for a in areas],
+                         [self.base, "refs/heads/whitewh/sample-slot-2-task-5",
+                          "refs/heads/whitewh/sample-slot-3-task-3", self.base])
+        self.assertFalse(list(self.root.iterdir()) or self.config.exists())
+        receipt = self.call("create", plan["scopeSha256"])
+        self.assertEqual(receipt, self.call("status"))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir() if p.is_dir()),
+                         ["sample-slot-2-task-5", "sample-slot-3-task-3"])
+        refs = git(self.repo, "for-each-ref", "--format=%(refname)", "refs/heads/whitewh")
+        self.assertEqual(refs.decode().splitlines(), [a["branch"] for a in areas[1:3]])
+        slots = [target["slots"][0] for target in json.loads(self.config.read_bytes())["targets"]]
+        self.assertEqual([s["folder"] for s in slots], list(map(str, [
+            self.repo, self.worker, self.root / "sample-slot-3-task-3", self.repo])))
+        self.assertEqual(slots[0]["expected_directory"], pin)
+        self.assertEqual(slots[3]["expected_directory"], pin)
+        self.assertTrue(all("placement" not in s and "task" not in s for s in slots))
+        self.assertEqual((self.worker / "sum.c").read_bytes(), git(self.repo, "show", self.head + ":sum.c"))
+        self.call("install", plan["scopeSha256"], fail=True)
+        self.assertFalse(self.calls or self.operator.exists())
+        self.assertEqual(self.call("install", receipt["controlScopeSha256"])["status"], "active")
+        self.assertEqual(self.calls, ["version", "--describe", "authorize"])
+        self.assertEqual([(file.read_bytes(), file.stat().st_ctime_ns) for file in files], before)
+        self.assertEqual((self.repo / "link").readlink(), self.home)
+
+    def test_shared_slots_bind_the_exact_current_branch_and_head_before_writes_and_install(self):
+        self.mixed()
+        plan = self.call("plan")["scopeSha256"]
+        git(self.repo, "switch", "-c", "same-head")
+        self.call("create", plan, fail=True)
+        git(self.repo, "switch", "--detach", self.head)
+        self.call("create", plan, fail=True)
+        self.assertFalse(list(self.root.iterdir()) or self.config.exists())
+        git(self.repo, "switch", "base")
+        digest = self.call("create", plan)["controlScopeSha256"]
+        git(self.repo, "switch", "same-head")
+        self.call("status", fail=True)
+        self.call("install", digest, fail=True)
+        git(self.repo, "switch", "base")
+        git(self.repo, "update-ref", self.base, "refs/heads/candidate", self.head)
+        self.assertEqual(self.call("install", digest, fail=True), "changed_base")
+        self.assertFalse(self.calls or self.operator.exists())
+
+    def test_shared_source_directory_swap_retaining_git_marker_stops_install(self):
+        self.mixed()
+        self.reject_swap(self.create(), "changed_area_record")
+
+    def test_all_shared_primary_checkout_needs_no_new_branch_and_refuses_a_directory_swap(self):
+        self.repo = self.repo.with_name("project")
+        self.base = "refs/heads/candidate"
+        self.head = integration.tracked(self.repo, self.base)
+        self.data.update(repo=str(self.repo), base=self.base, head=self.head,
+                         slots=[dict(agent="codex", placement="shared") for _ in range(4)])
+        self.spec.write_bytes(control.encode(self.data))
+        refs = git(self.repo, "show-ref")
+        with patch.object(integration, "area", side_effect=AssertionError):
+            digest = self.create()
+            self.assertEqual(self.call("status")["controlScopeSha256"], digest)
+        self.assertEqual(refs, git(self.repo, "show-ref"))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), [".whitewh-sample.batch", ".whitewh-sample.ready"])
+        self.reject_swap(digest, "changed_batch_record")
+
+    def reject_swap(self, digest, failure):
+        saved = self.repo.with_name("previous")
+        self.repo.rename(saved)
+        self.repo.mkdir()
+        for path in saved.iterdir():
+            path.rename(self.repo / path.name)
+        self.assertEqual(git(self.repo, "symbolic-ref", "HEAD").decode().strip(), self.base)
+        self.assertEqual(self.call("install", digest, fail=True), failure)
+        self.assertFalse(self.calls or self.operator.exists())
+
+    def test_mixed_placement_is_explicit_and_never_reserves_a_shared_task_branch(self):
+        self.mixed()
+        plan = self.call("plan")["scopeSha256"]
+        for placement in ("read_only", "shared", "private", None, True, 1, [], {}):
+            spec = deepcopy(self.data)
+            spec["slots"][1]["placement"] = placement
+            self.spec.write_bytes(control.encode(spec))
+            self.call("plan", fail=True)
+        self.data["slots"][3]["placement"] = "shared"
+        self.spec.write_bytes(control.encode(self.data))
+        self.assertEqual(self.call("create", plan, fail=True), "different_proposal")
+        self.assertFalse(list(self.root.iterdir()) or self.config.exists() or self.calls)
+
     def test_isolated_script_to_control_install_preserves_dirty_source(self):
         def cli(action, *extra):
             args = [sys.executable, "-IB", checkouts.__file__, action, *self.args, *extra]
@@ -96,6 +209,9 @@ class Checkouts(unittest.TestCase):
         refs = git(self.repo, "show-ref")
         self.assertEqual(cli("status"), {"status": "missing"})
         plan = cli("plan")
+        self.assertNotIn("shared", plan["scope"])
+        self.assertTrue(all(set(area) == {"branch", "scopeSha256", "slot", "task"}
+                            for area in plan["scope"]["areas"]))
         self.assertEqual(list(self.root.iterdir()), [])
         self.assertEqual(git(self.repo, "show-ref"), refs)
         self.assertFalse(self.config.exists())

@@ -15,6 +15,8 @@ pub(super) struct Target {
     account: Option<String>,
     selected: Option<Value>,
     binding: Option<Value>,
+    separate: bool,
+    picked: Option<Value>,
 }
 
 struct Peer {
@@ -30,6 +32,10 @@ impl Target {
 
     pub(super) fn reusing(&self) -> bool {
         self.selected.is_some()
+    }
+
+    pub(super) fn shared_local(&self) -> bool {
+        self.local() && !self.separate
     }
 }
 
@@ -86,6 +92,11 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         // Renderer input is only a lookup key and refusal constraints.
         // Session label, account and directory come from the native mirror.
         let selection = fields.get("selected");
+        let separate = match fields.get("separateFolder") {
+            None => false,
+            Some(Value::Bool(true)) if selection.is_none() => true,
+            _ => return Err("invalid"),
+        };
         if let Some(pin) = selection {
             if account.is_some()
                 || fields.contains_key("folder")
@@ -98,8 +109,10 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
                 return Err("invalid");
             }
         }
-        let width =
-            fields.len() - usize::from(account.is_some()) - usize::from(selection.is_some());
+        let width = fields.len()
+            - usize::from(account.is_some())
+            - usize::from(selection.is_some())
+            - usize::from(separate);
         let peer = if alias.is_empty() {
             if width != 2 {
                 return Err("invalid");
@@ -117,7 +130,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
                 || !identifier(alias, 63)
                 || (selection.is_none()
                     && (!remote_folder(dir)
-                        || folders.insert(alias, dir).is_some_and(|d| d != dir)))
+                        || (!separate && folders.insert(alias, dir).is_some_and(|d| d != dir))))
             {
                 return Err("invalid");
             }
@@ -142,12 +155,34 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             account,
             selected: selection.cloned(),
             binding: None,
+            separate,
+            picked: None,
         });
     }
     if peers.len() + usize::from(selected.iter().any(|target| target.peer.is_none())) > MAX_OWNERS {
         return Err("invalid");
     }
     Ok(selected)
+}
+
+// Only the desktop can supply a local path. Keep each selected directory
+// open through enrollment, even when the person chose the same folder twice.
+pub(super) fn pick_individual(
+    plan: &mut [Target],
+    mut pick: impl FnMut(usize) -> Result<Option<PathBuf>>,
+    held: &mut Vec<fs::File>,
+) -> Result<bool> {
+    for (index, target) in plan.iter_mut().enumerate() {
+        if target.local() && target.separate {
+            let Some(path) = pick(index + 1)? else {
+                return Ok(false);
+            };
+            let (scope, handle) = folder(path)?;
+            held.push(handle);
+            target.picked = Some(scope);
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn bind(
@@ -249,9 +284,12 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
     };
     let here = render(&text!("This computer"));
     let default_account = render(&text!("Automatic at launch"));
-    let mut folders = BTreeMap::new();
+    let mut peers = BTreeMap::new();
     for target in plan {
         let index = targets.len();
+        if let Some(peer) = &target.peer {
+            peers.insert(peer.alias.as_str(), &peer.machine);
+        }
         if target.reusing() {
             let bound = target.binding.as_ref().ok_or(DESTINATION)?;
             let label = target
@@ -275,11 +313,16 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
         let agent = target.agent;
         let name = if agent == "claude" { "Claude" } else { "Codex" };
         let label = if let Some(peer) = &target.peer {
-            folders.insert(peer.alias.as_str(), (&peer.machine, &peer.folder));
             targets.push(json!({"computer":peer.alias,"machine":peer.machine,"agent":agent,"folder":peer.folder}));
             peer.alias.as_str()
         } else {
-            let mut slot = local.ok_or("invalid")?.clone();
+            let mut slot = if target.separate {
+                target.picked.as_ref()
+            } else {
+                local
+            }
+            .ok_or("invalid")?
+            .clone();
             slot["computer"] = json!("");
             slot["agent"] = json!(agent);
             targets.push(slot);
@@ -288,8 +331,15 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
         if let Some(account) = &target.account {
             targets[index]["account"] = json!(account);
         }
+        if target.separate {
+            targets[index]["separateFolder"] = json!(true);
+        }
         let account = target.account.as_deref().unwrap_or(&default_account);
-        message.push_str(&format!("\n{}. {name} — {label} — {account}", index + 1));
+        let dir = targets[index]["folder"].as_str().ok_or("invalid")?;
+        message.push_str(&format!(
+            "\n{}. {name} — {label} — {account}\n{dir}",
+            index + 1
+        ));
     }
     let risk = render(&text!("The extension can start agents and send instructions on these computers without asking again. Agents use the accounts shown above and their normal permissions. They can act outside the selected folders."));
     let limit = render(&text!("Access is limited to 128 launches and messages in total over 24 hours. Disable the extension to stop new work. Existing sessions stay open."));
@@ -297,16 +347,16 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
     if reuse {
         message.push_str(&format!("\n\n{}",render(&text!("New instructions enter the selected conversations with their existing history and permissions. Disabling access leaves these sessions running."))));
     }
-    if !folders.is_empty() {
-        let remote = render(&text!("Each computer uses its own folder. Zerus does not copy files between computers. The remote computer binds the folder when access starts."));
+    if plan.iter().any(|target| target.separate) {
+        let note = render(&text!("Zerus uses the folders shown for each session. It does not create worktrees, copy files or isolate agents from one another."));
+        message.push_str(&format!("\n\n{note}"));
+    }
+    if !peers.is_empty() {
+        let remote = render(&text!("Remote computers bind the folders when access starts. Zerus does not sync files between computers."));
         message.push_str(&format!("\n\n{remote}"));
     }
-    if let Some(local) = local.filter(|_| plan.iter().any(Target::local)) {
-        let dir = local["folder"].as_str().ok_or("invalid")?;
-        message.push_str(&format!("\n\n{here}\n{dir}"));
-    }
-    for (alias, (machine, dir)) in folders {
-        message.push_str(&format!("\n\n{alias} — {machine}\n{dir}"));
+    for (alias, machine) in peers {
+        message.push_str(&format!("\n\n{alias} — {machine}"));
     }
     Ok(message)
 }
@@ -513,6 +563,91 @@ mod tests {
         ] {
             assert_eq!(verify(&plan, |_| Some(stale.clone())), Err(DESTINATION));
         }
+    }
+
+    #[test]
+    fn individual_folders_are_shown_and_granted_for_the_exact_slot() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let first = root.join("one");
+        let last = root.join("two");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&last).unwrap();
+        let mut own = local();
+        own["separateFolder"] = json!(true);
+        own["account"] = json!("reviewer");
+        let mut peer = remote();
+        peer["separateFolder"] = json!(true);
+        peer["folder"] = json!("/peer/other");
+        let mut plan = parse(&json!([own, remote(), local(), peer, own])).unwrap();
+        let mut held = Vec::new();
+        let (shared, _file) = folder(root.clone()).unwrap();
+        assert!(confirmed_scope(&plan, Some(&shared)).is_err());
+        assert!(pick_individual(
+            &mut plan,
+            |number| {
+                Ok(Some(match number {
+                    1 => first.clone(),
+                    5 => last.clone(),
+                    _ => panic!("a shared or remote target must not open another picker"),
+                }))
+            },
+            &mut held
+        )
+        .unwrap());
+        assert_eq!(held.len(), 2);
+        let (scope, pages) = confirmed_scope(&plan, Some(&shared)).unwrap();
+        assert_eq!(pages.len(), 2);
+        let targets = &scope["targets"];
+        assert_eq!(targets[1], remote());
+        assert_eq!(targets[3], peer);
+        assert_eq!(targets[2]["folder"], json!(root));
+        assert!(targets[2].get("separateFolder").is_none());
+        for (i, path) in [first, last].iter().enumerate() {
+            let slot = i * 4;
+            assert_eq!(targets[slot]["folder"], json!(path));
+            assert_eq!(
+                targets[slot]["inode"],
+                held[i].metadata().unwrap().ino().to_string()
+            );
+            assert_eq!(targets[slot]["separateFolder"], true);
+            assert_eq!(targets[slot]["account"], "reviewer");
+            assert!(pages[i].contains(&format!("{}. Codex", slot + 1)));
+            assert!(pages[i].contains(&format!("reviewer\n{}", path.display())));
+            assert!(!pages[1 - i].contains(path.to_str().unwrap()));
+        }
+        assert!(pages[0].contains("/Users/example/demo room"));
+        assert!(pages[0].contains("/peer/other"));
+        assert!(pages[0].find("/Users/example").unwrap() < pages[0].find("/peer/other").unwrap());
+    }
+
+    #[test]
+    fn individual_choice_never_replaces_identity_checks_or_falls_back_on_cancel() {
+        let mut marked = remote();
+        marked["separateFolder"] = json!(true);
+        marked["folder"] = json!("/other");
+        let mut changed = marked.clone();
+        changed.as_object_mut().unwrap().remove("separateFolder");
+        assert!(parse(&json!([marked, remote(), changed])).is_err());
+        marked["machine"] = json!(OTHER);
+        assert!(parse(&json!([remote(), marked])).is_err());
+        for flag in [json!(false), json!("true"), Value::Null, json!(1)] {
+            assert!(
+                parse(&json!([{"agent":"codex","computer":"","separateFolder":flag}])).is_err()
+            );
+        }
+        let mut local = local();
+        local["separateFolder"] = json!(true);
+        let mut plan = parse(&json!([local])).unwrap();
+        assert!(!plan[0].shared_local());
+        assert!(!pick_individual(&mut plan, |_| Ok(None), &mut Vec::new()).unwrap());
+        assert!(confirmed_scope(&plan, Some(&json!({"folder":"/wrong"}))).is_err());
+        local["selected"] =
+            json!({"session_id":NODE,"run_id":OTHER,"conversation_id":NODE,"launch_id":OTHER});
+        assert!(parse(&json!([local])).is_err());
+        local.as_object_mut().unwrap().remove("selected");
+        local["folder"] = json!("/untrusted");
+        assert!(parse(&json!([local])).is_err());
     }
 
     #[test]

@@ -298,20 +298,23 @@ class Installed(unittest.TestCase):
                 targets INTEGER NOT NULL CHECK(targets BETWEEN 1 AND 4), owner_generation TEXT)""")
             db.execute("INSERT INTO session_packages SELECT * FROM fresh")
             db.execute("DROP TABLE fresh")
-        with manager.desktop._store(self.root, False) as db:
-            def saved():
-                return [tuple(db.execute("SELECT * FROM " + table).fetchone())
-                        for table in ("session_packages", "session_reservations")]
+        def saved(connection):
+            return [tuple(connection.execute("SELECT * FROM " + table).fetchone())
+                    for table in ("session_packages", "session_reservations")]
 
-            before = saved()
+        with manager.desktop._store(self.root, False) as db:
+            before = saved(db)
             db.set_authorizer(lambda op, *_: manager.sqlite3.SQLITE_DENY
                               if op == manager.sqlite3.SQLITE_DROP_TABLE else manager.sqlite3.SQLITE_OK)
             with self.assertRaises(manager.sqlite3.DatabaseError):
                 manager._records(db)
-            db.set_authorizer(None)
-            self.assertEqual(saved(), before)
+            self.assertFalse(db.in_transaction)
+        # macOS system Python 3.9 cannot clear a SQLite authorizer with
+        # None. Reopen as the next desktop request would after the failure.
+        with manager.desktop._store(self.root, False) as db:
+            self.assertEqual(saved(db), before)
             self.assertEqual(manager._records(db)[active["id"]]["digest"], active["digest"])
-            self.assertEqual(saved(), before)
+            self.assertEqual(saved(db), before)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='previous_session_packages'").fetchone())
         self.assertEqual(self.request("list"), {"providers": [active]})
@@ -419,6 +422,46 @@ class Installed(unittest.TestCase):
         ended, = self.change(pending, "disable")
         self.assertEqual(self.routes[-2:], [("mac", "revoke"), ("", "revoke")])
         self.assertEqual(self.change(ended, "remove"), [])
+
+    def test_individual_folders_stay_bound_to_slots_after_restart(self):
+        private = self.root.parent / "individual"
+        private.mkdir()
+        info = private.stat()
+        own = dict(self.local, separateFolder=True, folder=str(private),
+                   inode=str(info.st_ino), device=str(info.st_dev))
+        remote = dict(self.peer, separateFolder=True, folder="/peer/individual")
+        # Interleave shared slots and exceptions on both computers.
+        targets = [self.peer, own, remote, self.local, self.peer, self.local]
+        item, = self.request("add", source=SOURCE.replace('"targets":"16"', '"targets":"6"'))["providers"]
+        active = self.configure(item, targets)
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        self.assertNotIn(str(private), json.dumps(active))
+        self.assertNotIn("/peer/", json.dumps(active))
+        self.assertEqual(active["session"]["placements"],
+                         [dict(agent=p["agent"], computer=p["computer"]) for p in targets])
+        for (_, route), approval in self.grants.items():
+            slots = approval["slots"]
+            intended = [p for p in targets if p["computer"] == route]
+            self.assertEqual([s["folder"] for s in slots], [p["folder"] for p in intended])
+            self.assertTrue(all("separateFolder" not in s for s in slots))
+            if not route:
+                self.assertEqual(slots[0]["expected_directory"], [info.st_dev, info.st_ino])
+                self.assertEqual(slots[0]["account"], "local-claude")
+        self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+        self.assertEqual(self.calls, ["authorize", "authorize", "revoke", "revoke"])
+
+    def test_separate_folder_is_explicit_and_never_relaxes_other_slots(self):
+        remote = dict(self.peer, separateFolder=True, folder="/peer/individual")
+        local = dict(self.local, separateFolder=True)
+        selected, _ = self.selected(self.local)
+        for bad in ([self.peer, remote, dict(self.peer, folder=remote["folder"])],
+                    [dict(remote, separateFolder=False)], [dict(remote, separateFolder=1)],
+                    [dict(local, separateFolder=None)], [dict(local, inode="0")],
+                    [dict(remote, folder="/never/..")], [dict(selected, separateFolder=True)],
+                    [self.peer, dict(remote, machine=str(uuid.uuid4()))]):
+            with self.subTest(bad=bad), self.assertRaises(manager.Failure):
+                manager._targets(dict(targets=bad), self.machine, len(bad))
+        self.assertFalse(self.calls)
 
     def test_explicit_destinations_preserve_order_and_share_one_budget(self):
         active = self.configure(self.add(), self.plan)

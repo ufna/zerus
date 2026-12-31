@@ -91,9 +91,14 @@ pub(super) fn review(
         }
         let local = if selection
             .as_ref()
-            .is_none_or(|plan| plan.iter().any(targets::Target::local))
+            .is_none_or(|plan| plan.iter().any(targets::Target::shared_local))
         {
-            let prompt = if selection.is_some() {
+            let prompt = if selection
+                .as_ref()
+                .is_some_and(|plan| plan.iter().any(|t| t.local() && !t.shared_local()))
+            {
+                text!("Choose the shared folder on this computer")
+            } else if selection.is_some() {
                 text!("Choose a working folder on this computer")
             } else {
                 text!("Choose a working folder for new sessions")
@@ -113,7 +118,20 @@ pub(super) fn review(
         } else {
             None
         };
-        let (scope, pages) = if let Some(plan) = &selection {
+        let (scope, pages) = if let Some(plan) = &mut selection {
+            let pick = |number: usize| {
+                let prompt = text!("Choose a folder for session %1", number.to_string());
+                app.dialog()
+                    .file()
+                    .set_title(render(&prompt))
+                    .set_parent(&window)
+                    .blocking_pick_folder()
+                    .map(|file| file.into_path().map_err(|_| "invalid"))
+                    .transpose()
+            };
+            if !targets::pick_individual(plan, pick, &mut held)? {
+                return Ok(None);
+            }
             targets::confirmed_scope(plan, local.as_ref())?
         } else {
             let scope = local.ok_or("invalid")?;

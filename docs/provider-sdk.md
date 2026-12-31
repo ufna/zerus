@@ -110,16 +110,22 @@ prefixes `studio`, `zerus` and `review` are reserved.
    launches, expand the card and choose **Choose agents and computers**.
    For each slot choose Codex or Claude, a computer and an account.
    **Automatic at launch** follows the computer's current account settings
-   and project priorities. Selecting a profile pins its ID. Enter one
-   existing absolute folder per remote computer for new sessions.
+   and project priorities. Selecting a profile pins its ID. By default
+   new sessions share one folder per computer. Turn on **Separate folder**
+   for each new session that needs a different working directory. For
+   remote sessions enter the absolute paths of existing folders.
    To keep a running session, select its agent and computer, then
    **Use an existing session**. Search by name and select the session.
    The native dialog shows its current folder, account and session ID.
    Check these carefully. Instructions enter the existing conversation.
    A resumed or replaced process requires a fresh approval. A failed
    attachment cannot fall back to launching a replacement.
-   Choose **Review and enable…**. If any new session is local, select
-   the local folder in the picker.
+   Choose **Review and enable…**. Locally, select the shared folder
+   if needed, then select each individual folder in session order.
+   Cancel any picker to abandon setup. The desktop keeps every selected
+   directory open through authorization. The owner checks each directory
+   again at launch. Separate selections can point at the same folder.
+   Zerus does not create Git worktrees or synchronize files here.
    Review the ordered slots and folders in the native dialog. For custom
    plans, **Next** shows up to four more slots. Only **Trust and enable**
    on the last page grants access.
