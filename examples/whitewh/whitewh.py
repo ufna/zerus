@@ -123,7 +123,7 @@ def reader(path):
 
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502):
+    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
@@ -402,6 +402,7 @@ class Project:
     def staff(self, task, name):
         """A role delegates first assignment only. Explicit stage assignments stay fixed."""
         require(name in self.meta.get("pools", {}) or name == "-")
+        task.pop("standby", None)
         if name == "-":
             task.pop("work_role", None)
         else:
@@ -539,6 +540,17 @@ class Project:
                     return f"Choose a sub-team lead who did not write #{n}"
         return ""
 
+    def standby_ok(self, task, slot):
+        """A fallback is a different approved author with exactly the same independent checks."""
+        if (type(slot) is not int or task["owner"] not in WORKERS or slot == task["owner"]
+                or slot not in self.authors(task) or task["index"] or task["ordinal"] != 1
+                or {"parent", "children", "continuation", "baseline", "renew_baseline", "may_wait"} & task.keys()
+                or task.get("escalate") or "verify" in self.stages(task)):
+            return False
+        other = dict(task, owner=slot)
+        other.pop("standby", None)
+        return not self.issue(other) and all(executor(task, k) == executor(other, k) for k in self.stages(task)[1:])
+
     def issue(self, task):
         if task["owner"] not in SLOTS:
             return "Choose an approved author slot"
@@ -546,6 +558,8 @@ class Project:
             return problem
         if task.get("work_role") and task["owner"] not in self.authors(task):
             return "Choose a worker from the " + task["work_role"] + " role"
+        if self.draft(task) and "standby" in task and not self.standby_ok(task, task["standby"]):
+            return "Clear the standby or choose a compatible slot"
         for kind in self.stages(task):
             slot = executor(task, kind)
             if kind not in GATES and slot not in SLOTS:
@@ -572,6 +586,9 @@ class Project:
                 continue
             # A member allowed to wait can consume a second, distinct send.
             outstanding += int("may_wait" in task)
+            if "standby" in task:
+                slots.add(task["standby"])
+                outstanding += int(task["rounds"] > 1)
             index = task["index"] + int(task["state"] == "running")
             for kind in self.stages(task)[index:]:
                 slot = executor(task, kind)
@@ -670,7 +687,7 @@ class Project:
 
     def alternatives(self, t, manual=False):
         owner = t["owner"]
-        if "children" in t or "parent" in t:
+        if "children" in t or "parent" in t or "standby" in t:
             return []
         if ("baseline" in t or "may_wait" in t or owner not in WORKERS or owner != t.get("automatic_slot") or t["state"] != "queued" or
                 t["index"] or t["ordinal"] != 1 or "run" in t or self.issue(t) or
@@ -779,6 +796,7 @@ def park(task, rule):
 
 
 def wait_for(p, task, value, member):
+    require(not member or "standby" not in task)
     mode, _, arg = value.partition(" ")
     if mode == "after":
         require(re.fullmatch("[1-9][0-9]{0,5}", arg) and int(arg) <= 604800)
@@ -857,6 +875,7 @@ def end_run(p, run, state, result, evidence=None):
 
 
 def finish(p, task, state, reason):
+    task.pop("standby", None)
     task.pop("may_wait", None)
     p.db.execute("UPDATE attempt SET state=?,ended=? WHERE task=? AND ordinal=?",
                  (state, now(), task["n"], task["ordinal"]))
@@ -976,8 +995,35 @@ def reserve(p, task, kind, slot):
         return row
 
 
-def settle(p, run, reply):
+def use_standby(p, task, run, reason, submitted_directly):
+    """A refused launch had no work text. A stale send could already have been delivered."""
+    alternate = task.pop("standby", None)
+    if (alternate is None or run["slot"] != task["owner"] or run["ordinal"] != 1
+            or task.get("run") != run["id"] or p.meta["error"] or p.draft(task)
+            or not p.standby_ok(task, alternate)):
+        return False
+    if run["kind"] == "start" and reason == "stale" and task["state"] == "starting":
+        if p.previous_authors(task):
+            return False
+        task.update(state="queued")
+    elif (submitted_directly and run["kind"] == "work" and reason == "session" and task["state"] == "running"
+          and task["rounds"] > 1 and run["state"] == "reserved"):
+        # A direct pre-admission refusal has no original owner request.
+        # Close that attempt and give the alternate a fresh request ID.
+        finish(p, task, "held", "Primary session refused")
+        # No work was delivered. Start the task with its original instructions.
+        retry(task, "")
+    else:
+        return False
+    task.update(moved_from=task["owner"], moved_to=alternate, owner=alternate, standby_used=run["id"])
+    task.pop("automatic_slot", None)
+    return True
+
+
+def settle(p, run, reply, *, submitted_directly=False):
     status = reply["status"]
+    if status == "confirmed" and run["kind"] == "work":
+        p.tasks[run["task"]].pop("standby", None)
     if status in ("unknown", "absent") or (status == "confirmed" and run["kind"] != "start"
                                           and "result" not in reply):
         state = {"unknown": "unknown", "absent": "missing", "confirmed": "delivered"}[status]
@@ -1004,6 +1050,8 @@ def settle(p, run, reply):
             m["error"] = "Conflicting operator record for " + run["id"]
         if run["kind"] == "start" or reason == "session":
             m["unavailable"].append(slot)
+        if task and use_standby(p, task, run, reason, submitted_directly):
+            return
         if task:
             finish(p, task, "held", f"Operator refused {run['id']} ({reason})")
         else:
@@ -1123,9 +1171,10 @@ def native_step(path, call):
                     raise ValueError("Changed reservation")
                 request = json.loads(run["request"])
                 reply = call(dict(op="receipt", request=request.copy()))
-                if reply["status"] == "absent":
+                submitted_directly = reply["status"] == "absent"
+                if submitted_directly:
                     reply = call(request.copy())
-                settle(p, run, reply)
+                settle(p, run, reply, submitted_directly=submitted_directly)
         wake_tasks(p)
         p.save()
         return p.report()
@@ -1147,7 +1196,7 @@ def baseline(p, value):
     task = p.tasks.get(int(number))
     if (not task or p.draft(task) or task["state"] != "queued" or task["index"]
             or task["ordinal"] != int(attempt) or task.get("baseline") or "may_wait" in task or "continuation" in task
-            or "children" in task
+            or "children" in task or "standby" in task
             or p.meta["paused"] or p.meta["error"] or "build" not in p.stages(task)):
         return "stale"
     names = outputs.split(",") + prior.split(",")
@@ -1704,7 +1753,8 @@ class Page:
             note = f"Wave {waves[t['n']]}  " if waves else ""
             priority = "Urgent  /  " if t.get("urgent") else ""
             self.row(f"{note}#{t['n']}  {priority}{self.p.role(t['owner'])}  {self.p.label(t)}",
-                     f"{deps}{t['text']}  /  {t['pipeline']}" + ("  /  Lead retry" if t.get("escalate") else ""))
+                     f"{deps}{t['text']}  /  {t['pipeline']}" + ("  /  Lead retry" if t.get("escalate") else "")
+                     + (f"  /  Standby {t['standby']}" if "standby" in t else ""))
         if tasks:
             self.view["graph"] = graph(tasks)
 
@@ -2183,6 +2233,7 @@ def offer_assignment(ui, task):
         if task["owner"] != slot and p.previous_authors(task):
             enable_extended(p.db)
         task["owner"] = slot
+        task.pop("standby", None)
         task.pop("automatic_slot", None)
         task.pop("work_role", None)
         if not p.draft(task):
@@ -2202,7 +2253,8 @@ def full_task(ui):
     ui.row("Acceptance", acceptance)
     ui.row("Depends on", numbers(t["deps"]))
     ui.row("Pipeline", t["pipeline"] + "  /  " + flow(p.stages(t)[1:])
-           + ("  /  Lead may request one extra correction" if t.get("escalate") else ""))
+           + ("  /  Lead may request one extra correction" if t.get("escalate") else "")
+           + (f"  /  Standby slot {t['standby']}" if "standby" in t else ""))
     role = ("Sub-team lead  /  " if "children" in t else
             f"Sub-team for #{t['parent']}  /  " if "parent" in t else "")
     ui.row("Assignment", role + "  →  ".join(route(p, t, k) for k in p.stages(t)))
@@ -2225,7 +2277,8 @@ def full_task(ui):
     # Keep one of the twelve rows for the current wait, including when
     # routing also needs repair on a returned urgent assignment.
     if "moved_from" in t and state != "parked" and "may_wait" not in t:
-        ui.row("Worker choice", f"First assignment moved from slot {t['moved_from']} to slot {t['moved_to']}")
+        label = "Standby activated" if "standby_used" in t else "Worker choice"
+        ui.row(label, f"First assignment moved from slot {t['moved_from']} to slot {t['moved_to']}")
     elif options := p.alternatives(t):
         ui.row("Worker choice", f"First assignment can go to slots {slot_list([t['owner'], *options])}. "
                "Choose a slot to keep it fixed.")
@@ -2286,7 +2339,8 @@ def full_task(ui):
           and p.stages(t)[t["index"]] in ("work", "review")):
         example = "after SECONDS, task NUMBER, or external LABEL"
         ui.action("park", "Wait before dispatch", lambda value: wait_for(p, t, value, False), example)
-        ui.action("defer", "Let the member wait once", lambda value: wait_for(p, t, value, True), example)
+        if "standby" not in t:
+            ui.action("defer", "Let the member wait once", lambda value: wait_for(p, t, value, True), example)
     if draft:
         def preview():
             m["preview"] = dict(index=0, ordinal=1, state="ready")
@@ -2380,6 +2434,26 @@ def routing(ui):
            "Checks keep their selected slots. A held task changes only on its next attempt.")
     for i in ui.window(SLOTS, 8):
         slot_row(ui, i)
+
+    if p.draft(task):
+        compatible = [slot for slot in WORKERS if p.standby_ok(task, slot)]
+        if "standby" in task or compatible:
+            label = f"Standby slot {task['standby']}" if "standby" in task else "Optional standby"
+            policy = "A refused first send consumes an attempt." if task["rounds"] > 1 else "Launch refusal only."
+            ui.row(label, "Once before work, only on a definite refusal. " + policy + " Check folder and account access. "
+                   + ("Eligible slots " + slot_list(compatible) if compatible else "Clear the current selection."))
+
+            def standby(value):
+                if value == "-":
+                    task.pop("standby", None)
+                    return
+                slot = positive(value, TARGET_COUNT)
+                require(slot in compatible)
+                task["standby"] = slot
+                version = checkpoint_version(p.db)
+                if version < 600:
+                    p.db.execute(f"PRAGMA user_version={600 + version % 100}")
+            ui.action("standby", "Set standby worker", standby, "One compatible slot number, or - to clear")
 
     if "parent" in task or "children" in task or (p.draft(task) and task["deps"]):
         ui.action("subteam", "Sub-team", lambda: show_subteam(p))

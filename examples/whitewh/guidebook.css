@@ -1,0 +1,83 @@
+/* The guide uses the Designer palette and its own native modal. */
+#help, .guide-top, #guideLanguages, .guide-find, .guide-bottom {
+  display: flex; align-items: center; gap: 8px;
+}
+#help { background: transparent; color: var(--text); border-color: transparent }
+#help svg { color: var(--mint) }
+body:has(#guide[open]) { overflow: hidden }
+#guide {
+  width: min(94vw, 942px); max-width: none; height: min(89vh, 710px);
+  height: min(89dvh, 710px); max-height: none; padding: 0; overflow: hidden;
+  box-shadow: 0 22px 110px #0007;
+}
+#guide[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) }
+.guide-top { padding: 13px 20px; border-bottom: 1px solid var(--line); background: #19212c }
+#guideTitle { margin: 0 auto 0 0; font-size: 18px }
+#guideLanguages { background: #10161f; padding: 3px; border-radius: 8px; gap: 2px }
+#guideLanguages button { font-size: 12px; color: var(--muted); padding: 5px 10px; border: 0; background: transparent }
+#guideLanguages button[aria-pressed=true] { color: var(--mint); background: #203d39 }
+#guideClose { display: grid; place-items: center; padding: 9px; background: transparent; border-color: transparent }
+.guide-body {
+  display: grid; min-height: 0; grid-template-columns: minmax(228px, 29%) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: "find article" "topics article" "topics bottom";
+}
+.guide-find, #guideTopics { background: #101620; border-right: 1px solid var(--line) }
+.guide-find { grid-area: find; padding: 16px 14px 8px }
+#guideSearch { flex: 1; background: var(--panel); border-color: #394557 }
+#guideContents { display: none }
+#guideTopics, #guideArticle {
+  min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  scrollbar-color: #465265 transparent; overflow-wrap: anywhere;
+}
+#guideTopics { grid-area: topics; padding: 0 11px 16px }
+#guideTopics h4 {
+  font-size: 10px; font-weight: 650; color: var(--muted); letter-spacing: 1.15px;
+  margin: 12px 10px 4px; text-transform: uppercase;
+}
+#guideTopics button {
+  text-align: left; width: 100%; background: transparent; border-color: transparent;
+  padding: 6px 10px; color: #c4cfdf; font-size: 13px; font-weight: 500;
+}
+#guideTopics button[aria-current] { background: #1b3234; color: var(--mint); box-shadow: inset 3px 0 var(--mint) }
+#guide button:is(#guideClose, #guideEn, #guideRu, #guideTopics button):hover { background: #2b3646 }
+#guideArticle { grid-area: article; padding: clamp(20px, 3.25vw, 38px); line-height: 1.57 }
+#guideArticle:focus-visible { outline: 2px solid var(--mint); outline-offset: -2px }
+#guideQuestion {
+  font-weight: 630; font-size: clamp(21px, 2.4vw, 28px); line-height: 1.22;
+  letter-spacing: -.5px; text-transform: none; margin: 13px 0; color: var(--text);
+}
+#guideArticle p { font-size: 14px; color: #c2cede }
+#guideArticle .guide-answer { font-size: 16px; color: #d3ddeb }
+#guideArticle ol { list-style: none; counter-reset: step; padding: 0; margin: 24px 0 }
+#guideArticle li { position: relative; padding-left: 37px; color: #cdd7e6; counter-increment: step }
+#guideArticle li + li { margin-top: 16px }
+#guideArticle li::before {
+  content: counter(step); position: absolute; inset: 0 auto auto 0;
+  display: grid; place-items: center; font-size: 12px; font-weight: 650;
+  width: 24px; height: 24px; border-radius: 50%; color: var(--mint); background: #203d39;
+}
+#guideArticle b { font-weight: 630; color: var(--text) }
+#guideArticle .guide-note {
+  padding: 12px 16px; background: #192434; border-radius: 0 7px 7px 0;
+  border-left: 2px solid var(--blue);
+}
+#guideArticle small, #guideArticle button { display: block; margin-top: 18px }
+#guide mark { background: #584224; color: #ffe0aa; border-radius: 3px }
+.guide-bottom { grid-area: bottom; justify-content: space-between; padding: 12px 20px; border-top: 1px solid var(--line) }
+#guidePosition { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums }
+@media (max-width: 700px) {
+  #guide { width: calc(100vw - 16px); height: calc(100vh - 16px); height: calc(100dvh - 16px) }
+  .guide-top { padding: 10px 12px }
+  .guide-body { grid-template-columns: minmax(0, 1fr); grid-template-areas: "find" "article" "bottom" }
+  .guide-find { padding: 8px 10px; border: 0 }
+  #guideContents { display: block }
+  #guideArticle { padding: 18px }
+  #guideArticle .guide-answer { font-size: 15px }
+  #guideTopics { grid-area: article; border: 0 }
+  #guide:not(.show-topics) #guideTopics, #guide.show-topics #guideArticle { display: none }
+  .guide-bottom { padding: 9px 10px }
+  .guide-bottom button { padding: 8px }
+}
+@media (max-width: 540px) {
+  #help svg { display: none }
+}

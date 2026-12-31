@@ -114,7 +114,7 @@ def one(db, sql):
 
 def checkpoint(db, team, targets, history, now, add):
     require(db.execute("PRAGMA user_version").fetchone()[0] in
-            (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502), "unsupported_checkpoint")
+            (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602), "unsupported_checkpoint")
     data = json.loads(one(db, "SELECT data FROM team")[0], object_pairs_hook=control.unique)
     require(data.get("previous_team") == history, "different_history")
     team["revision"] = number(data["revision"], 2**53 - 1)

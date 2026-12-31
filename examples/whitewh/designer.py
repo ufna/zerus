@@ -336,8 +336,11 @@ def include_timing(snapshot, checkpoint):
 def render(snapshot):
     # No provider-controlled value enters the HTML parser as markup.
     html = (HERE / "designer.html").read_text()
-    css = (HERE / "designer.css").read_text().replace("/*CHECKS_CSS*/", (HERE / "checks.css").read_text())
-    js = (HERE / "designer.js").read_text().replace("/*CHECKS_JS*/", (HERE / "checks.js").read_text())
+    css = (HERE / "designer.css").read_text()
+    js = (HERE / "designer.js").read_text()
+    for asset in ("checks", "guidebook"):
+        css = css.replace(f"/*{asset.upper()}_CSS*/", (HERE / f"{asset}.css").read_text())
+        js = js.replace(f"/*{asset.upper()}_JS*/", (HERE / f"{asset}.js").read_text())
     html = html.replace("/*STYLE*/", css)
     html = html.replace("/*SCRIPT*/", js)
     return html.replace("/*PLAN*/", canonical(snapshot).replace("<", r"\u003c")).encode()

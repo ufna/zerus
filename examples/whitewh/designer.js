@@ -557,3 +557,4 @@ window.addEventListener("beforeunload",e=>{
 });
 /*CHECKS_JS*/
 render();
+/*GUIDEBOOK_JS*/

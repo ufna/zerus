@@ -99,6 +99,36 @@ An uncertain delivery cannot authorize a move. Once a held attempt has a
 settled outcome, a person can select a different worker and authorize a new
 attempt.
 
+## Choose a standby before release
+
+Open a draft task, then **Task settings → Choose members and roles → Set
+standby worker**. Enter one of the eligible worker slot numbers, or `-`
+to clear the choice. Check that the selected account can work on the same
+inputs in its own approved folder. The provider cannot copy live edits or
+grant access. Assigning a worker or role again clears the choice.
+
+The standby must preserve the worker role and every independent check.
+Choose between a standby and dynamic balancing, member deferral, sub-team
+delegation, a self-check, a shared-edit baseline or Lead escalation for
+this task. Check the draft again after changing a pipeline. Templates do
+not copy standby choices.
+
+* If the first launch is definitively refused, the alternate can start
+  without spending a work attempt. The refused launch still costs an operation.
+* If the session operator directly rejects the first work request before
+  accepting it, the first attempt stays held in history. A second attempt
+  on the alternate needs room in the task's attempt limit. The alternate
+  receives the original work instructions.
+* A busy worker, an uncertain result or a later refusal on a send receipt
+  never triggers a switch. A stale receipt can follow actual delivery.
+  Once work has been delivered the standby expires. The provider never
+  tries a second alternate automatically.
+
+The draft estimate includes the standby launch and, where allowed, a new
+first assignment. **Standby activated** on the task shows the two slots.
+Setting a standby selects checkpoint level 601 or 602. Clearing it preserves
+this level so earlier programs cannot misinterpret the history.
+
 ## Operate a queue
 
 Open **Workflow → Team operations** for these controls.
