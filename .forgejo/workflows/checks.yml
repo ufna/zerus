@@ -56,11 +56,19 @@ on:
         type: boolean
         default: false
 
+  workflow_dispatch:
+    inputs:
+      ticket:
+        description: Internal build request from Builds (leave empty for an authorized release)
+        type: string
+        required: false
+        default: ''
 permissions:
   contents: read
 
 jobs:
   release-access:
+    if: ${{ inputs.ticket == '' }}
     runs-on: hgdev-build
     steps:
       - name: Require an approved revision and platform runner
@@ -68,10 +76,20 @@ jobs:
           APPROVED: ${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
         run: |
           test "$APPROVED" = true || { echo 'Platform jobs are disabled for this revision.'; exit 1; }
+  isolated-check:
+    name: Build and verify only (no deployment)
+    if: ${{ inputs.ticket != '' }}
+    runs-on: hgdev-build
+    timeout-minutes: 50
+    steps:
+      - name: Build and verify the requested revision
+        env:
+          TICKET: ${{ inputs.ticket }}
+        run: /usr/local/bin/hgci-job
   source:
     needs: release-access
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event.repository.private == false || github.event_name == 'workflow_dispatch') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event.repository.private == false || github.event_name == 'workflow_dispatch') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Resolve commit
     timeout-minutes: 5
     outputs:
@@ -115,8 +133,8 @@ jobs:
 
   # A completed producer, not an early upload from a still-running CLI job.
   cli-macos-debug:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true') }}"
-    runs-on: ${{ 'hgdev-release-macos-15' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-macos-15' }}
     name: macOS CLI unit and debug build
     needs: source
     # Cold unit and debug builds alone took 52 minutes on macos-15.
@@ -208,8 +226,8 @@ jobs:
   # Independent checks for Stable and its rehearsal. The native script
   # builds and verifies the CLI and Effort test image at this exact source.
   cli-parallel:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.parallel_cli_tests) }}"
-    runs-on: ${{ format('hgdev-release-{0}', matrix.os) }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (inputs.parallel_cli_tests) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || format('hgdev-release-{0}', matrix.os) }}
     name: ${{ matrix.suite }} (${{ matrix.os }})
     needs: source
     strategy:
@@ -281,8 +299,8 @@ jobs:
           retention-days: 7
 
   fast:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Fast checks
     needs: source
     timeout-minutes: 15
@@ -368,8 +386,8 @@ jobs:
           "$lint_dir/actionlint" -color -ignore 'unexpected key "cache-mode" for "(workflow|job)" section' -ignore 'unexpected key "queue" for "concurrency" section'
 
   client-frontend:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_client_frontend == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_client_frontend == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Desktop frontend tests and build
     needs: source
     timeout-minutes: 10
@@ -400,8 +418,8 @@ jobs:
         run: python3 client/scripts/check-bundle-size.py
 
   quick:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_quick == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_quick == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Quick checks (Rust 1.100.1)
     needs: source
     timeout-minutes: 45
@@ -647,8 +665,8 @@ jobs:
         run: python3 scripts/ci/ubuntu-disk.py report after-cache-save
 
   client-core:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_client_core == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_client_core == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Desktop client core checks (format, lints, tests)
     needs: source
     timeout-minutes: 20
@@ -709,8 +727,8 @@ jobs:
         run: python3 scripts/ci/ubuntu-disk.py report after-client-core-tests
 
   relay:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_relay == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_relay == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Rust relay (v1, PostgreSQL and connector contracts)
     needs: source
     timeout-minutes: 25
@@ -837,8 +855,8 @@ jobs:
   # The Rust connector against the golden vectors, the Python connector and hgs
   # on one journal, and the black-box suites against both implementations.
   connector:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_connector == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_connector == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Rust mobile connector (Rust 1.100.1 and black-box suites)
     needs: source
     timeout-minutes: 20
@@ -969,8 +987,8 @@ jobs:
   # against the build with the test seams, with Keychain trust and kqueue. The
   # journal handoffs run this tree's Python connector beside it.
   connector-macos:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true') }}"
-    runs-on: ${{ 'hgdev-release-macos-15' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-macos-15' }}
     name: Rust mobile connector on macOS (smoke)
     # Let the debug producer and long Rust suite enter the Mac queue first.
     # A red fast check must not hide independent failures.
@@ -1005,8 +1023,8 @@ jobs:
   # The iOS client with the other macOS suites: ZerusKit unit tests on the host and
   # an unsigned simulator build of the app. No signing identity reaches this job.
   ios:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_ios == 'true') }}"
-    runs-on: ${{ 'hgdev-release-xcode-27' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_ios == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-xcode-27' }}
     name: iOS core tests and simulator build
     # Let the debug producer and long Rust suite enter the Mac queue first.
     # A red fast check must not hide independent failures.
@@ -1043,8 +1061,8 @@ jobs:
   # Dev build ships. A synthetic configuration with placeholder values stands in
   # for the private one; no signer or Firebase project reaches this job.
   android:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_android == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_android == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Android unit tests and lint
     needs: source
     timeout-minutes: 45
@@ -1155,8 +1173,8 @@ jobs:
           retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
 
   client-native-linux:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_linux == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_linux == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Desktop client native checks (ubuntu-24.04)
     needs: source
     timeout-minutes: 45
@@ -1212,8 +1230,8 @@ jobs:
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   client-native-macos-core:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
-    runs-on: ${{ 'hgdev-release-macos-15' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-macos-15' }}
     name: Desktop client core checks (macos-15)
     needs: source
     timeout-minutes: 90
@@ -1247,8 +1265,8 @@ jobs:
         run: bash scripts/ci/client-native.sh macos media
 
   client-native-macos-tauri:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
-    runs-on: ${{ 'hgdev-release-macos-15' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_macos == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-macos-15' }}
     name: Desktop client Tauri checks (macos-15)
     needs: source
     timeout-minutes: 90
@@ -1309,8 +1327,8 @@ jobs:
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   client-native-windows:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
-    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true' || needs.source.outputs.pr_desktop == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-windows-2025' }}
     name: Desktop client native checks (windows-2025)
     needs: source
     timeout-minutes: 60
@@ -1397,8 +1415,8 @@ jobs:
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
   cli:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_linux == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_linux == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: CLI (ubuntu-24.04)
     needs: source
     # Budget the cold CLI build, integrations, release and native contracts.
@@ -1495,8 +1513,8 @@ jobs:
           retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
 
   cli-macos-core:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true' && needs.cli-macos-debug.result == 'success') }}"
-    runs-on: ${{ 'hgdev-release-macos-15' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true' && needs.cli-macos-debug.result == 'success') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-macos-15' }}
     name: macOS CLI integration and release
     needs: [source, cli-macos-debug]
     timeout-minutes: 75
@@ -1577,8 +1595,8 @@ jobs:
           retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
 
   cli-macos-native:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true' && needs.cli-macos-debug.result == 'success') }}"
-    runs-on: ${{ 'hgdev-release-macos-15' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true' && needs.cli-macos-debug.result == 'success') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-macos-15' }}
     name: macOS latest real-agent contracts
     needs: [source, cli-macos-debug]
     timeout-minutes: 35
@@ -1627,8 +1645,8 @@ jobs:
           retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
 
   cli-macos:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.outputs.run_macos == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     # Preserve the public historical full-suite admission name.
     name: CLI (macos-15)
     needs: [source, cli-macos-debug, cli-macos-core, cli-macos-native]
@@ -1652,8 +1670,8 @@ jobs:
   # restores the CLI producer's cache and never saves one; it publishes and
   # admits nothing.
   clippy-macos:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true') }}"
-    runs-on: ${{ 'hgdev-release-macos-15' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && needs.source.result == 'success' && needs.source.outputs.run_macos == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-macos-15' }}
     name: macOS CLI Clippy (check only)
     # Let the debug producer and long Rust suite enter the Mac queue first.
     # A red fast check must not hide independent failures.
@@ -1693,8 +1711,8 @@ jobs:
   # only the entries this build used. Cache directories stay outside the
   # workspace, so they never reach packages, the portable zip or artifacts.
   arch-package:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_arch == 'true') }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_arch == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Arch package
     needs: source
     # A cold run reached the connector suite at the old 75-minute limit.
@@ -1703,10 +1721,22 @@ jobs:
     container:
       image: archlinux@sha256:996c3a1d6b0d87b01242f6fcd8cfa3ad3eece1a67ab5c8f108e20af1d7b97bdd
     env:
-      ZERUS_DEV_BUILD_NUMBER: ${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && github.run_number || '' }}
       CCACHE_DIR: /home/user/.cache/ccache
       CCACHE_MAXSIZE: 100M
     steps:
+      - name: Resolve the product build number
+        id: hgci_product
+        shell: bash
+        env:
+          MIRROR_INDEX: ${{ github.repository == 'ufna/zerus' && github.ref == 'refs/heads/main' && github.event_name == 'push' && vars.DEV_DESKTOP_UPDATES_ENABLED == 'true' && github.run_number || '' }}
+        run: |
+          if [[ -z "$MIRROR_INDEX" ]]; then exit 0; fi
+          [[ $MIRROR_INDEX =~ ^[1-9][0-9]{0,8}$ ]] || exit 1
+          (( MIRROR_INDEX > 128 )) || exit 1
+          number=$(( 6823 + MIRROR_INDEX - 128 ))
+          (( number < 1000000000 )) || exit 1
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+          echo "ZERUS_DEV_BUILD_NUMBER=$number" >> "$GITHUB_ENV"
       - name: Bootstrap Git before checkout
         run: pacman -Syu --noconfirm --needed git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1806,8 +1836,8 @@ jobs:
           retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
 
   windows-tests:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
-    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-windows-2025' }}
     name: Windows unit and connector contracts
     needs: source
     # Keep time for the connector suite after a cold build and disk-heavy tests.
@@ -1947,8 +1977,8 @@ jobs:
           retention-days: 7
 
   windows-encrypted-runtime:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
-    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-windows-2025' }}
     name: Windows encrypted runtime contracts
     needs: source
     timeout-minutes: 20
@@ -2006,8 +2036,8 @@ jobs:
           retention-days: 7
 
   windows-desktop:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
-    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-windows-2025' }}
     name: Windows client, desktop and portable zip
     needs: source
     timeout-minutes: 90
@@ -2225,8 +2255,8 @@ jobs:
   # release build, each agent against a local fake API. A job of its own, so a
   # failure points at the host and windows-desktop keeps its time margin.
   windows-host:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
-    runs-on: ${{ 'hgdev-release-windows-2025' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (needs.source.outputs.run_windows == 'true') }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-windows-2025' }}
     name: Windows real agents through the session host
     needs: source
     timeout-minutes: 80
@@ -2298,8 +2328,8 @@ jobs:
           retention-days: ${{ github.event_name == 'schedule' && 3 || 7 }}
 
   gate:
-    if: "${{ vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')) }}"
-    runs-on: ${{ 'hgdev-release-ubuntu-24.04' }}
+    if: "${{ inputs.ticket == '' && vars.HGCI_RELEASE_SHA == github.sha && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (!cancelled() && (github.event.repository.private == false || github.event_name == 'workflow_dispatch')) }}"
+    runs-on: ${{ inputs.ticket != '' && 'hgdev-build' || 'hgdev-release-ubuntu-24.04' }}
     name: Suite results
     needs: [source, fast, quick, client-core, client-frontend, relay, connector, connector-macos, ios, android, client-native-linux, client-native-macos-core, client-native-macos-tauri, client-native-windows, cli-parallel, cli, cli-macos-debug, cli-macos-core, cli-macos-native, cli-macos, clippy-macos, arch-package, windows-tests, windows-encrypted-runtime, windows-desktop, windows-host]
     timeout-minutes: 5
