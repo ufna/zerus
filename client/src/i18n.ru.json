@@ -1341,6 +1341,7 @@
   "Changes are saved on this computer. Adjacent compact blocks share a row when space allows.": "Изменения сохраняются на этом компьютере. Если места хватает, соседние компактные блоки встают в один ряд.",
   "Changes mode": "Показ изменений",
   "Changes since draft generation %1": "Изменения с версии черновика %1",
+  "Changes take effect on resume. Messages use the current settings until then.": "Изменения вступят в силу при возобновлении сессии. До этого сообщения отправляются с текущими настройками.",
   "Changes to the downloaded files folder are refused because its earlier index record could not be verified. Existing files are kept.": "Изменения в папке скачанных файлов отклоняются: не удалось проверить запись её прежнего индекса. Существующие файлы сохраняются.",
   "Change…": "Изменить…",
   "Changing the role clears the current assignment.": "При смене роли текущее назначение снимается.",

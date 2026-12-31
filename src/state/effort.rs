@@ -814,6 +814,8 @@ fn effort_reason(record: &Value, known: bool, running: bool, resumed: bool) -> &
         "Waiting for the provider's model and effort settings"
     } else if !running {
         "Resume the session to change effort"
+    } else if codex_tasks::multiple(record) {
+        "Codex has separate native tasks. Save model and effort changes for the next resume."
     } else if !resumed && !telemetry::settled(record) {
         "Wait for Ready to change effort"
     } else {
@@ -861,12 +863,11 @@ pub(super) fn summary(record: &Value, live_pane: bool, check: &Option<Result<()>
         )
     };
     let settings_reason = settings_reason(record, &models, resumed);
-    let when = if string(record, "agent") == "agy" || !live_pane || !process_alive(record) {
-        "resume"
-    } else if resumed || ready(record) {
+    let scheduled = scheduled_when(record, live_pane && process_alive(record));
+    let when = if scheduled == "ready" && (resumed || ready(record)) {
         "now"
     } else {
-        "ready"
+        scheduled
     };
     let pending = &record["pending_settings"];
     let notice = if string(record, "agent") == "claude" { CLAUDE_NOTICE } else { "" };
@@ -905,10 +906,19 @@ pub(super) fn wait_for_chooser(output: &mut Value, reason: &str) {
 /// chooser that only the terminal shows leaves the saved record Ready, but
 /// applying refuses it and no key may reach it, so the change is scheduled.
 fn applies_now(record: &Value, running: bool) -> bool {
-    string(record, "agent") != "agy"
-        && running
+    scheduled_when(record, running) == "ready"
         && (ready(record) || resume_input::settings_candidate(record))
         && journal::terminal_chooser(record).is_none()
+}
+
+// A shared Codex pane cannot prove which task would receive picker keys.
+// Its task bindings live for the whole run, even after a task goes idle.
+fn scheduled_when(record: &Value, running: bool) -> &'static str {
+    if !running || record["agent"] == "agy" || codex_tasks::multiple(record) {
+        "resume"
+    } else {
+        "ready"
+    }
 }
 
 #[derive(Deserialize)]
@@ -2498,9 +2508,8 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
             apply_pending_settings(name, record, false)?;
             receipt["status"] = json!("applied");
         } else {
-            let is_agy = string(&record, "agent") == "agy";
             receipt["pending_settings_id"] = json!(pending_id);
-            receipt["apply_when"] = json!(if is_agy || !running { "resume" } else { "ready" });
+            receipt["apply_when"] = json!(scheduled_when(&record, running));
         }
         atomic(&receipt_path, &receipt.to_string())?;
         println!("{receipt}");
@@ -2525,14 +2534,10 @@ pub(super) fn dispatch_settings(args: &[String]) -> Result<i32> {
         let mut pending = json!({"request_id":id,"model":model.id,"effort":effort,"run_id":request.expected_run_id,"conversation_id":request.expected_conversation_id,"receipt_name":name,"receipt_run_id":request.expected_run_id});
         include_speed(&mut pending, &request.speed);
         let resume = resume_choice(&pending);
-        let is_agy = string(&record, "agent") == "agy";
+        let when = scheduled_when(&record, running);
         schedule_settings(&mut record, pending, resume, || {
             receipt["pending_settings_id"] = json!(id);
-            receipt["apply_when"] = json!(if is_agy || !running {
-                "resume"
-            } else {
-                "ready"
-            });
+            receipt["apply_when"] = json!(when);
             atomic(&receipt_path, &receipt.to_string())
         })?;
     }
@@ -2565,11 +2570,30 @@ fn schedule_settings(
     Ok(())
 }
 
-// Called under the existing input transaction lock; never a mutation from ls or
-// inspect. It deliberately does nothing while the agent is still working.
-/// Whether [`apply_pending`] would type pending settings into the terminal.
-pub(super) fn pending_applies(record: &Value) -> bool {
+/// Answers remain blocked by a pending change even when messages can use
+/// the current settings through the native task queue.
+pub(super) fn pending_ready(record: &Value) -> bool {
     string(record, "agent") != "agy" && record["pending_settings"].is_object() && ready(record)
+}
+
+/// Whether [`apply_pending`] must settle the change before a message.
+/// A task can appear after scheduling. Only defer an exact saved resume
+/// choice on a resolved shared run. Leave both records and receipts intact.
+pub(super) fn pending_applies(record: &Value) -> bool {
+    if !pending_ready(record) {
+        return false;
+    }
+    let pending = &record["pending_settings"];
+    let deferred = codex_tasks::multiple(record)
+        && !codex_tasks::unresolved(record)
+        && !string(record, "conversation_id").is_empty()
+        && pending["conversation_id"] == record["conversation_id"]
+        && pending["run_id"] == record["run_id"]
+        && uuid::Uuid::parse_str(string(pending, "request_id")).is_ok()
+        && safe_model(string(pending, "model"))
+        && pending["effort"].is_string()
+        && record["resume_settings"] == resume_choice(pending);
+    !deferred
 }
 
 pub(super) fn apply_pending(name: &str, record: Value) -> Result<Value> {
@@ -2952,6 +2976,36 @@ mod tests {
             assert!(!ready(&record), "{case}");
         }
     }
+
+    #[test]
+    fn only_a_matching_resume_choice_can_wait_while_a_shared_codex_task_receives_input() {
+        let mut record = json!({
+            "agent": "codex", "activity": "idle", "phase": "idle", "main_done": true,
+            "run_id": "run", "conversation_id": "main",
+            "pending_settings": {"request_id": uuid::Uuid::new_v4().to_string(),
+                "run_id": "run", "conversation_id": "main", "model": "fixture",
+                "effort": "max", "speed": "standard"},
+            "resume_settings": {"model": "fixture", "effort": "max", "speed": "standard"},
+        });
+        assert!(pending_applies(&record));
+        record["codex_native_tasks"] = json!({"run":"run", "parent":"main", "threads":{"other":true}});
+        assert_eq!(scheduled_when(&record, true), "resume");
+        assert!(!applies_now(&record, true));
+        assert!(pending_ready(&record));
+        assert!(!pending_applies(&record));
+        for (field, key) in [
+            ("resume_settings", "model"), ("resume_settings", "effort"), ("resume_settings", "speed"),
+            ("pending_settings", "conversation_id"), ("pending_settings", "run_id"),
+            ("pending_settings", "request_id"), ("codex_native_tasks", "parent"),
+        ] {
+            let mut changed = record.clone();
+            changed[field][key] = json!("changed");
+            assert!(pending_applies(&changed), "{field} {key}");
+        }
+        record["codex_native_tasks"]["pending"] = json!({"creating":true});
+        assert!(pending_applies(&record));
+    }
+
     #[test]
     fn effort_changes_are_offered_when_dispatch_accepts_them() {
         // `hgs effort` dispatches through input::checked_settings, which

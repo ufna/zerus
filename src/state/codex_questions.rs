@@ -708,7 +708,7 @@ pub(super) fn queue_available(record: &Value) -> Result<()> {
     {
         return Err(CODEX_QUEUE_UNAVAILABLE.into());
     }
-    if effort::pending_applies(record) {
+    if effort::pending_ready(record) {
         return Err(CODEX_QUEUE_SETTINGS.into());
     }
     Ok(())

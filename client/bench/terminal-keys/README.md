@@ -19,14 +19,15 @@ a fresh private Xvfb and D-Bus session**, with `GDK_BACKEND=x11`,
 `WAYLAND_DISPLAY=zerus-none` and private HOME/XDG directories. It needs GTK3,
 WebKitGTK 4.1, PyGObject and libXtst. It hosts the built page on loopback, uses an
 ephemeral WebKit context, and sends XTest keys and a right-click only to its own
-window. Its clipboard holds synthetic text on that private display. The check
+window. Its clipboard holds synthetic text and a small test image on that private display. The check
 has a 25-second bound.
 
 It requires, in Terminal:
 
 - Ctrl+Shift+C copies and sends nothing to the agent.
 - Ctrl+Shift+V and Shift+Insert reach the engine's paste event, which Terminal
-  handles, and send nothing directly.
+  handles, and send nothing directly. Both select the image path for a screenshot,
+  even when WebKitGTK supplies empty plain text.
 - Ctrl+C and Ctrl+V reach the agent as `^C` and `^V`.
 - Right-click on a selection offers Copy selection and Paste.
 

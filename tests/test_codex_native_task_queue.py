@@ -2,6 +2,7 @@
 
 The mocked MCP tool returns a synthetic id and creates no task or agent.
 """
+import base64
 import http.server
 import json
 import os
@@ -55,9 +56,15 @@ QUEUE_COMMANDS = r'''
         }
         const char *message = getenv("FIXTURE_QUEUE_MESSAGE");
         if (!message) message = "Exact message for the original private task";
-        if (argc != 6 || strcmp(argv[2], "--thread") || strcmp(argv[4], "--message")
-                || strcmp(argv[5], message) || !receipt)
+        if (argc != 6 || strcmp(argv[2], "--thread") || strcmp(argv[4], "--message") || !receipt)
             return 5;
+        const char *capture = getenv("FIXTURE_CAPTURE_OFFER");
+        if (capture) {
+            FILE *offer = fopen(capture, "wx");
+            if (!offer) return 7;
+            fprintf(offer, "%s\n%s", argv[3], argv[5]);
+            fclose(offer);
+        } else if (strcmp(argv[5], message)) return 5;
         printf("Queued message %s for thread %s.\n", receipt, argv[3]);
         return 0;
     }
@@ -454,6 +461,69 @@ class FakeNativeTaskQueue(unittest.TestCase):
 
     def test_native_account_uses_default_for_every_queue_command(self):
         self.assert_queued(self.prepare_queue())
+
+    def test_existing_ready_change_survives_a_later_shared_task_and_fifo_delivery(self):
+        account = self.prepare_queue()
+        choice = dict(model='gpt-6-astra', effort='max', speed='standard')
+        pending = dict(choice, request_id=str(uuid.uuid4()), run_id=self.run_id,
+                       conversation_id=self.conversation_id, receipt_name=self.name, receipt_run_id=self.run_id)
+        self.record.update(pending_settings=pending, resume_settings=choice)
+        self.write_record()
+        request = self.payload(only_when_idle=True, text='Exact message for the original private task')
+        until = time.monotonic() + 8
+        while True:
+            answer = self.busy_send(request)
+            self.assertEqual(answer.returncode, 0, answer.stderr)
+            receipt = json.loads(answer.stdout)
+            if receipt['status'] != 'waiting_for_idle':
+                break
+            self.assertLess(time.monotonic(), until, receipt)
+            time.sleep(.1)
+        self.assertEqual(receipt['status'], 'submitted', receipt)
+        self.assertEqual(receipt['conversation_id'], self.conversation_id)
+        self.assertEqual(receipt['native_queued_message_id'], self.queue_id)
+        self.assertEqual(json.loads(self.busy_send(request).stdout), receipt)
+        self.assertEqual(self.queue_log.read_text().splitlines().count(f'queue {account}'), 1)
+        self.assertEqual(json.loads(self.record_path.read_text())['pending_settings'], pending)
+        self.assertEqual(self.received(), b'')
+
+    def test_idle_shared_task_saves_settings_for_resume_and_offers_one_image(self):
+        account = self.prepare_queue()
+        catalog = dict(models=[dict(slug='gpt-6-astra', default_reasoning_level='high',
+            supported_reasoning_levels=[dict(effort=e) for e in ('high', 'max')])])
+        (account / 'models_cache.json').write_text(json.dumps(catalog))
+        change = dict(request_id=str(uuid.uuid4()), expected_run_id=self.run_id,
+                      expected_conversation_id=self.conversation_id, model='gpt-6-astra', effort='max')
+        result = subprocess.run([str(test_input.HGS), 'settings', self.name, '--json'],
+                                input=json.dumps(change), text=True, capture_output=True, env=self.env, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        scheduled = json.loads(result.stdout)
+        self.assertEqual((scheduled['status'], scheduled['apply_when']), ('scheduled', 'resume'))
+        self.assertEqual(self.inspect()['settings_apply_when'], 'resume')
+        saved = json.loads(self.record_path.read_text())
+        offer = self.root / 'offered'
+        self.env['FIXTURE_CAPTURE_OFFER'] = str(offer)
+        png = b'\x89PNG\r\n\x1a\nfixture'
+        request = self.payload(only_when_idle=True, text='Check [Image #1]', attachments=[
+            dict(name='screen.png', mime='image/png', reference='[Image #1]',
+                 data_base64=base64.b64encode(png).decode())])
+        def send():
+            result = subprocess.run([str(test_input.HGS), 'send', self.name, '--when-idle', '--json'],
+                                    input=json.dumps(request), text=True, capture_output=True, env=self.env, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+        receipt = send()
+        self.assertEqual((receipt['status'], receipt['transport']), ('submitted', 'codex_queue'), receipt)
+        self.assertEqual(receipt['native_queued_message_id'], self.queue_id)
+        path = receipt['attachments'][0]['path']
+        self.assertEqual(Path(path).read_bytes(), png)
+        self.assertEqual(offer.read_text(), f'{self.conversation_id}\nCheck [Image #1] (Inspect the attached image at {json.dumps(path)})')
+        self.assertEqual(send(), receipt)
+        self.assertEqual(self.queue_log.read_text().splitlines().count(f'queue {account}'), 1)
+        self.assertEqual(self.received(), b'')
+        after = json.loads(self.record_path.read_text())
+        for key in ('pending_settings', 'resume_settings'):
+            self.assertEqual(after[key], saved[key])
 
     def test_explicit_account_uses_recorded_home(self):
         self.assert_queued(self.prepare_queue(explicit=True))
