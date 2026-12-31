@@ -94,7 +94,11 @@ def _advance(root, host, case, fresh):
         # Only reserved rows can start a session or send input. Polling a
         # receipt for a slow agent should never rescan every task document.
         rows = host.audit()
-        if any(row["state"] == "reserved" for row in rows):
+        reserved = any(row["state"] == "reserved" for row in rows)
+        if result.get("status") == "blocked" and not reserved:
+            require(not set(result["pending"]).isdisjoint(row["id"] for row in rows),
+                    "Missing operator receipt. Inspect the work before discarding.")
+        if reserved:
             fresh()
             _prerequisites(root, case, rows, admitting=True)
         host.pump()

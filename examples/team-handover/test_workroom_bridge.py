@@ -349,6 +349,19 @@ class Transfer(unittest.TestCase):
         self.assertEqual(self.revokes, [self.targets[0]["machine"]])
         self.assertEqual([r["results"] for r in self.source.returns], [[]])
 
+    def test_lost_before_reservation_stops_without_a_second_start(self):
+        # Workroom saves the intent before the operator reserves it. Simulate
+        # losing that call and its reply with no corresponding ledger row.
+        with patch.object(bridge.Host, "_reserve", return_value={"status": "unknown"}) as reserve:
+            self.assertEqual(self.step(approval=self.approval)["status"], "working")
+            for _ in range(2):
+                with self.assertRaisesRegex(ValueError, "Missing operator receipt"):
+                    self.step()
+            reserve.assert_called_once()
+        self.assertEqual(self.step(discard=True)["status"], "discarded")
+        self.assertFalse(self.origins)
+        self.assertEqual(self.source.returns[0]["results"], [])
+
     def test_receipt_only_poll_does_not_read_the_whole_team(self):
         self.assertEqual(self.step(approval=self.approval)["status"], "working")
         # A step with no new reservation can collect an existing receipt.
