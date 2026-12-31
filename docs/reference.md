@@ -13256,10 +13256,23 @@ and Git invalidations. File counts are hints only. Removal and creation
 can cancel out, leaving discovery to the normal path. See the
 [launch timing measurements](benchmarks/2026-12-31-launch-hints.md).
 
-Watch keeps the required full listing and its normal pacing. During a
-replacement the same live read slot can check the latest 128 journal
-entries past the normal cursor without advancing it. These hints use
-the 10 ms SQLite busy timeout. The first complete result must account
+Watch keeps the required full listing and its normal pacing. If a
+replacement is already queued and a launch is pending or was shown
+early, the revision reader requires an exact directory stamp match.
+A mismatch leaves the revision cursor in place. The pending listing
+checks membership without blocking launch verification on a synchronous
+directory scan.
+
+During an indexed replacement of a delivered catalog, Watch can use
+the free live read slot between ordinary pulses. These extra checks run
+at most every 40 ms with 20 ms reserved before the next pulse. Only a
+new journal version needs a lookup of the latest 128 names beyond the
+cursor. Contention or a candidate batch ends early checks for that
+pulse. Checks stop when confirmation begins, a resync is needed or the
+output queue is under pressure. No check consumes an ordinary retry or
+advances the journal. See the [launch traces and window checks](benchmarks/2026-12-31-launch-priority.md).
+
+The first complete result must account
 for early additions made before or during a walk. Pending admissions
 do not clear that check. If this result misses a delivered launch or
 disagrees about its identity, Watch keeps the displayed row and retries

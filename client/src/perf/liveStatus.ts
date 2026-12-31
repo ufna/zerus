@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { createEffect, createRoot } from "solid-js";
 import { activityTarget, catalog, catalogFilling, orderedRows } from "../store/catalog";
 import { grouping, groupOf } from "../store/organization";
-import { revealRow, selectedKey, setPage, setSelectedKey, setStateFilter, setStripMode } from "../store/ui";
+import { revealing, revealRow, selectedKey, setPage, setSelectedKey, setStateFilter, setStripMode } from "../store/ui";
 import { badgeKind } from "../ui/sessions/SessionCard";
 import { timeLiveBatches } from "./liveBatch";
 import { heldNeighbours } from "../ui/sessions/model";
@@ -122,11 +122,18 @@ export function observeLiveStatus(label: string) {
         } else if (Date.now() - applied < 10000) {
           const time = visible ? Date.now() : undefined;
           requestAnimationFrame(() => check(time));
-        } else report({
-          seq, status, timeout: true, badge: !!el, hidden: document.hidden, selected,
-          matches: !!matches, inView: !!inView, shown: !!shown, hit: !!hit,
-          ...(early && box && bounds ? { top: scroll?.scrollTop, badgeY: box.top - bounds.top, height: bounds.height } : {}),
-        });
+        } else {
+          // A virtual row can be missing even with a complete catalog
+          // and the correct selection. Keep the viewport evidence then too.
+          const list = scroll ?? document.querySelector<HTMLElement>(".sp-scroll");
+          report({
+            seq, status, timeout: true, badge: !!el, hidden: document.hidden, selected,
+            matches: !!matches, inView: !!inView, shown: !!shown, hit: !!hit,
+            pending: revealing() === key, rows: catalog.order.length, mounted: list?.querySelectorAll(".vrow").length,
+            top: list?.scrollTop, height: list?.clientHeight, total: list?.scrollHeight,
+            ...(box && bounds ? { badgeY: box.top - bounds.top } : {}),
+          });
+        }
       };
       requestAnimationFrame(() => check());
     });

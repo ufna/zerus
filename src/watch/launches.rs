@@ -6,9 +6,9 @@ use uuid::Uuid;
 
 // A receipt is usually committed before the first session event. Use
 // the existing debounce window without adding any idle polling.
-const CHECK: Duration = Duration::from_millis(40);
+pub(super) const CHECK: Duration = Duration::from_millis(40);
 // Leave space for both 10 ms journal busy timeouts before a scheduled job.
-const CHECK_BUDGET: Duration = Duration::from_millis(20);
+pub(super) const CHECK_BUDGET: Duration = Duration::from_millis(20);
 
 #[derive(Default)]
 pub(super) struct Roster {
@@ -85,7 +85,15 @@ impl Roster {
         ids
     }
 
-    fn candidates(&self, journal: &Journal) -> Vec<Uuid> {
+    pub(super) fn prioritizing_launch(&self) -> bool {
+        self.check.is_some() || !self.retry.is_empty() || self.added > 0
+    }
+
+    pub(super) fn room_for_launch(&self) -> bool {
+        self.added < LIVE_SAMPLE_LIMIT
+    }
+
+    pub(super) fn candidates(&self, journal: &Journal) -> Vec<Uuid> {
         let Journal::Names(names) = journal else {
             return Vec::new();
         };
@@ -325,9 +333,12 @@ mod tests {
         let second = Uuid::new_v4();
         let event = |id| Journal::Names(BTreeSet::from([format!("session:{id}")]));
         let mut roster = Roster::default();
+        assert!(!roster.prioritizing_launch());
         assert_eq!(roster.next(&event(first)), [first]);
+        assert!(roster.prioritizing_launch());
         assert_eq!(roster.next(&Journal::Unchanged), [first]);
         assert!(roster.next(&Journal::Unchanged).is_empty());
+        assert!(!roster.prioritizing_launch());
         assert_eq!(roster.next(&event(first)), [first]);
         assert_eq!(roster.next(&event(second)), [second, first]);
         roster.known.insert(second);

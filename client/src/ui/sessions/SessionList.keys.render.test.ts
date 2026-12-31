@@ -72,6 +72,29 @@ afterEach(async () => {
 
 describe("the session list's keys", () => {
 
+  it("uses the last rank when the list changes before the first paint", async () => {
+    Object.defineProperty(list, "clientHeight", { value: 188 });
+    setSelectedKey(key("b0"));
+    revealRow(key("b0"));
+    fixture.show([...open().slice(0, -1), ...Array.from({ length: 20 }, (_, i) => header("tail" + i)), card("b0")]);
+    await Promise.resolve();
+    expect(list.scrollTop).toBeGreaterThan(2 * list.clientHeight);
+  });
+
+  it.each([false, true])("waits for layout when unmeasured and respects a changed selection (%s)", async changed => {
+    let height = 0;
+    Object.defineProperty(list, "clientHeight", { get: () => height });
+    setSelectedKey(key("b0"));
+    revealRow(key("b0"));
+    await Promise.resolve();
+    expect(list.scrollTop).toBe(0);
+    if (changed) setSelectedKey(key("a0"));
+    height = 188;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (changed) expect(list.scrollTop).toBe(0);
+    else expect(list.scrollTop).toBeGreaterThan(0);
+  });
+
   it.each(["loading", "scrolled", "live"])("handles a late launch rank on the last page (%s)", async mode => {
     const status = (status: "live" | "reconnecting") =>
       applyBatch({ ...emptyBatch(), computers: [{ computer: "", status, attempt: 0 }] });
@@ -82,7 +105,7 @@ describe("the session list's keys", () => {
     fixture.show([...head, card("b0"), ...tail]);
     setSelectedKey(key("b0"));
     revealRow(key("b0"));
-    await new Promise(resolve => requestAnimationFrame(resolve));
+    await Promise.resolve();
     expect(list.scrollTop).toBeGreaterThan(0);
     if (mode === "scrolled") list.scrollTop -= 94;
     const top = list.scrollTop;
