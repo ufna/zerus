@@ -7,6 +7,7 @@ import { providerOperations, readView, type Binding } from "./provider";
 export function ProviderSurface(props: {
   binding: Binding;
   current: () => boolean;
+  follow?: () => boolean;
   tr: Translate;
   refreshIcon?: JSX.Element;
 }) {
@@ -15,15 +16,24 @@ export function ProviderSurface(props: {
   const operation = providerOperations(binding.provider);
   const [snapshot, setSnapshot] = createSignal<Awaited<ReturnType<typeof readView>>>();
   const [reading, setReading] = createSignal(false);
+  let article: HTMLElement | undefined;
   let mounted = true;
   onCleanup(() => { mounted = false; });
   const current = () => mounted && props.current();
   const busy = () => reading() || operation.busy();
   const status = () => operation.last()?.status;
-  async function read() {
+  function editing() {
+    if (!article?.isConnected) return false;
+    return article.contains(document.activeElement) ||
+      Array.from(article.querySelectorAll("input")).some(input => input.value !== "");
+  }
+  async function read(background = false) {
     if (!current() || busy()) return;
+    // Each successful read replaces the previous command ticket. Keep the
+    // last board visible and serialize reads with all user submissions.
+    if (background && (operation.blocked() || editing() || !props.follow?.())) return;
     setReading(true);
-    setSnapshot(undefined);
+    if (!background) setSnapshot(undefined);
     const previous = operation.last();
     const result = await readView(binding);
     if (!current()) return;
@@ -34,10 +44,15 @@ export function ProviderSurface(props: {
       return;
     }
     if (result?.unresolved) operation.restore({ provider: binding.provider, ...result.unresolved });
-    setSnapshot(result);
+    if (!background || result) setSnapshot(result);
     setReading(false);
   }
-  onMount(() => void read());
+  onMount(() => {
+    void read();
+    if (!props.follow) return;
+    const timer = setInterval(() => void read(true), 5_000);
+    onCleanup(() => clearInterval(timer));
+  });
   createEffect(on(status, state => { if (state === "applied") void read(); }, { defer: true }));
   const warning = () => {
     switch (status()) {
@@ -65,7 +80,8 @@ export function ProviderSurface(props: {
     <Show when={snapshot()} keyed fallback={
       <p class="provider-read" role="status">{busy() ? tr("Loading…") : !warning() && tr("Could not load this provider view.")}</p>
     }>{item =>
-      <ProviderView tr={tr} view={item.view} busy={reading() || operation.blocked()} command={(id, value) => {
+      <ProviderView tr={tr} view={item.view} article={element => { article = element; }}
+        busy={reading() || operation.blocked()} command={(id, value) => {
         if (current() && !reading() && snapshot() === item)
           operation.command({ ...binding, token: item.token }, id, value);
       }} />

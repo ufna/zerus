@@ -65,6 +65,7 @@ function Providers(props: { session?: string }) {
       </div>
       <Show when={target()} keyed>{item =>
         <ProviderSurface binding={item.binding} current={() => target() === item}
+          follow={item.installation?.session ? () => !pageHidden() : undefined}
           tr={tr} refreshIcon={<Icon name="refresh-cw" size={14} />} />
       }</Show>
     </div>

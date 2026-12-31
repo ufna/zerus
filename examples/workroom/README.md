@@ -65,6 +65,10 @@ review before the third assignment can leave the queue. A reviewer
 reply records a decision. Verify the files independently when evidence
 of the actual change matters.
 
+The visible board and member tabs follow progress automatically. Finish
+editing and move focus out of the form to resume updates. If a command
+has become stale, save any unsent text before choosing **Refresh**.
+
 ## Manage work
 
 | Action | Behavior |
