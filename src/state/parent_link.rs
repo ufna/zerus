@@ -1354,7 +1354,23 @@ mod tests {
             &foreign.to_string(),
         )
         .unwrap();
-        fs::remove_file(provider.label_path("dsh/example/foreign")).unwrap();
+        let path = provider.label_path("dsh/example/foreign");
+        fs::remove_file(&path).unwrap();
+        // Create and remove can land in the same filesystem tick. Leave the
+        // original files intact and make the unaccounted directory change observable.
+        let mut options = fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.write(true).custom_flags(0x0200_0000); // FILE_FLAG_BACKUP_SEMANTICS
+        }
+        #[cfg(not(windows))]
+        options.read(true);
+        options
+            .open(path.parent().unwrap())
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
         assert_eq!(
             provider.native_caller(native, &home).unwrap().unwrap()["session_id"],
             first["session_id"],
