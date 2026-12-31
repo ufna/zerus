@@ -59,14 +59,18 @@ impl Origin {
             build,
         })
     }
+    fn current_length(&self) -> Option<u64> {
+        let (identity, metadata) = platform::FileIdentity::at(&self.image).ok()?;
+        let expected = platform::FileIdentity {
+            device: self.device,
+            inode: self.inode,
+            modified: self.modified,
+            modified_nanos: self.modified_nanos,
+        };
+        (identity == expected && metadata.is_file()).then_some(metadata.len())
+    }
     pub(super) fn current(&self) -> bool {
-        platform::file_identity(&self.image)
-            == Some(platform::FileIdentity {
-                device: self.device,
-                inode: self.inode,
-                modified: self.modified,
-                modified_nanos: self.modified_nanos,
-            })
+        self.current_length().is_some()
     }
 }
 
@@ -296,6 +300,9 @@ pub(super) struct Grant {
     journal: String,
     owner_epoch: String,
     origin: Origin,
+    // Live launch evidence only. Keep the durable Origin and receipt formats
+    // stable across upgrades. A grant without a matching image cannot launch.
+    image_length: Option<u64>,
 }
 impl Grant {
     pub(super) fn current_connection(&self, db: &Connection) -> Result<bool> {
@@ -320,7 +327,10 @@ impl Grant {
         &self.owner_epoch
     }
     pub(super) fn revalidate_image(&self) -> Result<()> {
-        ensure!(self.origin.current(), "granted frontend image changed");
+        ensure!(
+            self.image_length.is_some() && self.origin.current_length() == self.image_length,
+            "granted frontend image changed"
+        );
         Ok(())
     }
     pub(super) fn permits_launch(
@@ -347,6 +357,7 @@ fn grant_from_row(configuration: &str, row: Row) -> Result<Option<Grant>> {
     {
         return Ok(None);
     }
+    let origin = row.origin.context("ownership frontend unavailable")?;
     Ok(Some(Grant {
         configuration: configuration.into(),
         journal: row
@@ -357,7 +368,8 @@ fn grant_from_row(configuration: &str, row: Row) -> Result<Option<Grant>> {
             .status
             .owner_epoch
             .context("ownership epoch unavailable")?,
-        origin: row.origin.context("ownership frontend unavailable")?,
+        image_length: origin.current_length(),
+        origin,
     }))
 }
 fn original(db: &Connection, id: &str) -> Result<Option<(Receipt, Origin)>> {

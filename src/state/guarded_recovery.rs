@@ -151,6 +151,28 @@ impl Original {
         if crate::platform::canonical(parent).map_err(|e| e.to_string())? != self.0.anchor.path {
             return Err("Original recovery parent route changed".into());
         }
+        // A same-size in-place rewrite can retain every metadata field
+        // within one clock tick. Compare bounded chunks on the original
+        // handle without moving its offset, then recheck the selected route.
+        if let Some(file) = &self.0.file {
+            use std::os::unix::fs::FileExt;
+            if Some(version(file)?) != self.0.version {
+                return Err("Original recovery source changed".into());
+            }
+            let mut buffer = [0; 8192];
+            let mut offset = 0;
+            for expected in self.bytes().chunks(buffer.len()) {
+                let actual = &mut buffer[..expected.len()];
+                file.read_exact_at(actual, offset).map_err(|e| e.to_string())?;
+                if actual != expected {
+                    return Err("Original recovery source contents changed".into());
+                }
+                offset += expected.len() as u64;
+            }
+            if file.read_at(&mut buffer[..1], offset).map_err(|e| e.to_string())? != 0 {
+                return Err("Original recovery source grew".into());
+            }
+        }
         if self.0.file.as_ref().map(version).transpose()? != self.0.version
             || open_below(&self.0.anchor, &self.0.relative)?
                 .as_ref()
