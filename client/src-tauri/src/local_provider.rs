@@ -390,8 +390,8 @@ mod supported {
             "add" => tokio::task::spawn_blocking(move || pick(&app))
                 .await
                 .map_err(|_| UNAVAILABLE)??
-                .map(|source| (json!({"op":"add", "source":source}), None::<fs::File>)),
-            "disable" => Some((request, None)),
+                .map(|source| (json!({"op":"add", "source":source}), Vec::<fs::File>::new())),
+            "disable" => Some((request, Vec::new())),
             _ => {
                 let digest = pin(&list, &request)?.to_owned();
                 let id = request["id"].as_str().ok_or("invalid")?.to_owned();
@@ -410,7 +410,7 @@ mod supported {
                     if let Some(session) = session.as_ref() {
                         return sessions::review(&app, request, &digest, session, remove);
                     }
-                    Ok(confirm(&app, remove, &id, &digest)?.then_some((request, None)))
+                    Ok(confirm(&app, remove, &id, &digest)?.then_some((request, Vec::new())))
                 })
                 .await
                 .map_err(|_| UNAVAILABLE)??

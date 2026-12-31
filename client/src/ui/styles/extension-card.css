@@ -94,6 +94,11 @@
   /* Keep the profile ID visible even when two accounts share a label. */
   .provider-slot .dropdown-trigger { height: auto; min-height: var(--control-h); padding-block: 5px; }
   .provider-slot .dropdown-label { display: block; white-space: normal; overflow-wrap: anywhere; }
+  .provider-slot .provider-reuse { grid-column: -2 / -1; justify-self: start; white-space: normal; }
+  .provider-picker { grid-column: 1 / -1; display: grid; gap: 5px; min-width: 0; }
+  .provider-picker bdi, .provider-placements bdi { overflow-wrap: anywhere; white-space: normal; }
+  .provider-picker button { justify-content: space-between; height: auto; min-height: var(--control-h); }
+  .provider-picker small { color: var(--z-color-text-2); }
   .provider-setup [role=alert] { color: var(--z-color-danger); }
   .local-provider .provider-setup p, .local-provider .provider-setup .set-actions { margin: 0; padding: 0; }
   .adapter-scope { font-size: var(--fs-sm); color: var(--z-color-text-2); }

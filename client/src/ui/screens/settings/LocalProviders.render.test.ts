@@ -11,7 +11,7 @@ import { localProviders, providerWorkspace, publishInstalledProviders } from "..
 import { setAccountsPage } from "../../../store/accounts";
 import { applyBatch } from "../../../store/catalog";
 import { settingsReady } from "../../../store/settings";
-import { machineMeta } from "../../../store/testing";
+import { machineMeta, rowOut } from "../../../store/testing";
 import { detailTab, page, setDetailTab, setPage } from "../../../store/ui";
 import { emptyAccounts, emptyBatch, type Account, type MachineMeta } from "../../../types";
 import { ProviderPage } from "../../providers/ProviderScreen";
@@ -288,6 +288,43 @@ async function setup(localOnly = false) {
   action(card(ready), "Choose agents and computers").click();
   await settle();
 }
+
+it("keeps the approved existing run across an edit and refuses replacement or duplicate sessions", async () => {
+  await setup();
+  const selected = { session_id: other, run_id: "c4c58e82-8a11-48b2-a0f2-a459a60ea2f6",
+    launch_id: "ae22bd27-083e-4aa3-96b6-a12fc6779841", conversation_id: "b1107988-c847-4304-b24a-0d007f10c624" };
+  const row = rowOut("mac", 477, { agent: "codex", name: "codex/test/reviewer", state: "running",
+    tracked: true, cwd: "/private/not-in-renderer-input", ...selected });
+  applyBatch({ ...emptyBatch(), upserts: [row] });
+  cleanup.push(() => applyBatch({ ...emptyBatch(), removes: [{ computer: "mac", key: row.key }] }));
+  const activate = (n: number) => {
+    choose("Computer for session " + n, "mac/" + mac);
+    const node = card(ready).querySelectorAll<HTMLDivElement>(".provider-slot")[n - 1];
+    node.querySelector<HTMLButtonElement>(".provider-reuse")!.click();
+    const pick = node.querySelector<HTMLButtonElement>(".provider-picker button")!;
+    expect(pick.textContent).toContain(row.row.name);
+    pick.click();
+    return node;
+  };
+  activate(1);
+  expect(review().disabled).toBe(false);
+  const second = activate(2);
+  expect(review().disabled).toBe(true);
+  expect(card(ready).textContent).toContain("Choose a different session");
+  second.querySelector<HTMLButtonElement>(".provider-reuse")!.click();
+  choose("Computer for session 2", "");
+  expect(review().disabled).toBe(false);
+  applyBatch({ ...emptyBatch(), upserts: [{ ...row, row: { ...row.row, run_id: mac } }] });
+  expect(review().disabled).toBe(true);
+  expect(card(ready).textContent).toContain("This session changed");
+  applyBatch({ ...emptyBatch(), upserts: [row] });
+  expect(review().disabled).toBe(false);
+  ipc.registry.mockResolvedValueOnce(inventory(running));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets[0]).toEqual({ agent: "codex", computer: "mac", machine: mac, selected });
+  expect(JSON.stringify(requests()[1])).not.toContain("/private/");
+});
 
 it("reviews a mixed setup in slot order with a shared folder per peer and explicit profile IDs only", async () => {
   await setup();

@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-const SOURCE: &str = "11111111-1111-4111-8111-111111111111";
+const SOURCE_SESSION_ID: &str = "11111111-1111-4111-8111-111111111111";
 const OPEN: &str = "22222222-2222-4222-8222-222222222222";
 const STEER: &str = "33333333-3333-4333-8333-333333333333";
 const NEXT: &str = "44444444-4444-4444-8444-444444444444";
@@ -9,7 +9,7 @@ const BOUND: i64 = 10_000;
 
 fn input(record: &Value, id: &str, body: &str, seconds: i64) -> Pending {
     let digest = hex::encode(Sha256::digest(body.as_bytes()));
-    let target = session_graph::target_receipt_for_machine(record, SOURCE).unwrap();
+    let target = session_graph::target_receipt_for_machine(record, SOURCE_SESSION_ID).unwrap();
     let receipt = json!({"request_id":id, "name":record["name"],"run_id":"run","conversation_id":"thread",
         "status":"submitted","transport":"terminal","first_message":false,"attachments":[],
         "submitted_at":seconds as f64,"submitted_text":body,"digest":digest,"graph_target":target});
@@ -35,7 +35,7 @@ fn fixture(run: impl FnOnce(Value, Pending, Pending)) {
     let dir = crate::platform::user_tempdir();
     with_test_state_root(dir.path(), || {
         let mut record = json!({"agent":"codex","name":"codex/example/setup","run_id":"run",
-            "conversation_id":"thread","session_id":SOURCE,"launch_id":"launch",
+            "conversation_id":"thread","session_id":SOURCE_SESSION_ID,"launch_id":"launch",
             "activity":"busy","main_done":false,"active_tools":{"work":1},
             "advisor_codex_turn":{"run_id":"run","conversation_id":"thread","native_turn":"turn"},
             "input_seen_at":10.0, "person_turn_spent":OPEN,

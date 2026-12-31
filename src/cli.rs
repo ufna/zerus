@@ -6253,18 +6253,31 @@ mod tests {
         let below_agent = crate::caller::ancestry::check().is_err();
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let below_agent = false;
+        // A private PID namespace denies both callers before the marker check.
+        let isolated = matches!(
+            state::dsh::host_check(),
+            state::dsh::HostCheck::NamespaceBoundary(_)
+        );
         for command in PERSON_ONLY_FORWARDED {
             TEST_AGENT.with(|agent| agent.set(Some(true)));
             let refused = remote_via(&config, "peer", command, &args, true, machine).unwrap_err();
             assert_eq!(refused.code, 1, "{command}");
-            assert!(
-                refused.message.contains("would act as the person"),
-                "{command}: {}",
-                refused.message
-            );
+            if isolated {
+                assert_eq!(refused.message, state::dsh::NAMESPACE_REFUSAL, "{command}");
+            } else {
+                assert!(
+                    refused.message.contains("would act as the person"),
+                    "{command}: {}",
+                    refused.message
+                );
+            }
             TEST_AGENT.with(|agent| agent.set(Some(false)));
             let forwarded = remote_via(&config, "peer", command, &args, true, machine);
-            if below_agent {
+            if isolated {
+                let refused = forwarded.unwrap_err();
+                assert_eq!(refused.code, 1, "{command}");
+                assert_eq!(refused.message, state::dsh::NAMESPACE_REFUSAL, "{command}");
+            } else if below_agent {
                 assert_eq!(forwarded.unwrap_err().code, 1, "{command}");
             } else {
                 assert_eq!(forwarded.unwrap(), 0, "{command}");

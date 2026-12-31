@@ -102,6 +102,12 @@ if [[ ${ZERUS_TEST_BWRAP:-0} == 1 ]]; then
     python3 -B tests/test_provider_cutover.py -v 2>&1 | tee "$scratch/cutover.log"
   grep -Fq 'Ran 2 tests' "$scratch/cutover.log"
   grep -Fxq OK "$scratch/cutover.log"
+  # The independent provider uses the same host contracts after deleting
+  # both bundled implementations. Only the fixture seeds a native Tasks row.
+  HGS_TEST_BIN="$core" ZERUS_FIXTURE_TASKS_BIN="$full" \
+    python3 -B tests/test_whitewh_provider.py -v 2>&1 | tee "$scratch/whitewh.log"
+  grep -Fq 'Ran 4 tests' "$scratch/whitewh.log"
+  grep -Fxq OK "$scratch/whitewh.log"
   HGS_TEST_BIN="$core" python3 -B tests/scheduler_transfer.py
 else
   echo 'Provider cutover not tested. Re-run with ZERUS_TEST_BWRAP=1 on Linux.'

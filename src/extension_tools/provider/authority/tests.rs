@@ -180,6 +180,179 @@ fn original_folder_and_failed_request_are_both_pinned() {
 }
 
 #[test]
+fn original_launch_cannot_be_taken_or_rotated_past_a_transfer() {
+    let f = Fixture::new();
+    let original = f.grant();
+    let first = original["grant"].as_str().unwrap();
+    let mut second = f.approval.clone();
+    second["project"] = json!(fresh());
+    let other = f.call("authorize", &second).unwrap();
+    let next = other["grant"].as_str().unwrap();
+    let launch = fresh();
+    let mut db = open(f.state.path(), false).unwrap();
+    // Model a launch on a version predating session_claims, including its
+    // unsettled reservation. A revoked sender can still be inside native I/O.
+    db.execute(
+        "UPDATE destinations SET launch=? WHERE root=?",
+        params![launch, first],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO admissions(request,grant_id,root,input,operation,fingerprint,admitted)
+        VALUES(?,?,?,'example','start','example',1)",
+        params![launch, first, first],
+    )
+    .unwrap();
+    assert_eq!(attachment::claim(&db, next, &launch), Err("occupied"));
+    f.call("revoke", &f.control(&original)).unwrap();
+    assert_eq!(attachment::claim(&db, next, &launch), Err("occupied"));
+    db.execute(
+        "UPDATE admissions SET outcome='{}' WHERE request=?",
+        [&launch],
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    attachment::claim(&tx, next, &launch).unwrap();
+    assert_eq!(attachment::claim(&tx, next, &launch), Err("slot"));
+    tx.rollback().unwrap();
+    assert!(!attachment::owns(&db, next, &launch).unwrap());
+    attachment::claim(&db, next, &launch).unwrap();
+    assert!(attachment::owns(&db, next, &launch).unwrap());
+    assert_eq!(
+        f.call("authorize", &f.successor(&original)),
+        Err("authority")
+    );
+}
+
+#[test]
+fn a_borrowed_worker_is_exclusive_after_rotation_and_expiry_is_latched() {
+    let f = Fixture::new();
+    let original = f.grant();
+    let first = original["grant"].as_str().unwrap();
+    let launch = fresh();
+    let db = open(f.state.path(), false).unwrap();
+    attachment::claim(&db, first, &launch).unwrap();
+    f.call("revoke", &f.control(&original)).unwrap();
+    let successor = f.call("authorize", &f.successor(&original)).unwrap();
+    let mut second = f.approval.clone();
+    second["project"] = json!(fresh());
+    let other = f.call("authorize", &second).unwrap();
+    let next = other["grant"].as_str().unwrap();
+    assert_eq!(attachment::claim(&db, next, &launch), Err("occupied"));
+    let grant = successor["grant"].as_str().unwrap();
+    db.execute("UPDATE scopes SET expires=0 WHERE grant_id=?", [grant])
+        .unwrap();
+    attachment::claim(&db, next, &launch).unwrap();
+    assert!(attachment::owns(&db, next, &launch).unwrap());
+    assert!(!attachment::owns(&db, first, &launch).unwrap());
+    assert!(
+        control(&db, &f.owner, grant, successor["key"].as_str().unwrap())
+            .unwrap()
+            .0
+    );
+}
+
+#[test]
+fn returning_control_requires_both_revoke_and_known_delivery() {
+    use crate::session_control::{available, Resource};
+    let f = Fixture::new();
+    let state = f.state.path();
+    let project = f.approval["project"].as_str().unwrap();
+    assert!(available(state, Resource::Project(project)));
+    let auth = f.grant();
+    let root = auth["grant"].as_str().unwrap();
+    let db = open(state, false).unwrap();
+    let (launch, session, run) = (fresh(), fresh(), fresh());
+    db.execute(
+        "INSERT INTO session_claims VALUES(?,?,?,?)",
+        params![launch, root, session, run],
+    )
+    .unwrap();
+    let check = |value| {
+        for resource in [
+            Resource::Project(project),
+            Resource::Launch(&launch),
+            Resource::Session(&session),
+            Resource::Run(&run),
+        ] {
+            assert_eq!(available(state, resource), value);
+        }
+        assert!(available(state, Resource::Session(&fresh())));
+    };
+    check(false);
+    let request = fresh();
+    db.execute(
+        "INSERT INTO admissions(request,grant_id,root,input,operation,fingerprint,admitted)
+        VALUES(?,?,?,'example','send','example',1)",
+        params![request, root, root],
+    )
+    .unwrap();
+    let discard = || available(state, Resource::Discard(project));
+    assert!(!discard());
+    let active = Sender::acquire(&db, state, &request).unwrap();
+    f.call("revoke", &f.control(&auth)).unwrap();
+    assert!(!discard());
+    let path = active.path.clone();
+    let mut child = {
+        use std::process::{Command, Stdio};
+        let mut cmd = Command::new("/bin/cat");
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null());
+        active.guard.inherit(&mut cmd).unwrap();
+        cmd.spawn().unwrap()
+    };
+    // The operator may have exited long ago. A native sender still
+    // holding this exact file description prevents even an empty return.
+    drop(active);
+    assert!(!discard());
+    assert!(child.wait().unwrap().success());
+    db.execute(
+        "UPDATE admissions SET admitted=? WHERE request=?",
+        params![now().unwrap(), request],
+    )
+    .unwrap();
+    assert!(!discard());
+    db.execute(
+        "UPDATE admissions SET admitted=1 WHERE request=?",
+        [&request],
+    )
+    .unwrap();
+    assert!(discard());
+    check(false);
+    fs::rename(&path, state.join("held")).unwrap();
+    assert!(!discard());
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    assert!(!discard());
+    db.execute(
+        "UPDATE admissions SET outcome=? WHERE root=?",
+        params![json!({"status":"refused"}).to_string(), root],
+    )
+    .unwrap();
+    check(true);
+}
+
+#[test]
+fn owner_refuses_rotation_of_an_activation_pinned_to_a_control_transfer() {
+    let f = Fixture::new();
+    let original = f.grant();
+    let db = open(f.state.path(), false).unwrap();
+    let root = original["grant"].as_str().unwrap();
+    db.execute("INSERT INTO pinned_roots VALUES(?)", [root])
+        .unwrap();
+    assert_eq!(f.grant()["pinned"], true);
+    f.call("revoke", &f.control(&original)).unwrap();
+    assert_eq!(
+        f.call("authorize", &f.successor(&original)),
+        Err("authority")
+    );
+}
+
+#[test]
 fn rotation_preserves_window_and_never_issues_two_successors() {
     let f = Fixture::new();
     let auth = f.grant();

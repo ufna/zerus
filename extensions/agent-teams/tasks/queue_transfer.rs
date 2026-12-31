@@ -41,6 +41,12 @@ pub(crate) struct QueueHold {
     pub(in crate::teams::ops) items: Vec<QueuePin>,
 }
 
+impl QueueHold {
+    pub(crate) fn permits(&self, transfer: &str, program: &str, revision: u64) -> bool {
+        self.transfer == transfer && self.program == program && self.revision == revision
+    }
+}
+
 pub(crate) fn queue_hold(db: &Connection, team: &str) -> Result<Option<QueueHold>> {
     if !present(db, QUEUE_OBJECTS)? {
         return Ok(None);
@@ -203,6 +209,14 @@ pub(in crate::teams::ops) fn reclaim_queue(ctx: &mut Context<'_>) -> Result<()> 
         unreachable!()
     };
     let held = queue_hold(ctx.db, &ctx.team.id)?.ok_or_else(stale)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use crate::session_control::{available, Resource};
+        let scope = if results.is_empty() {Resource::Discard(transfer)} else {Resource::Project(transfer)};
+        if !available(ctx.state, scope) {
+            return Err(invalid("End session grants and wait for senders to exit. To return results every delivery must be settled."));
+        }
+    }
     if ctx.team.status != TeamStatus::Paused
         || held.revision != ctx.team.revision
         || held.transfer != *transfer

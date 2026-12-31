@@ -1,0 +1,65 @@
+# WhiteWh Teams for Zerus
+
+[Zerus source](https://github.com/ufna/zerus/tree/ZERUS_REVISION)
+at `ZERUS_REVISION` and the [comparison revision](https://github.com/WhiteWh/zerus/tree/cefaef467a2131980cadfed8ef52fb7985e4953a)
+identify this independent implementation. This kit is distributed under
+the included MIT license. It makes no claim of endorsement or transfer of
+maintenance. See [the comparison matrix](../../docs/whitewh-qualification.md)
+for the scope of the port.
+
+## Install the extension
+
+Select **examples/whitewh/whitewh.py** in **Settings → Extensions → My
+extensions → Local providers → Add provider**. It is the only file to
+install. Review the program and digest before enabling it. Check for
+`sessionAuthority.existingSession` with `hgs extension provider --describe`
+on each computer to reuse conversations. Choose four separate slots for
+the lead, two implementers and the reviewer, in that order. Start with
+disposable folders and sessions. Agents retain their own OS permissions.
+Arrange shared outputs separately.
+
+Follow [Run a first phase](README.md#run-a-first-phase).
+Disabling ends the grant after all owners confirm. The conversations stay
+available. Unpacking this kit grants no access. There is no catalog entry,
+publisher signature or automatic update in this kit.
+
+## Run the author tests
+
+The frozen SDK snapshot and build helpers allow the extension to run its
+tests independently of a Zerus checkout or agent account. In the extracted
+directory, on Linux with Python 3.11 or newer, Git, Bubblewrap and usable
+unprivileged user namespaces, run
+
+```sh
+sha256sum -c SHA256SUMS
+ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -v
+```
+
+Require all 41 tests with no skips. Verify the archive's origin separately.
+The manifest detects changes to a known copy. The native CLI and
+[scripted terminal tests](https://github.com/ufna/zerus/blob/ZERUS_REVISION/tests/test_whitewh_provider.py)
+require the full Zerus checkout.
+
+## Change a workflow
+
+For one installed team, use **Designer → Pipeline catalog → Design a
+pipeline**. Add Review, then Lead, then save under a free name. The catalog
+holds up to ten entries. For a preset offered to new installations, add
+`"peer-lead": ["review", "lead"]` to `CATALOG` in the provider and test
+the full execution, including a rejected review. Existing installations
+have their own saved catalogs. A new constant alone cannot migrate them.
+Preserve existing plans and review a separate migration before changing
+their stored schema. A change to the Python file changes the digest that
+users approve.
+
+Keep the provider ID when maintaining this product. For an independent
+product, change the ID in the header, the Designer and archive companions
+and their tests together. Update the display labels in the provider and
+the graph page. Never drop the checks that bind a companion to its program.
+
+Keep product decisions in the provider. The [author SDK](../../docs/provider-sdk.md)
+and [session operations](../../docs/provider-sessions.md) describe the generic
+host. Use the optional [offline graph](designer.md) and
+[archive helper](README.md#check-a-source-archive-with-the-operator)
+only with the trusted source operator. Neither companion is installed
+in the desktop.

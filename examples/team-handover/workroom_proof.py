@@ -44,7 +44,8 @@ def _command_digest(event, revision):
     return sha256(json.dumps(dict(event, revision=revision), sort_keys=True).encode()).hexdigest()
 
 
-def _controls(host, generation, jobs, count, closed):
+def _controls(host, generation, case, count, closed):
+    jobs = case["jobs"]
     size = len(jobs)
     budget = 3 + 5 * size
     expected = 1 + 2 * (size + 2) + (2 if closed else 0)
@@ -53,6 +54,10 @@ def _controls(host, generation, jobs, count, closed):
              "Unexpected installation history")
     install = decisions[0]
     program = install.get("program_digest")
+    if any("existing" in dest["slots"][0] for dest in host.targets.values()):
+        _require(install.get("project") == case["nonce"] and all(
+                 isinstance(dest["slots"][0].get("existing"), dict) for dest in host.targets.values()),
+                 "Wrong member transfer")
     scope = _digest(["session.owner/1", list(host.targets.items())])
     _require(_hex(program) and _uuid(install.get("project")) and type(install.get("expires")) is int
              and all(d.get("package") == "example.workroom" and d.get("project") == install["project"]
@@ -150,7 +155,7 @@ def _evidence(host, generation, case, *, closed):
     budget = 3 + 5 * len(jobs)
     rows = host.audit(limit=budget + 1)
     _require(3 + 3 * len(jobs) <= len(rows) <= budget, "Wrong number of effects")
-    program, control = _controls(host, generation, jobs, len(rows), closed)
+    program, control = _controls(host, generation, case, len(rows), closed)
     requests, wires, records = set(), set(), []
     for seq, row in enumerate(rows, 1):
         _require(type(row) is dict and all(k in row for k in _FIELDS)
@@ -164,12 +169,16 @@ def _evidence(host, generation, case, *, closed):
 
     port = None if closed else host.connect(generation)
     handles = []
+    existing = [host.targets[t]["slots"][0].get("existing") for t in targets]
     for i, target in enumerate(targets):
         row = records[i]
         body = dict(op="start", id=f"start-{i + 1}", target=target)
         _require(row["op"] == "start" and row["id"] == body["id"] and row["digest"] == _digest(body)
                  and row["result"] is None and row["delivery"] is None and row["wire_digest"] is None
                  and row["machine"] == host.targets[target]["machine"], "Wrong launch")
+        if existing[i]:
+            _require(existing[i]["machine_id"] == row["machine"]
+                     and existing[i]["name"] == rows[i].get("name"), "Wrong member attachment")
         if not closed:
             reply = port(dict(op="receipt", request=body))
             _require(type(reply) is dict and set(reply) == {"status", "session"}
@@ -183,6 +192,8 @@ def _evidence(host, generation, case, *, closed):
         _require(row["machine"] == host.targets[targets[slot]]["machine"]
                  and row["op"] == "send" and row["delivery"] == "submitted"
                  and _hex(row["wire_digest"]) and row["wire_digest"] not in wires, "Unverified delivery")
+        if existing[slot]:
+            _require(rows[row["seq"] - 1].get("name") == existing[slot]["name"], "Wrong member recipient")
         wires.add(row["wire_digest"])
         if not closed:
             body = dict(op="send", id=row["id"], text=text, session=handles[slot])

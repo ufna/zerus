@@ -59,6 +59,278 @@ class Operator(unittest.TestCase):
     def start(self, n):
         return self.port(dict(op="start", id=str(n), target=self.targets[n]))
 
+    def existing(self):
+        origin = dict(machine_id=self.machine, launch_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()),
+                      run_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4()),
+                      name="codex/demo/chosen", fingerprint="a"*64)
+        self.review["targets"][0]["slots"][0]["existing"] = origin
+
+        def transport(args, data):
+            if args[-1] == "--describe":
+                return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true}}'
+            return self.fake(args, data)
+
+        self.transport.side_effect = transport
+        return origin
+
+    def test_existing_slots_require_distinct_complete_established_origins(self):
+        origin = self.existing()
+        slot = self.review["targets"][0]["slots"][0]
+        for invalid in [None, {}, dict(origin, extra=True), dict(origin, fingerprint="A"*64),
+                        dict(origin, name="claude/demo/chosen"), dict(origin, name="codex/"),
+                        dict(origin, name="codex/demo/unsafe\n"), dict(origin, machine_id=str(uuid.uuid4())),
+                        dict(origin, session_id=uuid.uuid4().hex), dict(origin, launch_id=str(uuid.UUID(int=0))),
+                        dict(origin, conversation_id=""), dict(origin, run_id=123)]:
+            slot["existing"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "invalid existing session"):
+                self.install()
+        slot["existing"] = origin
+        for key in ("launch_id", "session_id"):
+            self.review["targets"][1]["slots"] = [dict(slot, existing=dict(origin, **{key: str(uuid.uuid4())}))]
+            with self.assertRaisesRegex(ValueError, "invalid existing session"):
+                self.install()
+        self.assertFalse(self.calls)
+        self.assertFalse(self.root.exists())
+
+    def test_an_older_owner_never_gets_an_attachment_approval(self):
+        self.existing()
+        for n, support in enumerate(({}, {"existingSession": 1}, {"existingSession": False})):
+            self.root = self.root.with_name(str(n))
+            description = dict(sessionAuthority=dict(api="session.owner/1", firstMessage=True, **support))
+            self.transport.side_effect = [b"hgs", host._bytes(description)]
+            with self.assertRaisesRegex(ValueError, "unsupported existing session"):
+                self.install()
+            with closing(host.Host(self.root, cli=self.cli)) as pending:
+                self.assertEqual(pending.db.execute("SELECT attempted FROM owners").fetchone()[0], 0)
+                pending.remove()
+
+    def test_owner_program_pin_survives_lost_enrollment_and_prevents_rotation_before_revoke(self):
+        self.existing()
+        with closing(host.Host.prepare(self.root, self.program, self.review, cli=self.cli)) as pending:
+            with patch.object(pending, "_provider", side_effect=TimeoutError) as first, self.assertRaises(TimeoutError):
+                pending.enroll()
+            request = first.call_args.args[2]
+        grant = dict(owner=self.machine, key=request["key"], grant=str(uuid.uuid4()), pinned=True)
+        with closing(host.Host(self.root, cli=self.cli)) as pending:
+            with patch.object(pending, "_provider", return_value=dict(grant, pinned=1)), \
+                    self.assertRaisesRegex(ValueError, "wrong owner"):
+                pending.enroll()
+            with patch.object(pending, "_provider", return_value=grant) as recovered:
+                pending.enroll()
+                recovered.assert_called_once_with(self.machine, "authorize", request)
+        self.program.write_text(self.program.read_text() + "\n# compatible")
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            with patch.object(reopened, "_provider", side_effect=AssertionError("premature revoke")):
+                self.assertTrue(reopened.program_pinned())
+                with self.assertRaisesRegex(host.session_update.ProtocolError, "pinned"):
+                    host.session_update.upgrade(reopened, self.program, host._hash(self.program.read_bytes()))
+                with self.assertRaisesRegex(host.session_update.ProtocolError, "pinned"):
+                    host.session_update.rollback(reopened, self.review["sha256"])
+                self.assertEqual(reopened.active(request["generation"]), dict(digest=self.review["sha256"]))
+                self.assertFalse(host.session_update.pending(reopened))
+                self.assertEqual([row["action"] for row in reopened.control()], ["install"])
+            reopened.remove()
+            self.assertEqual(reopened._status(), "removed")
+
+    def test_preexisting_owners_reopen_without_a_pin(self):
+        h = self.install()
+        grant = h._owner(self.machine)
+        with h.db:
+            h.db.execute("ALTER TABLE owners DROP COLUMN pinned")
+        h.close()
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            self.assertEqual(reopened._owner(self.machine), grant)
+            self.assertFalse(reopened.program_pinned())
+            self.program.write_text(self.program.read_text() + "\n# ordinary")
+            self.assertEqual(host.session_update.upgrade(reopened, self.program, host._hash(self.program.read_bytes())),
+                             "active")
+
+    def test_closed_action_reads_only_a_recorded_request_between_revoke_and_remove(self):
+        self.existing()
+        h = self.install()
+        self.start(0)
+        with patch.object(h, "_provider", side_effect=TimeoutError):
+            h.pump()
+        row, = h.audit()
+        request = row["request"]
+        lookup = dict(h._owner(self.machine), request=request, input_sha256=row["digest"])
+        with self.assertRaisesRegex(ValueError, "unavailable action"):
+            h.closed_action(request)
+        h.revoke()
+        with patch.object(h, "_provider", return_value={"status": "unknown"}) as owner:
+            with self.assertRaisesRegex(ValueError, "unknown action"):
+                h.closed_action(str(uuid.uuid4()))
+            self.assertEqual(h.closed_action(request), {"status": "unknown"})
+            owner.assert_called_once_with(self.machine, "action", lookup)
+        self.assertEqual(h.audit(), [row])
+        h.remove()
+        with self.assertRaisesRegex(ValueError, "unavailable action"):
+            h.closed_action(request)
+
+    def test_busy_before_attachment_or_send_reuses_the_same_approval_request_and_wire(self):
+        origin = self.existing()
+        h = self.install()
+        self.start(0)
+        request = h.audit()[0]["request"]
+        busy = dict(status="busy", owner=self.machine, request=request)
+        attached = dict(status="attached", owner=self.machine, request=request, origin=origin)
+        with patch.object(h, "_provider", side_effect=[busy, attached]) as owner:
+            h.pump()
+            self.assertEqual(h.audit()[0]["state"], "reserved")
+            self.assertEqual(h.audit()[0]["problem"], "owner_busy")
+            h.pump()
+            self.assertEqual(owner.call_args_list[0], owner.call_args_list[1])
+        handle = self.start(0)["session"]
+        self.port(dict(op="send", id="work", session=handle, text="approved"))
+        ticket = dict(ticket=str(uuid.uuid4()))
+        busy = dict(busy, request=h.audit()[1]["request"])
+        with patch.object(h, "_call", return_value=dict(origin, activity="idle")), \
+                patch.object(h, "_origin", return_value=origin), \
+                patch.object(h, "_provider", side_effect=[ticket, busy]) as owner:
+            h.pump()
+            self.assertEqual(h.audit()[1]["state"], "reserved")
+            self.assertEqual(h.audit()[1]["problem"], "owner_busy")
+            expected = owner.call_args_list
+        h.close()
+        with closing(host.Host(self.root, cli=self.cli)) as reopened, \
+                patch.object(reopened, "_call", return_value=dict(origin, activity="idle")), \
+                patch.object(reopened, "_origin", return_value=origin):
+            with patch.object(reopened, "_provider", side_effect=[dict(ticket=str(uuid.uuid4()))]) as changed:
+                reopened.pump()
+                self.assertEqual(changed.call_args_list, expected[:1])
+                self.assertEqual(reopened.audit()[1]["state"], "reserved")
+            delivered = dict(origin, request_id=busy["request"], status="submitted", transport="terminal",
+                             digest=host._hash(expected[-1].args[2]["wire"].encode()))
+            with patch.object(reopened, "_provider", side_effect=[ticket, delivered]) as retry:
+                reopened.pump()
+                self.assertEqual(retry.call_args_list, expected)
+            self.assertEqual(reopened.audit()[1]["delivery"], "submitted")
+            self.assertEqual(reopened.db.execute("SELECT budget FROM installation").fetchone()[0],
+                             self.review["limit"] - 2)
+
+    def test_busy_requires_a_direct_exact_owner_reply_on_an_existing_slot(self):
+        origin = self.existing()
+        h = self.install()
+        for i in range(2):
+            self.start(i)
+            entry = h.audit()[i]
+            busy = dict(status="busy", owner=self.machine, request=entry["request"])
+            # The first response has an extra field. The other targets a
+            # fresh launch. Neither authorizes retries, even on an exact lookup.
+            with patch.object(h, "_provider", side_effect=[dict(busy, extra=1) if i == 0 else busy, busy]) as owner:
+                h.pump()
+                h.pump()
+                self.assertEqual([c.args[1] for c in owner.call_args_list], ["start", "action"])
+                self.assertEqual(h.audit()[i]["state"], "unknown")
+            if i == 0:
+                with patch.object(h, "_provider", return_value=dict(busy, status="attached", origin=origin)):
+                    h.pump()
+
+    def test_mismatched_busy_send_or_late_busy_lookup_never_permits_resubmission(self):
+        origin = self.existing()
+        h = self.install()
+        self.start(0)
+        attached = dict(status="attached", owner=self.machine, request=h.audit()[0]["request"], origin=origin)
+        with patch.object(h, "_provider", return_value=attached):
+            h.pump()
+        self.port(dict(op="send", id="work", session=self.start(0)["session"], text="approved"))
+        busy = dict(status="busy", owner=self.machine, request=h.audit()[1]["request"])
+        answers = [dict(ticket=str(uuid.uuid4())), dict(busy, request=attached["request"]), busy, busy]
+        with patch.object(h, "_call", return_value=dict(origin, activity="idle")), \
+                patch.object(h, "_origin", return_value=origin), \
+                patch.object(h, "_provider", side_effect=answers) as owner:
+            for _ in range(3):
+                h.pump()
+                self.assertEqual(h.audit()[1]["state"], "unknown")
+            self.assertEqual([c.args[1] for c in owner.call_args_list], ["expect", "send", "action", "action"])
+
+    def test_attached_start_rejects_launch_receipts_and_recovers_only_exact_owner_proof(self):
+        origin = self.existing()
+        h = self.install()
+        request = dict(op="start", id="0", target=self.targets[0])
+        for key in ("existing", "origin", "name"):
+            self.assertEqual(self.port(dict(request, **{key: origin})), host.lab.refused("invalid"))
+        self.assertEqual(self.start(0), {"status": "unknown"})
+        entry, = h.audit()
+        lookup = dict(h._owner(self.machine), request=entry["request"], input_sha256=entry["digest"])
+        receipt = dict(status="attached", owner=self.machine, request=entry["request"], origin=origin)
+        started = dict(status="started", owner=self.machine, request=entry["request"],
+                       **{k: origin[k] for k in ("name", "session_id", "run_id")})
+        with patch.object(h, "_provider", side_effect=TimeoutError()) as owner:
+            h.pump()
+            owner.assert_called_once_with(self.machine, "start", dict(lookup, target=self.targets[0], slot=0))
+        h.close()
+        with closing(host.Host(self.root, cli=self.cli)) as resumed:
+            port = resumed.connect(resumed.generation)
+            for bad in [started, {"status": "absent"}, {"status": "unknown"}, dict(receipt, extra=1),
+                        dict(receipt, owner=str(uuid.uuid4())), dict(receipt, request=origin["launch_id"])] + [
+                    dict(receipt, origin=dict(origin, **{k: "changed"})) for k in origin]:
+                with self.subTest(bad=bad), patch.object(resumed, "_provider", return_value=bad) as owner:
+                    resumed.pump()
+                    owner.assert_called_once_with(self.machine, "action", lookup)
+                    self.assertEqual(port(request), {"status": "unknown"})
+            with patch.object(resumed, "_provider", return_value=receipt) as owner:
+                resumed.pump()
+                resumed.pump()
+                owner.assert_called_once_with(self.machine, "action", lookup)
+            handle = port(dict(op="receipt", request=request))["session"]
+            self.assertEqual(port(request), dict(status="confirmed", session=handle))
+            self.assertEqual(port(dict(request, id="another")), host.lab.refused("limit"))
+            self.assertEqual(json.loads(resumed.db.execute("SELECT origin FROM effects").fetchone()[0]), origin)
+            job = dict(op="send", id="job", session=handle, text="approved")
+            self.assertEqual(port(job), {"status": "unknown"})
+            with patch.object(resumed, "_call", return_value=dict(origin, activity="idle")), \
+                    patch.object(resumed, "_origin", return_value=dict(origin, fingerprint="b"*64)), \
+                    patch.object(resumed, "_provider", return_value={"status": "absent", "active": True}) as owner:
+                resumed.pump()
+                owner.assert_called_once()
+                self.assertEqual(owner.call_args.args[1], "receipt")
+            self.assertEqual(port(job), host.lab.refused("stale"))
+
+    def test_manual_attachment_recovery_cannot_substitute_a_name_or_live_run(self):
+        origin = self.existing()
+        h = self.install()
+        self.start(0)
+        receipt = dict(status="attached", owner=self.machine, request=h.audit()[0]["request"], origin=origin)
+        with patch.object(h, "_provider", side_effect=[{"status": "unknown"}, receipt, receipt, receipt]), \
+                patch.object(h, "_origin", side_effect=[dict(origin, run_id=str(uuid.uuid4())), origin]):
+            h.pump()
+            for hint in ("codex/demo/other", origin["name"]):
+                with self.assertRaisesRegex(ValueError, "wrong existing session"):
+                    h.recover_start("0", hint)
+                self.assertEqual(self.start(0), {"status": "unknown"})
+            h.recover_start("0", origin["name"])
+        self.assertEqual(self.start(0)["status"], "confirmed")
+
+    def test_owner_upgrade_cannot_drop_the_attachment_or_restore_its_slot(self):
+        origin = self.existing()
+        h = self.install()
+        previous = h._owner(self.machine)
+        self.start(0)
+        receipt = dict(status="attached", owner=self.machine, request=h.audit()[0]["request"], origin=origin)
+        with patch.object(h, "_provider", return_value=receipt):
+            h.pump()
+        confirmed = self.start(0)
+        body = dict(op="start", id="0", target=self.targets[0])
+        supported = self.transport.side_effect
+        self.transport.side_effect = self.fake  # Owner temporarily lacks attachment support.
+        self.program.write_text(self.program.read_text() + "\n# compatible update")
+        with self.assertRaisesRegex(ValueError, "unsupported existing session"):
+            host.session_update.upgrade(h, self.program, host._hash(self.program.read_bytes()))
+        self.assertEqual(self.port(body), host.lab.refused("inactive"))
+        self.assertEqual(h._status(), "enrolling")
+        self.transport.side_effect = supported
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            self.assertEqual(host.session_update.resume(reopened), "active")
+            grant = json.loads(reopened.db.execute("SELECT approval FROM owners").fetchone()[0])
+            self.assertEqual(grant["previous"], previous)
+            self.assertEqual(grant["slots"][0]["existing"], origin)
+            self.assertEqual(grant["limit"], self.review["limit"] - 1)
+            port = reopened.connect(reopened.generation)
+            self.assertEqual(port(body), confirmed)
+            self.assertEqual(port(dict(body, id="replacement")), host.lab.refused("limit"))
+            self.assertEqual(reopened.audit(), h.audit())
+
     def test_noncanonical_slot_is_rejected_before_contacting_any_owner(self):
         for folder in ("/tmp/", "/tmp//project", "/tmp/./project", "//tmp/project", "/tmp/../project"):
             self.review["targets"][1]["slots"][0]["folder"] = folder

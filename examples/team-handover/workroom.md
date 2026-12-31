@@ -7,8 +7,10 @@ on Linux. It uses the public Teams and Tasks CLI, the trusted
 [Workroom module](../workroom/README.md). Run it from a trusted checkout
 with Python 3.11 or later and the working Linux provider sandbox.
 
-The native team stays paused. Workroom starts three **new** ordinary
-sessions and manages a separate graph. On return Teams keeps the original
+The native team stays paused. Workroom manages a separate graph. By
+default it starts three new ordinary sessions. For independent checks
+the owner can instead select [three existing team members](#use-three-existing-team-members).
+On return Teams keeps the original
 roster and task documents. It records the final reviewer receipt for each
 selected node, places the node on a person hold and leaves acceptance to
 the owner. A positive review is a statement by that session. Verify actual
@@ -52,7 +54,7 @@ capture. It cannot infer documents the source no longer identifies.
    line, at most 120 UTF-8 bytes and 96 characters including the generated
    dependency prefix. Attachments and hand-written dependency prefixes
    are unsupported. Avoid assignments that share output names.
-2. Arrange an empty disposable folder. Every session must see the same
+2. For new sessions, arrange an empty disposable folder. Every session must see the same
    files. If using a remote computer, check the shared storage in both
    directions first. The provider does no file synchronization. Pin that
    computer's directory by device and inode. The local path is pinned by
@@ -80,10 +82,61 @@ python3 -IB "$OP" prepare "$DIR" --team "$TEAM" --nodes 1 2 3 \
   --targets "$BASE/slots.json" --minutes 45
 ```
 
+### Use three existing team members
+
+Use this option only for self-contained, read-only checks such as
+`Verify that 19 + 23 equals 42`. The two workers and reviewer keep their
+separate worktrees. No files or worker replies pass between them.
+Workroom's standard prompts mention a shared folder. For these sessions
+the controller prefixes every task with `Check independently. No file or
+team actions.` This counts toward the assignment limits above. Only
+approve checks that each member can repeat from the text alone, including
+the final review. The instruction does not restrict filesystem access.
+Each agent retains its conversation context and permissions.
+
+On the paused team's computer, review the roster using `hgs team status
+--team "$TEAM" --bundle --json`. Select three different active members
+with no open work. Exclude the lead and anyone stopped by the person.
+The first worker's role must match the odd positions in the selected
+queue order, the second worker's role the even positions. The third
+member must have the `reviewer` role.
+
+For each member, verify the live session and obtain its
+[private origin](../../docs/provider-sessions.md#use-an-existing-session)
+with `hgs extension provider origin NAME --json`. Match its machine and
+launch UUID to the member's `session.machine` and
+`session.session_id` (`launch_id:UUID`). Check the session, run and
+conversation IDs before approving. Prepare another three-entry targets
+file. In each slot specify the member's `agent`, exact `account`, canonical
+worktree as `folder` and the complete origin object as `existing`. All three
+slots must be local and pinned. Do not mix new and existing sessions.
+Keep the targets, review output and transfer directory private.
+
+For example, use the following preparation command in place of the
+new-session command above, substituting the reviewed member IDs.
+
+```bash
+DIR="$BASE/transfer"
+python3 -IB "$OP" prepare "$DIR" --team "$TEAM" --nodes 1 2 3 \
+  --targets "$BASE/member-slots.json" --members m1 m2 m3 --minutes 45
+```
+
+The approval's project UUID must equal the queue transfer UUID. The owner
+checks the exact program digest and parked queue at enrollment, attachment
+and send. If the owner fails to pin the program at enrollment, the
+controller revokes the grant before any attachment. A pause alone grants
+no control. Changed identities stop the transfer. No replacement session
+starts. The installation cannot upgrade
+or roll back to another program while the queue is parked. The reservation
+blocks competing schedulers. People and other authorized senders retain
+their ordinary session access.
+
+### Run the reviewed transfer
+
 Read the returned assignments, routes, program digest, deadline and limit.
 Inspect `$DIR/draft` locally for the original node IDs, histories and exact
-reservation. Only the task bodies and translated dependency positions go
-to the board. The approval digest covers the entire draft. Changing any
+reservation. Only the reviewed assignments and translated dependency
+positions go to the board. The approval digest covers the entire draft. Changing any
 input requires another review. Before approval there is no reservation,
 grant, session or send. This tool runs a private installation separate
 from any Workroom installation you have enabled in Settings.
@@ -95,7 +148,7 @@ python3 -IB "$OP" resume "$DIR" --wait 60
 ```
 
 Set `DIGEST` to the reviewed SHA-256 printed by `prepare`. The controller
-reserves the queue through `park-queue`, then enrolls three launch slots
+reserves the queue through `park-queue`, then enrolls three session slots
 and submits the approved board commands under one decision. It budgets
 three starts plus up to five sends per assignment, including one
 correction and a final independent pass. A wait limit bounds the loop
@@ -126,12 +179,22 @@ Never manufacture a fresh intent to recover an unknown operation.
   proof stay on the controller. Never publish this directory.
 - If the source changes, a task blocks, a slot cannot be enrolled or the
   owner declines the results, use `python3 -IB "$OP" discard "$DIR"`.
-  This fences the operator and requests an empty return for the exact
+  This revokes the operator and requests an empty return for the exact
   hold. All borrowed nodes remain protected. If an earlier positive return
   won the race, the journal and the original native request settle it.
   `held-for-review` preserves unresolved requests for investigation.
   A disconnected owner can prevent confirmed revocation. Keep that
   directory and retry the same decision when the owner is available.
+- For existing members, the controller revokes first, then looks up the
+  original owner actions before giving up its keys. Applying results
+  requires every admission to settle. If a delivery remains unknown,
+  discard can proceed only after the executing owner confirms the
+  original sender has exited and more than 65 seconds have elapsed
+  since admission. Retry the same discard in the original directory.
+  Only an exact `{"status":"unknown","inactive":true}` permits that
+  exception. The admission stays unknown. The queue stays paused and
+  each returned item remains on a person hold. An agent turn may still
+  be running, even after a confirmed delivery.
 - Check every session and output before releasing holds or continuing the
   original team. Revocation does not stop agents or undo their work.
   Never reissue an uncertain assignment automatically.

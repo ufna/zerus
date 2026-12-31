@@ -77,6 +77,8 @@ def arguments():
         if name == "prepare":
             cmd.add_argument("--nodes", nargs="+", type=int, required=True, help="node IDs in dependency order")
             cmd.add_argument("--targets", type=Path, required=True, help="three reviewed session slots in JSON")
+            cmd.add_argument("--members", nargs=3, metavar=("WORKER_A", "WORKER_B", "REVIEWER"),
+                             help="use existing roster sessions for checks that need no files or team operations")
             cmd.add_argument("--minutes", type=int, default=45, choices=range(1, 1441), metavar="1..1440")
         if name in ("run", "resume"):
             cmd.add_argument("--wait", type=int, default=60, choices=range(0, 3601), metavar="0..3600")
@@ -113,10 +115,14 @@ def main(args):
             return dict(status="archived-copy", sha256=digest(encode(source)),
                         tasks=len(s["tasks"]), events=len(s["journal"]), members=len(s["roster"]))
         approval = workroom_plan.prepare(root, source, args.nodes, read(args.targets),
-                                         expires=int(time.time()) + 60 * args.minutes, history=history)
+                                         expires=int(time.time()) + 60 * args.minutes, history=history,
+                                         members=args.members)
         draft = read(root / "draft")
-        return dict(status="prepared", digest=approval, review=draft["review"],
-                    transfer=draft["park"]["request_id"], jobs=draft["case"]["jobs"])
+        reply = dict(status="prepared", digest=approval, review=draft["review"],
+                     transfer=draft["park"]["request_id"], jobs=draft["case"]["jobs"])
+        if "members" in draft:
+            reply["members"] = draft["members"]
+        return reply
     draft = read(root / "draft")
     owner = Owner(cli, draft["park"]["team"], draft["history"])
     deadline = time.monotonic() + getattr(args, "wait", 0)

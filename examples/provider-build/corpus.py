@@ -14,13 +14,14 @@ finally:
     sys.path.pop(0)
 
 
-# The previous two availability studies used these exact lists of ordinary
-# (non-merge) commits. Each second pin covers the ordered IDs with LF endings.
+# Each second pin covers the ordered IDs of ordinary commits with LF endings.
 SAMPLES = {
     "providers": ("f7cf487ad5e7b23e94229e52692e355bea03b5aa",
                   "f8effc25da4c58a6bbe7aa7cd924ce76a63270af27f6f8b4a481ee8e689bce82"),
     "original": ("c1929f2287963f5c14fb02af838cd7aff972ca2a",
                  "2663835f007a0338b3f5ae335540ae2d5cb380207ee50589e988e9fed034fa1d"),
+    "whitewh": ("cefaef467a2131980cadfed8ef52fb7985e4953a",
+                "c1b97369a05d7a01e630d8fbcef8bfb44e4628b7edfd475c28bc2decd8bd4350"),
 }
 BASE = "refs/heads/base"
 

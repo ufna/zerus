@@ -1,0 +1,91 @@
+"""Export one reviewable source kit from a committed Zerus tree. No publication."""
+from pathlib import Path
+import argparse
+import hashlib
+import os
+import posixpath
+import re
+import subprocess
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[2]
+FILES = [
+    "LICENSE",
+    "docs/provider-sessions.md",
+    "docs/provider-sdk.md",
+    "docs/whitewh-qualification.md",
+    "examples/revision-desk/review_git.py",
+    "examples/provider-build/provider_build.py",
+    *("scripts/extensions/provider_lab/" + name for name in (
+        "channel.py", "desktop.py", "gateway.py", "lab.py", "lifecycle.py",
+        "mac_worker.py", "protocol.py", "session_desktop.py", "session_host.py",
+        "session_update.py", "session_views.py", "updates.md", "views.py",
+    )),
+    *("examples/whitewh/" + name for name in (
+        "whitewh.py", "README.md", "designer.css", "designer.html",
+        "designer.js", "designer.md", "designer.py", "source_archive.py",
+        "test_designer.py", "test_source_archive.py", "test_whitewh.py",
+    )),
+]
+MODULE = "examples/whitewh/whitewh.py"
+
+
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", "--no-lazy-fetch",
+                                    "-C", ROOT, *args])
+
+
+def content(revision):
+    if not re.fullmatch("[a-f0-9]{40}", revision):
+        raise ValueError("Provide the complete Git commit ID")
+    if git("cat-file", "-t", revision) != b"commit\n":
+        raise ValueError("Expected a commit")
+    base = f"https://github.com/ufna/zerus/blob/{revision}/"
+    data = {}
+    for path in FILES:
+        # Keep links to bundled files relative and point other guides at the
+        # exact reviewed source. Never rewrite a provider or a runtime file.
+        def link(match):
+            target = match[1]
+            if target.startswith("#") or ":" in target:
+                return match[0]
+            filename, sep, fragment = target.partition("#")
+            item = posixpath.normpath(posixpath.join(posixpath.dirname(path), filename))
+            return match[0] if item in FILES else f"]({base}{item}{sep}{fragment})"
+
+        raw = git("cat-file", "blob", revision + ":" + path)
+        if path.endswith(".md"):
+            raw = re.sub(r"\]\(([^ )]+)\)", link, raw.decode()).encode()
+        data[path] = raw
+    readme = git("cat-file", "blob", revision + ":examples/whitewh/handoff.md")
+    data["README.md"] = (readme.replace(b"ZERUS_REVISION", revision.encode())
+                        .replace(b"](../../docs/", b"](docs/")
+                        .replace(b"](README.md", b"](examples/whitewh/README.md")
+                        .replace(b"](designer.md", b"](examples/whitewh/designer.md"))
+    data["SHA256SUMS"] = "".join(
+        f"{hashlib.sha256(raw).hexdigest()}  {path}\n" for path, raw in sorted(data.items())
+    ).encode()
+    return data
+
+
+def package(destination, revision):
+    data = content(revision)
+    # Exclusive creation also protects a previous export after a lost reply.
+    with destination.open("xb") as file, zipfile.ZipFile(file, "w") as archive:
+        for path, raw in sorted(data.items()):
+            info = zipfile.ZipInfo("whitewh-teams/" + path)
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, raw, compress_type=zipfile.ZIP_DEFLATED)
+    return hashlib.sha256(data[MODULE]).hexdigest()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--commit", help="Full source commit. Defaults to HEAD.")
+    args = parser.parse_args()
+    version = args.commit or git("rev-parse", "HEAD").decode().strip()
+    os.umask(0o077)
+    print("Source", version)
+    print("Provider SHA-256", package(args.destination, version))
