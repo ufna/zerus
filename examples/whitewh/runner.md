@@ -55,12 +55,14 @@ area. A suite may execute the artifact or run a test such as
   Tools must already be installed with a compatible system runtime.
 * Use 1–300 seconds of wall time and 64–2048 MiB of address space per
   process. Each sandbox has 64 MiB of scratch. The artifact limit is
-  16 MiB and the stdout limit is 1 MiB per command. The first failure,
-  crash, timeout or wrong output fails the gate. There is no automatic
-  retry. These limits do not provide a machine-wide memory quota.
+  16 MiB. Stdout and stderr each have a 1 MiB limit per command.
+  The first failing step fails the gate. These limits do not provide
+  a machine-wide memory quota.
 * A zero exit is required. Add `sha256` to the build to check the artifact
   against a known digest. Add `stdoutSha256` to a suite to check exact stdout
   bytes including newlines. Both pins are optional when caching is off.
+* To investigate intermittent failures, add `"retries": 1` or
+  `"retries": 2` to a suite. The default is zero. Builds run once.
 
 ## Choose inputs and approve
 
@@ -102,6 +104,61 @@ plan or an applied pass, 1 means another recorded state and 2 means the
 operation could not complete. Missing tools are named before reservation.
 There is no installer and no fallback to direct execution. Resume the
 normal operator loop after an applied verdict.
+
+## Diagnose flaky tests and release quarantine
+
+Retries run the same approved command against the same snapshot and
+artifact in fresh sandboxes. They share the original suite deadline.
+Only ordinary failures with exit codes 1–125 qualify. Signals, recognized
+crash markers such as `AddressSanitizer`, timeouts, excess output and
+incorrect output digests stop the run. A pass after failure records
+`flaky`, **fails the ticket** and puts that suite in quarantine.
+Repeated failures stay failed. Later suites in the same run show
+`not_run`.
+
+Inspect the private history and a single ticket with
+
+```bash
+python3 -IB examples/whitewh/runner.py history --operator "$OPERATOR" --suite arithmetic --limit 10
+python3 -IB examples/whitewh/runner.py diagnostics --operator "$OPERATOR" --ticket "$TICKET"
+```
+
+History scans 1–20 reservations per page, newest first. Omit `--suite`
+to include every step. Pass the returned `nextBefore` to `--before` until
+the cursor is null. A filtered page can be empty. Diagnostics show
+the tool, command digest, budget, outcome and each attempt's duration,
+exit or signal, stream byte counts and hashes when available. Overflow
+counts and hashes cover only the captured prefixes. Timeouts and older
+receipts may lack details. These reads return 0 on success regardless of
+verdict and 1 for a missing ticket.
+
+Quarantine follows the exact suite name across recipes and linked
+worktrees in this operator and Git repository. Keep names stable.
+Other suites may run independently. Affected plans, even with `--fresh`,
+stop at `suite_quarantined`. There is no automatic expiry or override.
+
+1. Investigate the original ticket in `diagnostics`. Compare its recipe
+   and command digests with the proposed fix. Review the corrected test
+   and committed source. Obtain a new build ticket through normal review.
+2. Set `TICKET` and `HEAD_ID` to the new values. Use a full run with
+   `--recheck` and no working files. Compare `scope.quarantine` with
+   the original failed tickets and evidence hashes. Check every suite
+   in the recipe. A recheck disables all reuse and retries.
+
+```bash
+inputs=(--operator "$OPERATOR" --ticket "$TICKET"
+        --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE" --full --recheck)
+python3 -IB examples/whitewh/runner.py plan "${inputs[@]}"
+# Set SCOPE to the newly reviewed scopeSha256.
+python3 -IB examples/whitewh/runner.py run "${inputs[@]}" --scope "$SCOPE"
+```
+
+3. Require an applied pass. An uncertain notification leaves the hold
+   in place. [Recover its outcome](#recover-after-interruption) using
+   that same ticket. Diagnostics show current `held` and `clearedBy`
+   entries for the ticket's suites. Later plans record the release
+   ticket in `scope.suiteResets`. Earlier passes for those suites remain
+   ineligible for landing and verdict reuse.
 
 ## Limit simultaneous jobs on one computer
 
@@ -231,7 +288,7 @@ Each command uses a new offline Bubblewrap namespace with an empty home,
 fixed environment, private temporary filesystem, selected executables
 and read-only OS library and compiler directories. No user home, original
 checkout, operator state, credential environment or network is shared.
-The runner discards stderr, raw stdout and temporary sources. Only the
+The runner discards both raw streams and temporary sources. Only the
 explicit artifact cache retains build output. Test sandboxes receive
 one verified copy at `/artifact` and cannot see the cache.
 Receipts keep approved labels, digests, limits, outcomes and timings.

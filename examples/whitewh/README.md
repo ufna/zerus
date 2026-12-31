@@ -98,6 +98,15 @@ Numeric results establish the sender's verdict and cannot prove quality.
   allow tasks with satisfied dependencies to start sooner. Each draft needs
   its own approval. Dependencies can name up to eight earlier tasks from
   this phase or a previous one.
+* Open **Workflow → Board** to inspect the whole dependency map on a
+  [compatible desktop](../../docs/provider-sdk.md). Select a draft task
+  and choose its prerequisites. Saving replaces just those links. Clearing
+  all the checks removes them. Released tasks remain locked. Older apps
+  keep the per-task dependency form.
+* For an urgent assignment during another phase, see
+  [separate urgent phases](operator.md#start-a-separate-urgent-phase).
+  To keep other edits out of a measured build, see
+  [shared task baselines](auto.md#separate-a-shared-task-from-pre-existing-edits).
 * **Assign work** changes an unsent job or a held job to another approved
   slot. Independent review, test and lead decisions must use a different
   slot from the author. Use **Task settings** to override them in that

@@ -100,7 +100,7 @@ def _cleared(host, ticket):
     with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202),
+        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202, 301, 302),
                  "unsupported_checkpoint")
         key = (verified["task"], verified["attempt"])
         task = db.execute("SELECT data FROM task WHERE number=?", key[:1]).fetchone()

@@ -228,6 +228,52 @@ class WhiteWh(unittest.TestCase):
         self.assertEqual(self.step()["completed"], 4)
         self.assertEqual(self.owner.effects, 0)
 
+    def test_editable_graph_uses_phase_policy_and_stale_bindings(self):
+        graph = dict(PAGE, features=["graph.edit/1"])
+        self.click("add", "Prepare")
+        self.click("phases")
+        self.click("extend", "Later")
+        self.click("add", "Future")
+        self.click("phases")
+        self.click("select", "1")
+        for n in range(3, 65):
+            self.click("add", "Task " + str(n) + "ж" * 40)
+        self.click("workflow")
+        self.click("board")
+        self.assertNotIn("dependencies", self.offers())
+        self.click("dependencies", location=graph)
+        result = self.view(graph)
+        self.assertNotIn("graphEdit", self.view())
+        self.assertEqual(len(result["graph"]), 64)
+        self.assertLess(len(w.encode(result).encode()), 64000)
+        self.assertEqual(result["graphEdit"]["allowed"][1], dict(id="t3", choices=["t1"]))
+        for bad in ("t3 t2", "t3 t3", "t4 t3 t1", "t4 t1 t1", "t1", "t0", "t7 junk",
+                    "t65 t1", "t64 t1 t3 t4 t5 t6 t7 t8 t9 t10"):
+            self.click("replace", bad, graph, status="refused")
+        old = self.form("replace", "t64 t1", graph)
+        self.click("replace", "t64 t1 t3", graph)
+        self.assertEqual(w.command(self.path, old), {"status": "stale"})
+        self.assertEqual(self.view(graph)["graph"][-1]["after"], ["t1", "t3"])
+        self.click("replace", "t64", graph)
+        self.assertFalse(self.view(graph)["graph"][-1]["after"])
+        self.click("return", location=graph)
+        self.assertIn("dependencies", self.offers(graph))
+
+    def test_released_graph_is_read_only_across_pages(self):
+        graph = dict(PAGE, features=["graph.edit/1"])
+        for i in range(30):
+            self.click("add", (f"[{i}] " if i else "") + f"Entry {i + 1}")
+        self.click("approve")
+        self.click("workflow")
+        self.click("board")
+        self.click("dependencies", location=graph)
+        view = self.view(graph)
+        self.assertEqual(len(view["graph"]), 30)
+        self.assertEqual(view["graphEdit"], dict(max=8, editable=[]))
+        self.assertEqual(self.offers(graph), ["return"])
+        self.click("replace", "t30", graph, status="refused")
+        self.assertEqual(self.view(graph)["graph"][-1]["after"], ["t29"])
+
     def test_graph_editor_paging_and_phase_dependency_guards(self):
         for i in range(18):
             self.click("add", f"Task {i+1}")

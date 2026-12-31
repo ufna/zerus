@@ -24,6 +24,9 @@ class Follow(unittest.TestCase):
         build = self.build = test_runner.Runner()
         self.addCleanup(build.doCleanups)
         build.setUp()
+        for target in self.cli.scope["targets"]:
+            target["slots"][0]["folder"] = str(build.repo)
+        self.cli.config.write_text(json.dumps(self.cli.scope))
         self.cli.install()
         click = self.cli.click
         click("add", "Test the selected change")
@@ -72,6 +75,14 @@ class Follow(unittest.TestCase):
             self.follow(pin, "--full")
         self.assertFalse(self.cli.messages)
 
+    def test_quarantined_suite_blocks_before_dispatch(self):
+        approval = self.plan("--full")
+        with patch.object(runner, "_suite_state", return_value=({"unit": {}}, {})) as state:
+            with self.assertRaisesRegex(control.Refused, "suite_quarantined"):
+                self.follow(approval, "--full")
+            self.assertEqual([x["name"] for x in state.call_args.args[1]["steps"][1:]], ["unit", "docs"])
+        self.assertFalse(self.cli.messages)
+
     def test_changed_recipe_while_awaiting_gate(self):
         pin = self.plan("--full")
         original = auto.watch
@@ -101,6 +112,130 @@ class Follow(unittest.TestCase):
             self.follow(pin, "--full")
         self.assertEqual(self.saved.read_text(), "kept")
         self.assertFalse(self.cli.messages)
+
+    def prior(self):
+        self.output = self.build.repo / "src/input.txt"
+        self.unrelated = self.build.repo / "other/half.txt"
+        self.unrelated.write_text("unrelated private change")
+        return ["--base", self.build.head, "--path", "src/input.txt", "--prior", "other/half.txt"]
+
+    def test_baseline_requires_unchanged_review_and_clean_output(self):
+        args = self.prior()
+        pin = self.plan(*args)
+        self.unrelated.write_text("different")
+        with self.assertRaisesRegex(control.Refused, "different_proposal"):
+            self.follow(pin, *args)
+        for bad in ("src/input.txt", "other/", "x,y", "bad name", "../sibling", "-opt"):
+            with self.assertRaisesRegex(control.Refused, "invalid_baseline_paths"):
+                self.plan(*args[:-2], "--prior=" + bad)
+        self.output.write_text("dirty")
+        with self.assertRaisesRegex(control.Refused, "dirty_output"):
+            self.plan(*args)
+        self.assertFalse(self.cli.messages)
+
+    def test_prior_file_changed_during_work_never_measured(self):
+        args = self.prior()
+        pin = self.plan(*args)
+        original = auto.watch
+
+        def change(*params):
+            report = original(*params)
+            self.unrelated.write_text("a new edit")
+            return report
+
+        with patch.object(auto, "watch", change), patch.object(runner, "run") as run:
+            with self.assertRaisesRegex(control.Refused, "changed_baseline"):
+                self.follow(pin, *args)
+            run.assert_not_called()
+        self.assertEqual(self.cli.cli("run")["status"], "build")
+
+    def test_baseline_requires_the_pinned_directory_of_every_recipient(self):
+        args = self.prior()
+        with patch.object(control.session_host.Host, "__init__", autospec=True,
+                          side_effect=self.changed_directory(control.session_host.Host.__init__)):
+            with self.assertRaisesRegex(control.Refused, "different_checkout"):
+                self.plan(*args)
+
+    def changed_directory(self, init):
+        def change(host, *args, **kwargs):
+            init(host, *args, **kwargs)
+            list(host.targets.values())[-1]["slots"][0]["folder"] = str(self.cli.folder)
+        return change
+
+    def test_dirty_output_after_attachment_has_no_send(self):
+        args = self.prior()
+        pin = self.plan(*args)
+        watch = ["watch", *self.opts[1:], *args, "--scope", pin]
+        auto.attach(auto.parse(watch), self.cli.cli("status")["generation"])
+        self.output.write_text("changed after review")
+        with self.assertRaisesRegex(control.Refused, "dirty_output"):
+            self.follow(pin, *args)
+        self.assertFalse(self.cli.messages)
+
+    def test_change_during_work_blocks_reviewer_dispatch(self):
+        args = self.prior()
+        pin = self.plan(*args)
+
+        def owner(host, argv, stdin):
+            reply = self.cli.owner(argv, stdin)
+            if len(self.cli.messages) == 1 and argv[3:4] == ["send"]:
+                self.unrelated.write_text("changed during work")
+            return reply
+
+        with patch.object(control.session_host.Host, "_run", owner):
+            with self.assertRaisesRegex(control.Refused, "changed_baseline"):
+                self.follow(pin, *args)
+        self.assertEqual(len(self.cli.messages), 1)
+
+    def test_declined_review_holds_before_unscoped_correction(self):
+        args = self.prior()
+        pin = self.plan(*args)
+
+        def owner(host, argv, stdin):
+            reply = self.cli.owner(argv, stdin)
+            if len(self.cli.messages) == 2 and argv[3:4] == ["receipt"]:
+                return control.encode(dict(status="confirmed", active=True, value=0))
+            return reply
+
+        with patch.object(control.session_host.Host, "_run", owner):
+            result = self.follow(pin, *args)
+        self.assertEqual(len(self.cli.messages), 2)
+        self.assertFalse(result["measured"])
+        self.assertEqual(result["session"]["held"], [1])
+
+    @test_runner.isolated
+    def test_prior_file_named_in_work_and_review_after_lost_reply(self):
+        args = self.prior()
+        pin = self.plan(*args)
+        invoke = control.session_host.channel.Worker.invoke
+
+        def lose(worker, host, method, event):
+            result = invoke(worker, host, method, event)
+            if method == "notify":
+                raise OSError("lost")
+            return result
+
+        with patch.object(control.session_host.channel.Worker, "invoke", lose), self.assertRaises(OSError):
+            self.follow(pin, *args)
+        self.assertFalse(self.cli.messages)
+        original = auto.watch
+
+        def change(*params):
+            report = original(*params)
+            self.output.write_bytes(b"43")
+            return report
+
+        with patch.object(auto, "watch", change):
+            result = self.follow(pin, *args)
+        self.assertEqual(result["build"]["selected"], 1)
+        self.assertEqual(result["session"]["stop"], "build_failed")
+        with control.closing(control.session_host.Host(self.cli.operator, cli="/usr/bin/false")) as host:
+            rows = host.db.execute("SELECT body FROM effects WHERE op='send' ORDER BY seq").fetchall()
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                text = json.loads(row[0])["text"]
+                self.assertIn("only src/input.txt. Prior edits at approval in other/half.txt.", text)
+                self.assertNotIn("private change", text)
 
     @test_runner.isolated
     def test_lost_build_response_after_gate_can_be_queried(self):

@@ -61,4 +61,37 @@ describe("provider view contract", () => {
       Array.from({ length: 13 }, (_, i) => ({ ...node, id: String(i) })),
     ]) expect(validView({ ...base, graph })).toBe(false);
   });
+
+  it("only expands the bound for a validated editor over earlier nodes", () => {
+    const graph = Array.from({ length: 64 }, (_, n) => ({
+      id: String(n).padStart(8, "0"), label: "🌊".repeat(96),
+      after: Array.from({ length: Math.min(8, n) }, (_, i) => String(i).padStart(8, "0")).reverse(),
+    }));
+    const editor = { action: "show", max: 8, editable: [graph[63].id, graph[0].id] };
+    const view = { ...base, graph, actions: [{ ...action, input: "Sources" }], graphEdit: editor };
+    expect(validView(view)).toBe(true);
+    const inspect = { max: 8, editable: [] };
+    expect(validView({ ...view, graphEdit: inspect, actions: [] })).toBe(true);
+    const choices = graph.slice(0, -1).map(item => item.id).reverse();
+    const allowed = [{ id: graph[63].id, choices }, { id: graph[0].id, choices: [] }];
+    expect(validView({ ...view, graphEdit: { ...editor, allowed } })).toBe(true);
+    for (const invalid of [
+      { ...view, graph: undefined }, { ...base, graphEdit: editor }, { ...view, actions: [action] },
+      { ...view, graph: [...graph, node] },
+      { ...view, graph: graph.map((item, i) => i === 9 ? { ...item, id: "123456789" } : item) },
+      { ...view, graph: [graph[1], graph[0], ...graph.slice(2)] }, { ...view, graphEdit: undefined },
+    ]) expect(validView(invalid)).toBe(false);
+    for (const malformed of [
+      null, {}, { ...editor, extra: true }, { ...editor, action: "missing" },
+      { ...inspect, action: undefined }, { ...inspect, allowed: [] }, { ...inspect, max: 7 },
+      { ...inspect, editable: [graph[63].id] },
+      ...[true, 0, 1.5, 7, 9, "8"].map(max => ({ ...editor, max })),
+      ...[null, [], [graph[0].id, graph[0].id], ["unknown"]].map(editable => ({ ...editor, editable })),
+      ...[null, [], [...allowed].reverse(), ...[
+        choices.slice(0, -1), [...choices.slice(1), choices[1]], ["absent"], [graph[63].id], Array(8),
+      ].map(bad => [{ ...allowed[0], choices: bad }, allowed[1]]),
+      [allowed[0], { ...allowed[1], choices: [graph[1].id] }],
+      [allowed[0], { ...allowed[1], extra: true }]].map(allowed => ({ ...editor, allowed })),
+    ]) expect(validView({ ...view, graphEdit: malformed })).toBe(false);
+  });
 });

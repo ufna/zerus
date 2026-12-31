@@ -1,10 +1,17 @@
-type Node = { id: string; label: string; after: string[] };
+export type GraphNode = { id: string; label: string; after: string[] };
+export type GraphEdit = {
+  action?: string;
+  max: number;
+  editable: string[];
+  allowed?: { id: string; choices: string[] }[];
+};
 export type View = {
   revision: number;
   title: string;
   rows: { label: string; value: string }[];
   actions: { id: string; label: string; input?: string }[];
-  graph?: Node[];
+  graph?: GraphNode[];
+  graphEdit?: GraphEdit;
 };
 
 function exact(value: unknown, ...keys: string[]): value is Record<string, unknown> {
@@ -29,8 +36,8 @@ export function validInput(value: unknown): value is string {
 }
 
 // Stable topological order. A reference outside the graph also prevents progress.
-export function orderedNodes(nodes: Node[]): Node[] | undefined {
-  const ordered = new Map<string, Node>();
+export function orderedNodes(nodes: GraphNode[]): GraphNode[] | undefined {
+  const ordered = new Map<string, GraphNode>();
   while (ordered.size < nodes.length) {
     const next = nodes.find(node => !ordered.has(node.id) && node.after.every(key => ordered.has(key)));
     if (!next) return;
@@ -39,22 +46,51 @@ export function orderedNodes(nodes: Node[]): Node[] | undefined {
   return [...ordered.values()];
 }
 
-function validGraph(value: unknown): value is Node[] {
-  if (!Array.isArray(value) || !value.length || value.length > 12) return false;
+function validGraph(value: unknown, editor: boolean): value is GraphNode[] {
+  if (!Array.isArray(value) || !value.length || value.length > (editor ? 64 : 12)) return false;
   const ids = new Set<string>();
   for (const node of value) {
     if (!exact(node, "id", "label", "after") || !id(node.id) || ids.has(node.id) || !validInput(node.label) ||
+        (editor && node.id.length > 8) ||
         !Array.isArray(node.after) || node.after.length >= value.length ||
         new Set(node.after).size !== node.after.length) return false;
-    for (const key of node.after) if (!id(key)) return false;
+    for (const key of node.after) if (!id(key) || (editor && !ids.has(key))) return false;
     ids.add(node.id);
   }
-  return !!orderedNodes(value);
+  return editor || !!orderedNodes(value);
+}
+
+function validEditor(value: unknown, nodes: GraphNode[], inputs: Set<string>): value is GraphEdit {
+  const restricted = value != null && Object.hasOwn(value, "allowed");
+  if (!exact(value, "max", "editable") &&
+      !exact(value, "action", "max", "editable", ...(restricted ? ["allowed"] : []))) return false;
+  const { action, max, editable, allowed } = value;
+  if (typeof max !== "number" || !Number.isInteger(max) ||
+      max < 1 || max > 8 || nodes.some(node => node.after.length > max) ||
+      !Array.isArray(editable) || editable.length > nodes.length ||
+      new Set(editable).size !== editable.length) return false;
+  if (!editable.length) return !Object.hasOwn(value, "action");
+  if (!id(action) || !inputs.has(action)) return false;
+  const order = new Map(nodes.map((node, i) => [node.id, i]));
+  for (const key of editable) if (!order.has(key)) return false;
+  if (!restricted) return true;
+  if (!Array.isArray(allowed) || allowed.length !== editable.length) return false;
+  for (const [i, rule] of allowed.entries()) {
+    if (!exact(rule, "id", "choices") || rule.id !== editable[i]) return false;
+    const position = order.get(editable[i])!;
+    const choices = rule.choices;
+    if (!Array.isArray(choices) || choices.length > position || new Set(choices).size !== choices.length ||
+        !nodes[position].after.every(key => choices.includes(key))) return false;
+    for (const key of choices) if ((order.get(key) ?? position) >= position) return false;
+  }
+  return true;
 }
 
 export function validView(value: unknown): value is View {
   const graph = value != null && Object.hasOwn(value, "graph");
-  if (!exact(value, "revision", "title", "rows", "actions", ...(graph ? ["graph"] : [])) ||
+  const editor = value != null && Object.hasOwn(value, "graphEdit");
+  if (!exact(value, "revision", "title", "rows", "actions", ...(graph ? ["graph"] : []),
+        ...(editor ? ["graphEdit"] : [])) ||
       typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) || value.revision < 1 ||
       !validInput(value.title) || !Array.isArray(value.rows) || value.rows.length > 12 ||
       !Array.isArray(value.actions) || value.actions.length > 8) return false;
@@ -62,12 +98,15 @@ export function validView(value: unknown): value is View {
     if (!exact(row, "label", "value") || !validInput(row.label) || !text(row.value, 256)) return false;
   }
   const ids = new Set<string>();
+  const inputs = new Set<string>();
   for (const action of value.actions) {
     const input = action != null && Object.hasOwn(action, "input");
     if (!exact(action, "id", "label", ...(input ? ["input"] : [])) ||
         !id(action.id) || ids.has(action.id) || !validInput(action.label) ||
         (input && !validInput(action.input))) return false;
     ids.add(action.id);
+    if (input) inputs.add(action.id);
   }
-  return !graph || validGraph(value.graph);
+  if (!graph) return !editor;
+  return validGraph(value.graph, editor) && (!editor || validEditor(value.graphEdit, value.graph, inputs));
 }

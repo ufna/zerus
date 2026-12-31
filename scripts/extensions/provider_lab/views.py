@@ -31,10 +31,52 @@ def _text(value, label=True):
                          r"\u2028-\u202e\u2060-\u206f\ufeff]", value))
 
 
+def _edit(view, graph):
+    edit = view["graphEdit"]
+    fields = {"editable", "max"}
+    _check(type(edit) is dict and fields <= set(edit))
+    limit = edit["max"]
+    _check(type(limit) is int and 1 <= limit <= 8)
+    position = {key: i for i, key in enumerate(graph)}
+    for key, deps in graph.items():
+        _check(len(key) <= 8 and len(deps) <= limit)
+        _check(all(d in position and position[d] < position[key] for d in deps))
+    ids = edit["editable"]
+    if ids == []:
+        _check(set(edit) == fields)
+        return
+    fields.add("action")
+    _check(set(edit) in (fields, fields | {"allowed"}))
+    _check(any(a["id"] == edit["action"] and "input" in a for a in view["actions"]))
+    _check(type(ids) is list and 1 <= len(ids) <= len(graph))
+    _check(all(valid_id(key) and key in graph for key in ids) and len(ids) == len(set(ids)))
+    if "allowed" in edit:
+        rows = edit["allowed"]
+        _check(type(rows) is list and len(rows) == len(ids))
+        for key, row in zip(ids, rows):
+            _check(type(row) is dict and set(row) == {"id", "choices"} and row["id"] == key)
+            choices = row["choices"]
+            _check(type(choices) is list and len(choices) <= position[key])
+            _check(all(valid_id(d) and d in position and position[d] < position[key] for d in choices))
+            _check(len(set(choices)) == len(choices) and graph[key] <= set(choices))
+
+
+def _graph_value(view, value):
+    # Validate the canonical replacement against the freshly rendered offer.
+    # The guest still decides whether the change is legal at commit.
+    edit = view["graphEdit"]
+    key, *deps = value.split(" ")
+    _check(key in edit["editable"] and len(deps) <= edit["max"])
+    order = [node["id"] for node in view["graph"]]
+    _check(deps == [d for d in order[:order.index(key)] if d in deps])
+    if "allowed" in edit:
+        _check(set(deps) <= set(edit["allowed"][edit["editable"].index(key)]["choices"]))
+
+
 def validate(view):
     _check(type(view) is dict)
     fields = {"revision", "title", "rows", "actions"}
-    _check(set(view) in (fields, fields | {"graph"}))
+    _check(set(view) in (fields, fields | {"graph"}, fields | {"graph", "graphEdit"}))
     _check(type(view["revision"]) is int and 0 < view["revision"] < 2**53)
     _text(view["title"])
     rows, actions = view["rows"], view["actions"]
@@ -54,7 +96,7 @@ def validate(view):
             _text(item["input"])
     if "graph" in view:
         nodes = view["graph"]
-        _check(type(nodes) is list and 1 <= len(nodes) <= 12)
+        _check(type(nodes) is list and 1 <= len(nodes) <= (64 if "graphEdit" in view else 12))
         graph = {}
         for node in nodes:
             _check(type(node) is dict and set(node) == {"id", "label", "after"})
@@ -64,6 +106,8 @@ def validate(view):
             _check(type(deps) is list and len(deps) < len(nodes) and all(map(valid_id, deps)))
             _check(len(set(deps)) == len(deps))
             graph[node["id"]] = set(deps)
+        if "graphEdit" in view:
+            _edit(view, graph)
         while graph:
             ready = {node for node, deps in graph.items() if not deps}
             _check(ready)
@@ -212,6 +256,8 @@ class Views:
         event = dict(context, revision=view["revision"], request=key, id=item["id"])
         if "value" in req:
             _text(req["value"])
+            if view.get("graphEdit", {}).get("action") == item["id"]:
+                _graph_value(view, req["value"])
             event["value"] = req["value"]
         # A view callback may itself have changed the provider's checkpoint.
         if member and guest_context() != context:

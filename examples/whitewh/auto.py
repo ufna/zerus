@@ -5,6 +5,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import sys
 import time
@@ -14,6 +15,7 @@ try:
     import control
     import runner
     import selection
+    import whitewh
     from control import require
 finally:
     sys.path.pop(0)
@@ -32,6 +34,8 @@ def parse(argv):
         mode.add_argument("--full", action="store_true")
         mode.add_argument("--base")
         cmd.add_argument("--path", action="append", default=[])
+        cmd.add_argument("--prior", action="append", default=[],
+                         help="Tracked file with unrelated edits already present. Share its name with the team.")
         cmd.add_argument("--pool")
         cmd.add_argument("--slots", type=int, default=1)
         cmd.add_argument("--wait", type=int, default=0)
@@ -68,9 +72,57 @@ def attempt(host, args):
             require((gate["kind"], gate["task"], gate["ordinal"]) == ("build", args.task, args.attempt),
                     "other_gate")
             gate = runner.source.gate(host, gate["ticket"], measured=True)
+        attached = task.pop("baseline", None)
+        if attached:
+            require(args.prior and (args.action == "plan" or attached == context(args, args.scope)),
+                    "different_baseline")
+        elif args.prior:
+            require(task["state"] == "queued" and not task["index"], "work_already_started")
+        if args.prior:
+            slots = list(host.targets.values())
+            root = control.canonical(args.repo)
+            pin = root.stat()
+            for kind in ("work", *stages):
+                number = whitewh.executor(task, kind, len(slots))
+                if number:
+                    entry = slots[number - 1]
+                    slot = entry["slots"][0]
+                    require(not entry.get("alias") and slot["folder"] == str(root)
+                            and slot["expected_directory"] == [pin.st_dev, pin.st_ino], "different_checkout")
+        before_work = task["index"] == 0 and task["state"] in ("queued", "starting")
         for key in ("state", "index", "run"):
             task.pop(key, None)
-        return dict(task=task, stages=stages), gate
+        return dict(task=task, stages=stages), gate, attached, before_work
+
+
+def context(args, digest):
+    return dict(attempt=args.attempt, scope=digest, outputs=",".join(args.path), prior=",".join(sorted(args.prior)))
+
+
+def attach(args, generation=None):
+    """Only settle a lost reply on recovery. A new notification requires fresh review."""
+    data = context(args, args.scope)
+    require(re.fullmatch("[0-9a-f]{64}", args.scope), "invalid_scope")
+    key = runner._digest(["baseline", args.scope])[:32]
+    value = f"baseline {args.task} {args.attempt} {args.scope} {data['outputs']} {data['prior']}"
+    with closing(control.session_host.Host(control.canonical(args.operator), cli="/usr/bin/false")) as host:
+        if generation is not None:
+            require(host.generation == generation, "changed_installation")
+        elif not host._has("notifications") or not host.db.execute(
+                "SELECT 1 FROM notifications WHERE activation=? AND request=? AND status='unknown'",
+                (host.generation, key)).fetchone():
+            return
+        require(host.notify(key, value) == {"status": "applied"}, "baseline_not_applied")
+
+
+def inspect_files(args, *, clean):
+    prior = selection.review(args.repo, args.head, args.prior)
+    require(prior["files"] == sorted(args.prior), "expected_prior_edits")
+    if clean:
+        actual = selection.review(args.repo, args.head, args.prior + args.path)
+        require(actual["files"] == prior["files"] and
+                actual["scope"]["changes"] == prior["scope"]["changes"], "dirty_output")
+    return prior["scope"]
 
 
 def review(args):
@@ -81,7 +133,7 @@ def review(args):
             "invalid_deadline")
     with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
         require(status["generation"] == host.generation, "changed_installation")
-        target, gate = attempt(host, args)
+        target, gate, attached, before_work = attempt(host, args)
     ticket_file = control.canonical(args.build_file, new=True)
     require(ticket_file.parent == root.parent, "need_private_build_gate")
     control.outside_checkout(ticket_file)
@@ -99,9 +151,12 @@ def review(args):
     if args.path:
         candidates = selection._candidates(entries, selection._validate(args.path))
         # Fail before any dispatch if the policy allows a file with no test.
-        runner._suites(replace(job, files=tuple(candidates)), recipe)
+        suites, _ = runner._suites(replace(job, files=tuple(candidates)), recipe)
     else:
-        runner._suites(job, recipe)
+        suites, _ = runner._suites(job, recipe)
+    with runner._reader(root) as db:
+        held, _ = runner._suite_state(db, dict(source=source, steps=[recipe["build"], *suites]))
+        require(not held, "suite_quarantined")
     resources = None
     if job.pool:
         resources = runner.pool_info(job.pool, count=job.slots, wait=job.wait)
@@ -112,26 +167,57 @@ def review(args):
                  base=job.base, full=job.full, workingPaths=args.path, recipe=args.recipe,
                  recipeSha256=sha, recipeFile=file_id, platformSha256=runner._digest(platform),
                  pool=args.pool, resource=resources, buildFile=str(ticket_file))
-    return dict(scope=scope, scopeSha256=runner._digest(scope)), job, gate
+    if args.prior:
+        names = args.path + args.prior
+        require(args.path and len(names) <= 16 and len(set(names)) == len(names)
+                and all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", part)
+                        for name in names for part in name.split("/")), "invalid_baseline_paths")
+        # Inspect only named files. The first dispatch requires clean output
+        # paths. Later measurements allow only those paths to vary.
+        scope["baseline"] = inspect_files(args, clean=before_work)
+        scoped = dict(target["task"], baseline=context(args, ""))
+        for kind in ("work", *target["stages"]):
+            if kind not in whitewh.GATES:
+                try:
+                    whitewh.prompt(scoped, kind)
+                except whitewh.Invalid:
+                    raise control.Refused("baseline_message_too_long") from None
+    digest = runner._digest(scope)
+    require(not attached or attached == context(args, digest), "changed_baseline")
+    return dict(scope=scope, scopeSha256=digest), job, gate
 
 
-def watch(args, generation, end):
+def watch(args, scope, end):
     remaining = int(min(end - time.monotonic(), args.until - time.time()))
     if remaining < 1:
         return {"stop": "deadline"}
+    def check(host):
+        # Inspect files off the operator lease, only for this attempt's new sends.
+        for kind in ("work", *scope["stages"]):
+            key = f"{kind}-{args.task}-{args.attempt}"
+            if host.db.execute("SELECT 1 FROM effects WHERE id=? AND op='send' AND state='reserved'",
+                               (key,)).fetchone():
+                require(inspect_files(args, clean=kind == "work") == scope["baseline"], "changed_baseline")
+                break
+
     return control.execute(control.parse([
-        "watch", "--operator", args.operator, "--generation", generation,
-        "--seconds", str(remaining), "--until-done"]))
+        "watch", "--operator", args.operator, "--generation", scope["generation"],
+        "--seconds", str(remaining), "--until-done"]), before_pump=check if args.prior else None)
 
 
 def execute(args):
+    if args.action == "watch" and args.prior:
+        attach(args)
     plan, job, _ = review(args)
     if args.action == "plan":
         return plan
     require(plan["scopeSha256"] == args.scope, "different_proposal")
     scope = plan["scope"]
     end = time.monotonic() + args.until - time.time()
-    report = watch(args, scope["generation"], end)
+    if args.prior:
+        attach(args, scope["generation"])
+        require(review(args)[0] == plan, "changed_plan")
+    report = watch(args, scope, end)
     if (report.get("stop"), report.get("gate"), report.get("build_task"),
             report.get("build_attempt")) != ("gate", "build", args.task, args.attempt):
         return dict(session=report, measured=False)
@@ -174,7 +260,7 @@ def execute(args):
         return dict(session=report, measured=True, build=summary)
     summary["verdict"] = result["receipt"]["verdict"]
     if summary["verdict"] == "pass":
-        report = watch(args, scope["generation"], end)
+        report = watch(args, scope, end)
     else:
         report = {"stop": "build_failed"}
     return dict(session=report, measured=True, build=summary)

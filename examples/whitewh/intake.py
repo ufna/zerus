@@ -18,9 +18,15 @@ finally:
     sys.path.pop(0)
 
 
+def latest_plan(meta):
+    phases = meta["phases"]
+    _require(1 <= len(phases) <= 8 and "urgent_of" not in phases[0], "invalid_phase")
+    return max(i for i, phase in enumerate(phases, 1) if "urgent_of" not in phase)
+
+
 def policy(meta):
     return {key: meta.get(key) for key in ("default", "rounds", "roles", "pools", "default_role", "catalog",
-                                           "name", "unavailable")} | {"phase": meta["phases"][-1]}
+                                           "name", "unavailable")} | {"phase": meta["phases"][latest_plan(meta) - 1]}
 
 
 def titles(value):
@@ -44,16 +50,23 @@ def payload(scope):
         digest = _sha(json.dumps(scope["policy"], sort_keys=True, ensure_ascii=False,
                                  separators=(",", ":")).encode())
         return f"urgent {scope['phase']} {scope['expires']} {digest} {scope['title']}"
-    _require(scope["version"] == 2 and ("title" in scope) != ("titles" in scope), "invalid_review")
+    separate = scope["version"] == 3 and scope.get("separatePhase") is True
+    _require((separate or scope["version"] == 2 and "separatePhase" not in scope)
+             and ("title" in scope) != ("titles" in scope), "invalid_review")
     names = titles(scope.get("title", scope.get("titles")))
     scope_id = _sha(canonical(scope))
     data = [scope["policy"], scope["phase"], scope["expires"], scope["limit"], scope["ceiling"], scope_id, names]
+    operation = "urgent-phase" if separate else "urgent-batch"
+    if separate:
+        # A phase has no barrier. Never let a change of prefix promote an
+        # older inline grant or downgrade a phase to concurrent singles.
+        data.insert(0, operation)
     digest = _sha(json.dumps(data, sort_keys=True, ensure_ascii=False,
                              separators=(",", ":")).encode())
     # Character counts keep quotes, colons, backslashes and Unicode intact.
     # Even five 108-byte titles fit the host's single 1,024-byte notification.
     body = "".join(f"{len(title)}:{title}" for title in names)
-    packet = (f"urgent-batch {scope['phase']} {scope['expires']} {scope['limit']} {scope['ceiling']} "
+    packet = (f"{operation} {scope['phase']} {scope['expires']} {scope['limit']} {scope['ceiling']} "
               f"{scope_id} {digest} {len(names)} {body}")
     _require(packet.isprintable() and len(packet.encode()) <= 1024, "oversize_notification")
     return packet
@@ -81,8 +94,9 @@ def recover(host, review, request):
     return host.notify(ident, value)
 
 
-def plan(host, title, limit, expires):
+def plan(host, title, limit, expires, *, separate_phase=False):
     _require(type(limit) is int and 1 <= limit <= 16 and type(expires) is int, "invalid_limits")
+    _require(type(separate_phase) is bool, "invalid_phase_mode")
     names = titles(title)
     with host._lock(seconds=1):
         active = host.active(host.generation)
@@ -96,24 +110,36 @@ def plan(host, title, limit, expires):
         with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
-            _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202), "wrong_schema")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            _require(version in (1, 2, 101, 102, 201, 202, 301, 302), "wrong_schema")
             m = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
-            free = m["phases"][-1]
+            phases, number = m["phases"], latest_plan(m)
+            free = phases[number - 1]
             _require(free.get("free") and not free.get("closed") and free["released"] and not m["paused"]
                      and not m["error"], "need_open_free_phase")
-            _require(db.execute("SELECT count(*) FROM task").fetchone()[0] + limit * len(names) <= 64, "task_limit")
+            tasks = db.execute("SELECT count(*) FROM task").fetchone()[0]
         # Guest reservations can precede their owner reservation. Credit only
         # effects already accounted for by both sides of this installation.
         charged = host.db.execute("SELECT count(*) FROM effects").fetchone()[0]
         ceiling = min(128, row["budget"] + min(m["effects"], charged))
-        _require(m["effects"] + len(names) * limit <= ceiling, "effect_limit")
-        scope = dict(version=2, generation=host.generation, program=active["digest"], team=m["name"],
-                     phase=len(m["phases"]), expires=expires, limit=limit, ceiling=ceiling, policy=policy(m))
+        scope = dict(version=3 if separate_phase else 2, generation=host.generation,
+                     program=active["digest"], team=m["name"], phase=number,
+                     expires=expires, limit=limit, ceiling=ceiling, policy=policy(m))
+        if separate_phase:
+            scope["separatePhase"] = True
         if len(names) == 1:
             scope["title"] = names[0]
         else:
             scope["titles"] = names
-        return dict(scope=scope, scopeSha256=_sha(canonical(scope)))
+        digest = _sha(canonical(scope))
+        remaining = limit
+        if separate_phase:
+            # A restart with the same scope consumes only its remaining quota.
+            remaining -= sum(phase.get("intake") == digest for phase in phases)
+            _require(0 < remaining and len(phases) + remaining <= 8, "phase_limit")
+        _require(tasks + remaining * len(names) <= 64, "task_limit")
+        _require(m["effects"] + len(names) * remaining <= ceiling, "effect_limit")
+        return dict(scope=scope, scopeSha256=digest)
 
 
 class Watch:
@@ -124,7 +150,8 @@ class Watch:
         self.scope = json.loads(canonical(review["scope"]))
         _require(review["scopeSha256"] == _sha(canonical(self.scope)) and
                  plan(host, self.scope.get("title", self.scope.get("titles")),
-                      self.scope["limit"], self.scope["expires"]) == review,
+                      self.scope["limit"], self.scope["expires"],
+                      separate_phase=self.scope.get("separatePhase", False)) == review,
                  "different_proposal")
         self.allowed = set()
         self.until = time.monotonic() + (self.scope["expires"] - time.time())
@@ -169,6 +196,8 @@ def main():
     parser.add_argument("action", choices=("plan", "serve", "recover"))
     parser.add_argument("--operator", type=Path, required=True)
     parser.add_argument("--title", action="append", help="Repeat in order for one bundle of 1 to 5 tasks")
+    parser.add_argument("--separate-phase", action="store_true",
+                        help="Approve each incident as an urgent phase without a barrier")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--expires", type=int, help="Unix seconds, up to one hour")
     parser.add_argument("--scope")
@@ -185,7 +214,7 @@ def main():
                 result = recover(host, json.loads(raw, object_pairs_hook=unique), args.request)
                 print(json.dumps(result))
                 return int(result["status"] == "unknown")
-            review = plan(host, args.title, args.limit, args.expires)
+            review = plan(host, args.title, args.limit, args.expires, separate_phase=args.separate_phase)
             if args.action == "plan":
                 print(json.dumps(review, sort_keys=True))
             else:
