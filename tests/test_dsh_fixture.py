@@ -107,7 +107,7 @@ class LatestFixture(unittest.TestCase):
         F.validate_security_pins(json.dumps(self.lock).encode())
         for package, vulnerable in [
             ('@modelcontextprotocol/client', '2.2.0'), ('@modelcontextprotocol/server', '2.2.0'),
-            ('fflate', '0.8.2'), ('tar', '7.5.22'),
+            ('fflate', '0.8.2'), ('js-yaml', '4.3.2'), ('tar', '7.5.22'), ('ws', '8.23.2'),
             ('undici', '8.11.2'), ('zod', '4.4.3'),
         ]:
             lock = copy.deepcopy(self.lock)
