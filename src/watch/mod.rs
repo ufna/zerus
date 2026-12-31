@@ -190,7 +190,8 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             let delay = if watch.out.writer.backlog() > DEFER_BYTES { Duration::from_millis(5) } else { Duration::ZERO };
             Some(now + delay)
         } else {
-            watch.listing_due.into_iter().chain(watch.refresh_deadline()).chain(watch.recheck_due()).min()
+            watch.listing_due.into_iter().chain(watch.refresh_deadline()).chain(watch.recheck_due())
+                .chain(watch.launch_check_due(now)).min()
         };
         let deadline = [catalog_due, watch.workspace_due(now), Some(watch.replacement_due)]
             .into_iter()
@@ -256,6 +257,8 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             if watch.revision_retry.is_some() {
                 watch.check_publication(now, Journal::Unchanged);
             }
+        } else if watch.launch_check_due(now).is_some_and(|due| now >= due) {
+            watch.check_launch_hint(now);
         }
         if watch.catalog_idle() && watch.listing_due.is_some_and(|due| now >= due) {
             watch.list(now);
@@ -2355,6 +2358,9 @@ impl<'a> Watch<'a> {
             None => (now, journal),
         };
         let scan = stamps::global(&self.root, &self.config.dir);
+        if scan.launch_entries > self.scan.launch_entries {
+            self.launches.expect_hint(now);
+        }
         let mut whole = if scan.global != self.scan.global {
             Some("global_inputs")
         } else if matches!(journal, Journal::Unknown) {
@@ -2668,6 +2674,7 @@ impl<'a> Watch<'a> {
     }
 
     fn pulse(&mut self, now: Instant) {
+        self.launches.end_checks();
         self.sample_metrics(now);
         // Leave the journal and directory cursors untouched while a worker
         // is reading. The next pulse coalesces all intervening changes.
