@@ -70,6 +70,24 @@ claim.
 | [Member outbox][outbox] and [workspace][workspace] | A worker reports to its own Zerus owner. The operator retrieves that exact request's result. Existing and new sessions can share a reviewed folder. | No fork outbox protocol, automatic worktree or branch creation, checkout synchronization or qualification across a network partition. |
 | [Build snapshots][broker], [test runners][runners] and [merges][merge] | An operator can verify a build outside the provider and deliver the exact gate ticket, decision and evidence digest. | No shared checkout broker, changed-file selection, compiler cache, remote runner pool, affected-test policy, merge queue or publication. |
 
+## Prepare a maintainer kit
+
+From a trusted Zerus checkout export an exact commit to a new file.
+The [exporter](../examples/whitewh/export_kit.py) packages the single-file
+extension, its companions, the SDK files used in their tests and the
+operator guides. It reads committed blobs only. It never uses an account
+or an installation's data. The command prints the selected revision and
+the installable file's digest. Verify both before sharing.
+
+```bash
+python3 -IB examples/whitewh/export_kit.py /path/to/WhiteWh-Teams-kit.zip
+```
+
+In a new directory, unpack the ZIP, change into `whitewh-teams` and
+follow the enclosed README. Check that the tests run without a source
+checkout on the Python path. Keep a separate copy of the results. Export
+does not sign, publish or grant access to the program.
+
 ## Repeat the isolated acceptance test
 
 On Linux use a CLI built from this checkout, Python 3.11 or newer, private

@@ -1,9 +1,10 @@
 """Loan three existing scripted terminals to Workroom in a private Linux home.
 
 Use the bundled CLI and its unit executable. The marked, test-only person
-entry handles create and intake. Only the member bindings stand in for the
-desktop service. The real Teams CLI owns park, status and reclaim, and the
-ordinary provider CLI owns admission, terminal delivery and results.
+entry handles create and intake. The fixture registers the three terminals
+in place of the desktop service, with ordinary folders and no scheduler.
+The Teams CLI owns park, status and reclaim, and the provider CLI owns
+admission, terminal delivery and results.
 
 HGS_TEST_BIN=/path/to/hgs HGS_TEAMS_PERSON_BIN=/path/to/unit \
   ZERUS_LAB_BWRAP=1 ZERUS_TEST_BWRAP=1 python3 -B tests/test_workroom_roster.py
@@ -40,6 +41,21 @@ def uid():
     return str(uuid.uuid4())
 
 
+class PrivatePerson(teams.TeamFixture):
+    """Run only the person and CLI helpers in the provider fixture's private root."""
+
+    def __init__(self, owner, team):
+        self.team, self.nonce, self.root = team, uid(), owner.root
+        home = self.root / "person"
+        home.mkdir(mode=0o700)
+        self.env = dict(owner.env, HOME=str(home))
+        self.evidence = teams.Evidence(self.root / "evidence")
+        marker = self.root / teams.ROOT_FILE
+        with marker.open("x") as stream:
+            stream.write(f"{teams.PERSON_MARKER}\n{self.nonce}\n")
+        marker.chmod(0o600)
+
+
 @unittest.skipUnless(sys.platform == "linux" and trial.sessions.test_pause.TMUX
                      and os.environ.get("ZERUS_TEST_BWRAP") == os.environ.get("ZERUS_LAB_BWRAP") == "1"
                      and teams.HGS and teams.PERSON, "requires private tmux, Bubblewrap and both test binaries")
@@ -57,23 +73,14 @@ class MemberTransfer(unittest.TestCase):
         self.owner = self.sessions.fixture
         self.machine = self.sessions.machine
         self.cli = sessions.test_pause.HGS
-        self.assertTrue(self.cli.is_absolute() and Path(teams.PERSON).is_absolute())
+        self.assertTrue(Path(teams.HGS).is_absolute() and Path(teams.PERSON).is_absolute())
+        self.assertEqual(self.cli, Path(teams.HGS).resolve())
         self.root = self.owner.root / "transfer"
         self.team = uid()
         self.create()
 
     def create(self):
-        # Only use the existing contract entry within a freshly marked test
-        # root. The private terminals have their own launch harness.
-        person = self.person = teams.TeamFixture.__new__(teams.TeamFixture)
-        person.team, person.nonce, person.root = self.team, uid(), self.owner.root
-        home = person.root / "person"
-        home.mkdir(mode=0o700)
-        person.env = dict(self.owner.env, HOME=str(home))
-        person.evidence = teams.Evidence(person.root / "evidence")
-        marker = person.root / teams.ROOT_FILE
-        marker.write_text(f"{teams.PERSON_MARKER}\n{person.nonce}\n")
-        marker.chmod(0o600)
+        person = self.person = PrivatePerson(self.owner, self.team)
         person.hgs("swarm", "initialize", stdin=json.dumps(dict(projects=[dict(
             id="teams-fixture", name="Teams fixture", color="#123456", sessions=[],
             folders=[dict(id="folder", machine=self.machine, path=str(self.owner.project), name="")])])))
@@ -91,7 +98,7 @@ class MemberTransfer(unittest.TestCase):
         digest, = (item["digest"] for item in templates if item["id"] == template)
         reply = person.person_team_action(dict(kind="create", template=template, expected_template=digest,
             project="teams-fixture", name="Fixture checks", home=self.machine, goal="Check two sums.",
-            integration_branch="zerus/team/fixture", base_commit="c"*40,
+            integration_branch="zerus/team/fixture", base_commit="c" * 40,
             integration="none", delegations=teams.TeamFixture.DELEGATIONS_OFF), 0)
         self.assertTrue(reply["ok"])
         for i, text in enumerate(["Verify 19 + 23 = 42", "Verify 11 + 12 = 23"], 1):
@@ -130,13 +137,19 @@ class MemberTransfer(unittest.TestCase):
                 self.assertEqual(row.rowcount, 1)
                 db.execute("""INSERT INTO member_handles(team,member,machine,session_id,launch,label_hint,created_ms)
                               VALUES(?,?,?,?,?,?,?)""",
-                           (self.team, member, self.machine, origin["session_id"], launch, name, int(time.time()*1000)))
+                           (self.team, member, self.machine, origin["session_id"], launch, name, int(time.time() * 1000)))
 
     def denied(self, project, digest):
         body = dict(owner=self.machine, package=trial.plan.PACKAGE, project=project, generation=uid(),
                     key=uid(), sha256=digest, expires=int(time.time()) + 600, limit=8,
                     slots=[dict(self.targets[0]["slots"][0], target=uuid.uuid4().hex, slot=0)])
         self.owner.cli("authorize", body, error="occupied")
+
+    def refused(self, command, revision, reason, **fields):
+        body = dict(team=self.team, request_id=uid(), expected_revision=revision, **fields)
+        run = self.person.hgs("team", command, "--json", stdin=json.dumps(body), ok=False)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn(reason, json.loads(run.stdout or run.stderr)["error"]["message"])
 
     def check_closed(self, draft):
         with closing(Host(self.root / "operator", cli=self.cli)) as host:
@@ -184,14 +197,16 @@ class MemberTransfer(unittest.TestCase):
         transfer_id = draft["park"]["request_id"]
         self.denied(transfer_id, digest)  # Pause is insufficient.
 
-        def lost_after(operation):
+        def lost_after(operation, before=None):
             def lost(body):
+                if before:
+                    before()
                 operation(body)
                 raise TimeoutError("lost response")
             return lost
 
         # Exercise both interruption boundaries against the real native CLI.
-        with patch.object(source, "park", lost_after(source.park)), self.assertRaises(TimeoutError):
+        with patch.object(source, "park", lost_after(source.park)), self.assertRaisesRegex(TimeoutError, "lost response"):
             trial.operator.step(self.root, self.cli, source, approval=approval)
         self.assertFalse(self.sessions.admissions)
         trial.plan.check_source(draft, source.read())
@@ -199,23 +214,22 @@ class MemberTransfer(unittest.TestCase):
         self.denied(transfer_id, "a" * 64)
         self.assertEqual(trial.operator.step(self.root, self.cli, source)["status"], "working")
         hold = trial.plan.hold_for(draft["park"])
-        early = dict(team=self.team, request_id=uid(), expected_revision=hold["revision"],
-                     transfer=transfer_id, results=[])
-        with self.assertRaisesRegex(ValueError, "reclaim-queue refused"):
-            source.reclaim(early)
+        self.refused("resume", hold["revision"], "external transfer in progress")
+        self.refused("reclaim-queue", hold["revision"], "End session grants", transfer=transfer_id, results=[])
         self.assertEqual(source.hold(), hold)
-        with patch.object(source, "reclaim", lost_after(source.reclaim)), self.assertRaisesRegex(TimeoutError, "lost"):
+        lost = lost_after(source.reclaim, before=lambda: self.check_closed(draft))
+        with patch.object(source, "reclaim", lost), self.assertRaisesRegex(TimeoutError, "lost response"):
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
                 self.assertEqual(trial.operator.step(self.root, self.cli, source)["status"], "working")
                 time.sleep(.05)
-        self.check_closed(draft)
         reply = trial.operator.step(self.root, self.cli, source)
         self.assertEqual(reply, dict(status="returned", results=2, transfer=transfer_id, revision=hold["revision"] + 1))
         self.assertEqual(trial.operator.step(self.root, self.cli, source), reply)
         after = source.read()
         self.assertIsNone(after["hold"])
         self.assertEqual(after["snapshot"]["team"]["status"], "paused")
+        self.assertCountEqual([row["id"] for row in after["snapshot"]["queue"]], [1, 2])
         self.assertTrue(all(row.get("hold") is True and row["state"] == "pending"
                             for row in after["snapshot"]["queue"]))
         for field in ("roster", "tasks"):

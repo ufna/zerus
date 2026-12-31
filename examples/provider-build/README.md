@@ -63,6 +63,21 @@ python3 -IB examples/provider-build/corpus.py
 python3 -IB examples/provider-build/corpus.py --sample original
 ```
 
+For the [WhiteWh comparison](../../docs/whitewh-qualification.md), run
+the same trusted helper from a separate clone containing
+`cefaef467a2131980cadfed8ef52fb7985e4953a` and its history. A clone
+made with `--no-checkout` is sufficient. Set `ZERUS` to the absolute
+path to this trusted checkout and `FORK` to the separate clone.
+
+```bash
+(cd "$FORK" && python3 -IB "$ZERUS/examples/provider-build/corpus.py" --sample whitewh)
+```
+
+The helper compares the ordered list of 100 non-merge commit IDs before
+reading their Git objects. It never loads provider code from that clone.
+Keep this result separate from the two upstream samples and from any
+actual reviewer decisions.
+
 The default sample reproduces the provider trial at `f7cf487ad`. The
 second reproduces the original Revision desk study at `c1929f228`.
 Each takes 100 non-merge commits with parents and checks the SHA-256 of
