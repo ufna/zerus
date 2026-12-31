@@ -82,6 +82,19 @@ def plain(value, limit=96):
             and value == value.strip() and value.isprintable())
 
 
+def extended_messages(plan):
+    return plan is not None and any("details" in t or len((t["text"] + t["criteria"]).encode()) > 108
+                                    for phase in plan["phases"] for t in phase["tasks"])
+
+
+MESSAGE_BYTES = 1024 if extended_messages(PLAN) else 256
+TITLE_BYTES = 384 if MESSAGE_BYTES == 1024 else 108
+
+
+def title_budget(task):
+    return min(TITLE_BYTES, 768 - len(task.get("details", "").encode()))
+
+
 def encode(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
@@ -783,7 +796,7 @@ def executor(task, kind, count=TARGET_COUNT):
 
 
 def validate_task(task):
-    require(plain(task["text"]) and len((task["text"] + task["criteria"]).encode()) <= 108)
+    require(plain(task["text"]) and len((task["text"] + task["criteria"]).encode()) <= title_budget(task))
     require(len(task["note"].encode()) <= 32)
 
 
@@ -853,8 +866,9 @@ def wake_tasks(p):
                 release_wait(p, task, "met")
 
 
-def prompt(task, kind):
+def prompt(task, kind, *, max_bytes=MESSAGE_BYTES):
     criteria = " Require " + task["criteria"] + "." if task["criteria"] else ""
+    details = " Details. " + task["details"] + "." if "details" in task else ""
     note = " Fix " + task["note"] + "." if kind == "work" and task["note"] else ""
     instruction = "Correct only this task." if note else INSTRUCTIONS[kind]
     prior = task.get("baseline")
@@ -874,8 +888,8 @@ def prompt(task, kind):
     elif task.get("continuation") == kind:
         instruction = "Resume. " + instruction
     text = (f"{kind.title()} #{task['n']} A{task['ordinal']}. {instruction} {task['text']}."
-            f"{criteria}{note} Report 1 pass, 0 fail, 2 blocked{findings}.")
-    require(len(text.encode()) <= 256)
+            f"{criteria}{details}{note} Report 1 pass, 0 fail, 2 blocked{findings}.")
+    require(len(text.encode()) <= max_bytes)
     return text
 
 
@@ -1509,9 +1523,10 @@ def correction(p, task, consult):
     if m["effects"] + p.estimate([candidate], consult=consult, phase_number=task["phase"]) > EFFECTS:
         return
     criteria = " / " + task["criteria"] if task["criteria"] else ""
-    wire = (f"Lead #{n} A{limit}. Read only. {task['text']}{criteria}. {', '.join(trail)}. "
+    details = " / " + task["details"] if "details" in task else ""
+    wire = (f"Lead #{n} A{limit}. Read only. {task['text']}{criteria}{details}. {', '.join(trail)}. "
             "Report 1 retry once, 0 hold.")
-    if len(wire.encode()) <= 256:
+    if len(wire.encode()) <= MESSAGE_BYTES:
         return wire, candidate
 
 
@@ -1576,8 +1591,13 @@ def consult(p, kind, value):
         require(len(value.encode()) <= 160)
         text = value
         options = "1 yes, 2 no, 0 defer" if kind == "question" else "1 acknowledged, 0 defer"
+    if kind in ("retry", "pipeline") and MESSAGE_BYTES > 256:
+        if task["criteria"]:
+            text += ". Require " + task["criteria"]
+        if "details" in task:
+            text += ". Details. " + task["details"]
     wire = f"Lead inbox #{number}. Read only. {text}. Report {options}."
-    require(len(wire.encode()) <= 256)
+    require(len(wire.encode()) <= MESSAGE_BYTES)
     item = dict(id=number, kind=kind, wire=wire, state="queued", created=now())
     if task:
         item.update(task=task.copy(), scope=proposal_scope(p, task), released=not p.draft(task))
@@ -1703,6 +1723,10 @@ class Page:
     def row(self, label, value):
         self.view["rows"].append(dict(label=label[:96].rstrip(), value=value[:256]))
 
+    def full_text(self, label, value):
+        for i in range(0, len(value), 256):
+            self.row(label if not i else f"{label} (part {i // 256 + 1})", value[i:i+256])
+
     def action(self, key, label, callback=None, prompt=None):
         item = dict(id=key, label=label)
         if prompt:
@@ -1814,7 +1838,7 @@ def plan(ui):
                               lambda text: p.admit_automatic(p.prepare(text)),
                               "Task or [1,2] dependent task. This opens the phase and may start work now.")
             else:
-                ui.action("add", "Add task", p.add, "Task or [1,2] dependent task, up to 108 UTF-8 bytes")
+                ui.action("add", "Add task", p.add, f"Task or [1,2] dependent task, up to {TITLE_BYTES} UTF-8 bytes")
         if (tasks or free) and not issue:
             label = "Approve while paused" if m["paused"] else "Approve and run"
             if free:
@@ -2110,7 +2134,7 @@ def session(ui):
     if not p.phase()["released"] and len(p.tasks) < TASKS:
         ui.action("slot", "Choose session slot", lambda v: m.update(workflow=positive(v, TARGET_COUNT)),
                   f"Slot 1 to {TARGET_COUNT} for new steps")
-        ui.action("step", "Add step", lambda v: p.add(v, slot), "Step for this session, up to 108 UTF-8 bytes")
+        ui.action("step", "Add step", lambda v: p.add(v, slot), f"Step for this session, up to {TITLE_BYTES} UTF-8 bytes")
     ui.open()
     ui.action("templates", "Plan templates")
     ui.action("phases", "Phases")
@@ -2133,7 +2157,7 @@ def templates(ui):
             require(value not in library and len(value) <= 32)
             data = []
             for t in tasks:
-                item = {key: t[key] for key in ("text", "criteria", "pipeline", "owner", "routes",
+                item = {key: t[key] for key in ("text", "criteria", "details", "pipeline", "owner", "routes",
                                                 "minutes", "rounds", "output", "paths", "advisory",
                                                 "stage_roles", "work_role", "sublead")
                         if key in t}
@@ -2262,6 +2286,8 @@ def full_task(ui):
     if (prior := t.get("baseline")) and prior["attempt"] == t["ordinal"]:
         acceptance += f". Only {prior['outputs']}. Pre-existing edits in {prior['prior']}."
     ui.row("Acceptance", acceptance)
+    if "details" in t:
+        ui.full_text("Details", t["details"])
     ui.row("Depends on", numbers(t["deps"]))
     ui.row("Pipeline", t["pipeline"] + "  /  " + flow(p.stages(t)[1:])
            + ("  /  Lead may request one extra correction" if t.get("escalate") else "")
@@ -2301,7 +2327,8 @@ def full_task(ui):
     ui.view["graph"] = graph([p.tasks[n] for n in t["deps"]] + [t])
     draft = p.draft(t)
     if draft:
-        ui.row("Message budget", f"{len((t['text'] + t['criteria']).encode())} of 108 UTF-8 bytes for task and acceptance")
+        used = len((t["text"] + t["criteria"]).encode())
+        ui.row("Message budget", f"{used} of {title_budget(t)} UTF-8 bytes for task and acceptance")
         ui.row("Catalog", ", ".join(sorted(m["catalog"])))
 
         def edit(field, value):
@@ -2357,6 +2384,12 @@ def full_task(ui):
             m["preview"] = dict(index=0, ordinal=1, state="ready")
             p.goto("preview")
         ui.action("preview", "Preview workflow", preview)
+    # Prefer the exact instruction, wait and decision over optional hints.
+    # Role and member controls remain reachable from Task settings.
+    rows = ui.view["rows"]
+    for label in ("Catalog", "Roles", "Worker choice"):
+        if len(rows) > 12:
+            rows[:] = [row for row in rows if row["label"] != label]
     ui.home()
 
 
@@ -2641,7 +2674,7 @@ def preview(ui):
                                 "decide": "Your decision", "land": "Confirmed local Git update"}[kind])
         else:
             item = dict(task, ordinal=cursor["ordinal"], note=cursor.get("note", ""))
-            ui.row("Message", prompt(item, kind))
+            ui.full_text("Message", prompt(item, kind))
 
         def passed():
             cursor["index"] += 1
@@ -2800,7 +2833,7 @@ def letter(ui):
     p, m = ui.p, ui.m
     item = m["inbox"][m["letter"] - 1]
     state, kind = item["state"], item["kind"]
-    ui.row(f"Request #{item['id']}  /  {state.title()}", item["wire"])
+    ui.full_text(f"Request #{item['id']}  /  {state.title()}", item["wire"])
     if item.get("choice"):
         ui.row("Lead reply", item["choice"])
     if "reason" in item:
@@ -2831,7 +2864,7 @@ def letter(ui):
             ui.row("Author", f"Slot {candidate['owner']}  /  {p.role(candidate['owner'])}")
             ui.row("Pipeline", f"{candidate['pipeline']}  /  {candidate['rounds']} automatic attempts")
             ui.row("Route", "  →  ".join(route(p, candidate, k) for k in p.stages(candidate)))
-            if choices := p.alternatives(candidate):
+            if len(ui.view["rows"]) < 12 and (choices := p.alternatives(candidate)):
                 ui.row("Balancing", "Other eligible worker slots  /  " + slot_list(choices))
             ui.action("allow", decision, lambda: allow_change(p, item))
         else:
@@ -2945,6 +2978,8 @@ def waiting(ui):
         t, kind = p.tasks[gate["task"]], gate["kind"]
         ui.row(f"#{t['n']}  Attempt {gate['ordinal']}", t["text"])
         ui.row("Acceptance", t["criteria"] or "Complete the requested task")
+        if "details" in t:
+            ui.full_text("Details", t["details"])
         if kind == "land":
             ui.row("Local Git update", "Keep this task open until the operator confirms the branch update. "
                    "Cancel a queued update through the operator to return the task for correction.")
@@ -2965,8 +3000,10 @@ def waiting(ui):
             ui.row("Review", "Check the work and the self-check before deciding.")
             ui.action("accept", "Accept this step", lambda: resolve_gate(p, True, "Owner accepted"))
             ui.action("return", "Return for correction", lambda: resolve_gate(p, False, "Owner returned"))
+    # Reserve two rows for instructions on every page of an extended plan.
+    held_page = 2 if MESSAGE_BYTES > 256 else 4
     for t in ui.window([t for t in p.tasks.values() if t.get("renew_baseline") or
-                        t["state"] == "held" and not escalating(p, t)], 4):
+                        t["state"] == "held" and not escalating(p, t)], held_page):
         ui.row(f"Held #{t['n']}", "Review new file scope with the operator" if t.get("renew_baseline") else t["reason"])
     ui.open()
     ui.action("phases", "Phases")
@@ -3114,7 +3151,7 @@ def member(p, event):
     if len(p.tasks) < TASKS and not p.phase()["released"]:
         ui.row("Session workflow", f"Add a draft step in phase {m['selected']}. Approve it on the team page.")
         ui.action(f"step-{slot}" + suffix, "Add step for this session", lambda v: p.add(v, slot),
-                  "Work and self-check, up to 108 UTF-8 bytes")
+                  f"Work and self-check, up to {TITLE_BYTES} UTF-8 bytes")
     return ui
 
 
@@ -3210,10 +3247,15 @@ def validate_plan(data):
         for item in tasks:
             number += 1
             at = f"task {number}"
-            fields(item, "text criteria owner pipeline minutes deps", at)
+            extra = " details" if type(item) is dict and "details" in item else ""
+            fields(item, "text criteria owner pipeline minutes deps" + extra, at)
             check(plain(item["text"]), at + ".text")
             check(item["criteria"] == "" or plain(item["criteria"]), at + ".criteria")
-            check(len((item["text"] + item["criteria"]).encode()) <= 108, at + ".text+criteria")
+            used = len((item["text"] + item["criteria"]).encode())
+            check(used <= 384, at + ".text+criteria")
+            if extra:
+                check(plain(item["details"], 480) and len(item["details"].encode()) <= min(480, 768-used),
+                      at + ".details")
             check(type(item["owner"]) is int and 2 <= item["owner"] < count, at + ".owner")
             check(type(item["minutes"]) is int and 1 <= item["minutes"] <= 1440, at + ".minutes")
             check(type(item["pipeline"]) is str and item["pipeline"] in CATALOG, at + ".pipeline")
@@ -3246,6 +3288,9 @@ def seed_plan(db, data):
             item = p.add(row["text"], literal=True)
             item.update(owner=row["owner"], criteria=row["criteria"], minutes=row["minutes"],
                         pipeline=row["pipeline"], deps=row["deps"].copy())
+            if "details" in row:
+                item["details"] = row["details"]
+            validate_task(item)
             require(not p.issue(item))
     p.meta.update(selected=1, page=0, focus=0)
     p.save(force=True)

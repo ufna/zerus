@@ -82,6 +82,32 @@ class Designer(unittest.TestCase):
         self.fixture = Fixture(Path(tmp.name).resolve() / "checkpoint")
         self.click = self.fixture.click
 
+    def test_long_brief_and_preview_preserve_instructions_and_limit_after_edits(self):
+        import configure
+        import test_brief
+        assignment = test_brief.task(text="a"*96, criteria="b"*96, details="Z"*479+"!")
+        data = test_brief.plan(assignment)
+        program = configure.render(4, plan=data)
+        with patch.dict(globals(), whitewh=test_brief.Brief().provider(program)):
+            f = self.fixture
+            f.scope["program"] = sha256(program).hexdigest()
+            snapshot = f.export()
+            card, = snapshot["tasks"]
+            self.assertEqual((card["capacity"], card["reserved"], card["details"]), (288, 96, assignment["details"]))
+            with self.assertRaisesRegex(d.Refused, "budget"):
+                f.apply(changes(snapshot, edit(card, title="語"*65)))
+            f.apply(changes(f.export(), edit(card, title="Ж"*96)))
+            self.click("open", 1)
+            self.click("preview")
+            for kind in ("work", "review", "test", "lead"):
+                shown = f.request(dict(d.PAGE, op="view"))["view"]
+                text = "".join(r["value"] for r in shown["rows"] if r["label"].startswith("Message"))
+                self.assertTrue(text.startswith(kind.title()))
+                self.assertIn("Ж"*96, text)
+                self.assertIn(assignment["details"], text)
+                self.assertIn("Report 1 pass", text)
+                self.click("pass")
+
     def test_completed_work_retries_and_waiting_for_evidence_are_distinct(self):
         f = self.fixture
         self.click("add", "Verify a release")

@@ -28,7 +28,7 @@ FILES = [
         "designer.js", "designer.md", "designer.py", "source_archive.py",
         "guidebook.css", "guidebook.js", "test_standby.py", "test_standby_policy.py",
         "new-team.md", "new_team.html", "new_team.css", "new_team.js", "new_program.js",
-        "test_new_team.py", "test_plan_lineage.py", "test_new_program.py",
+        "test_new_team.py", "test_plan_lineage.py", "test_new_program.py", "test_brief.py",
         "checks.css", "checks.js", "measurements.py", "test_measurements.py",
         "workspace.py", "workspace.md", "test_stream.py", "test_workspace.py",
         "test_designer.py", "test_source_archive.py", "test_whitewh.py",

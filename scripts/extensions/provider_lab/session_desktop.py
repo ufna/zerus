@@ -35,7 +35,6 @@ else:
 
 
 MAX_OWNERS = 4
-TARGET_COUNTS = tuple(str(n) for n in range(1, channel.SESSION_TARGETS + 1))
 
 
 def _table(program_bytes, targets):
@@ -76,17 +75,8 @@ def _upgrade_registry(db, sql):
 
 def _manifest(source):
     record = desktop._header(source)
-    _check(set(record) == {"api", "id", "name", "targets"}
-           and record["api"] == "provider.session/1" and desktop._package(record["id"])
-           and record["targets"] in TARGET_COUNTS)
-    # The display registry admits exactly two labels and up to 64 bytes.
-    # Apply the owner's additional package_identity rules before approval.
-    labels = record["id"].split(".")
-    _check(labels[0] not in ("studio", "zerus", "review") and
-           all(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", part) and not part.endswith("-") for part in labels))
-    name = record["name"]
-    _check(isinstance(name, str) and 1 <= len(name) <= 64 and name.strip() == name and name.isprintable())
-    return record["id"], name
+    desktop.session_text_bytes(record)
+    return record["id"], record["name"]
 
 
 def _folder(scope):

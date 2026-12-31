@@ -249,6 +249,22 @@ class Installed(unittest.TestCase):
         self.assertEqual(self.request("list"), {"providers": [item]})
         self.assertFalse(self.calls)
 
+    def test_extended_text_header_is_optional_exact_and_shared_with_the_operator(self):
+        for value in ('1024', 'true', 'null', '"01024"', '"1024","unknown":"x"',
+                      '"1024","maxTextBytes":"1024"'):
+            bad = SOURCE.replace('"targets"', '"maxTextBytes":' + value + ',"targets"', 1)
+            with self.assertRaises(manager.Failure):
+                self.request("add", source=bad)
+            with self.assertRaisesRegex(ValueError, "invalid session header"):
+                manager.Host.text_bytes(bad.encode())
+        self.assertEqual(manager.Host.text_bytes(SOURCE.encode()), 256)
+        self.assertEqual(manager.Host.text_bytes(b"# comment\n" + SOURCE.encode()), 256)
+        source = SOURCE.replace('"targets"', '"maxTextBytes":"1024","targets"', 1)
+        self.assertEqual(manager.Host.text_bytes(source.encode()), 1024)
+        item, = self.request("add", source=source)["providers"]
+        self.assertEqual(self.request("list"), {"providers": [item]})
+        self.assertFalse(self.calls)
+
     def test_maximum_plan_pins_every_selected_origin_and_bounds_owners(self):
         ready, = self.request("add", source=SOURCE)["providers"]
         owners = [self.local] + [dict(self.peer, machine=str(uuid.uuid4()), computer="peer" + str(n))

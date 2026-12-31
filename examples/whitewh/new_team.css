@@ -19,7 +19,7 @@ html { scroll-padding-bottom: 90px }
 [hidden] { display: none !important }
 body, h1, h2, h3, p, ol, fieldset { margin: 0 }
 body { min-height: 100vh; display: flex; flex-direction: column; overflow-wrap: anywhere }
-button, input, select {
+button, input, select, textarea {
   font: inherit; font-size: 13px; color: inherit; min-width: 0; border-radius: 8px;
   padding: 9px 13px; border: 1px solid var(--line); background: #1d2531;
 }
@@ -28,11 +28,13 @@ button:hover:not(:disabled) { background: #2b3646; border-color: #506174 }
 button:disabled { opacity: .46; cursor: default }
 button.primary { color: #0a3026; background: var(--mint); border-color: transparent; font-weight: 700 }
 button.primary:hover { background: #9af9d8 }
-input, select { background: var(--well); padding: 10px 11px; width: 100%; font-size: 14px }
-input::placeholder { color: #79899e }
-input[aria-invalid=true]:not(:placeholder-shown) { border-color: #99554e }
+input, select, textarea { background: var(--well); padding: 10px 11px; width: 100%; font-size: 14px }
+textarea { resize: vertical; field-sizing: content; min-height: 44px; max-height: 18em }
+#details { min-height: 86px }
+:is(input,textarea)::placeholder { color: #79899e }
+:is(input,textarea)[aria-invalid=true]:not(:placeholder-shown) { border-color: #99554e }
 input[type=checkbox] { width: 16px; height: 16px; margin: 0; accent-color: var(--mint); flex: none }
-:is(button,input,select,summary):focus-visible { outline: 2px solid var(--mint); outline-offset: -2px }
+:is(button,input,select,textarea,summary):focus-visible { outline: 2px solid var(--mint); outline-offset: -2px }
 main, .foot { width: min(1112px, 94vw); margin: 0 auto }
 main { flex: 1; padding-block: 26px 36px }
 header, .brand, .actions, #languages, #import, .foot, .line, .member, .roster {
@@ -108,7 +110,7 @@ small, .hint, #notice { color: var(--muted); font-size: 12px; font-weight: 450 }
 .template[aria-pressed=true]::after { background: var(--mint); box-shadow: inset 0 0 0 3px #183031; border-color: var(--mint) }
 .field { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 7px; margin-top: 15px }
 .field label, legend, .member > label { font-size: 13px; color: #d3deec; font-weight: 530 }
-.field input, .field select { grid-column: 1/-1 }
+.field input, .field select, .field textarea { grid-column: 1/-1 }
 .counter { grid-area: 1/2; font-size: 11px; font-variant-numeric: tabular-nums }
 .badge, .slot, .roster span {
   display: inline-block; padding: 4px 8px; color: #c3ccda; font-size: 12px;
@@ -151,6 +153,8 @@ legend { padding: 0; margin-bottom: 4px }
 .links label:hover { background: #232e3c }
 .roster { flex-wrap: wrap; margin-top: 18px; gap: 6px }
 .review article { background: var(--well); border-radius: 9px; padding: 14px; margin-top: 12px }
+.review .instruction { white-space: pre-wrap }
+.review .side h2 + .callout { margin-bottom: 10px }
 .review article small, .review article p { display: block; margin-top: 5px; font-size: 13px }
 .instructions { margin: 18px 0; padding-left: 20px; color: #c3cfdf; font-size: 13px }
 .instructions li { padding-left: 4px; margin-bottom: 14px }

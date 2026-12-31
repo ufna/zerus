@@ -51,7 +51,7 @@ def refused(reason):
     return {"status": "refused", "reason": reason}
 
 
-def valid_request(req):
+def valid_request(req, *, text_bytes=256):
     if not isinstance(req, dict):
         return False
     # Unwrap once. A receipt must describe a complete effect, never another read.
@@ -73,10 +73,10 @@ def valid_request(req):
             if not valid_id(value):
                 return False
         elif key == "text":
-            if not isinstance(value, str) or not 0 < len(value) <= 256:
+            if not isinstance(value, str) or not 0 < len(value) <= text_bytes:
                 return False
             try:
-                if len(value.encode()) > 256:
+                if len(value.encode()) > text_bytes:
                     return False
             except UnicodeEncodeError:
                 return False

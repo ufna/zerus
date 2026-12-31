@@ -23,6 +23,10 @@ class Download(unittest.TestCase):
                 tasks=[test_new_team.task("Literal $& and $' and </script> and " + chr(96) + " and 漢字",
                                          owner=count-1, pipeline=key, criteria=r'Check \n and "\u007f"')
                        for key in whitewh.CATALOG])])
+            if count % 3 == 1:
+                plan["phases"][0]["tasks"][-1]["details"] = 'Read "$&" / ' + "Ж" * 223
+            elif count % 3 == 2:
+                plan["phases"][0]["tasks"][0]["text"] = "界" * 96
             plans.append(plan)
             image = configure.render(count, plan=plan)
             estimate = whitewh.validate_plan(plan)

@@ -29,6 +29,8 @@ MAX_INPUT = 512 * 1024
 MAX_STATE = channel.DESKTOP_FILE_LIMIT
 MAX_ENTRIES = 128
 HEADER = "# zerus-provider: "
+SESSION_TEXT_BYTES = 1024
+SESSION_TARGET_COUNTS = tuple(str(n) for n in range(1, channel.SESSION_TARGETS + 1))
 PROBE = b'API = {"view": 1}\ndef view(path, event):\n    path.write_bytes(b"ok")\n    return {"ok": True}\n'
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -78,6 +80,26 @@ def _header(source):
     line = source.partition("\n")[0]
     _check(line.startswith(HEADER) and "\r" not in line.removesuffix("\r"))
     return _object(line[len(HEADER):])
+
+
+def session_text_bytes(record):
+    """Only a reviewed session program can opt in to a longer instruction."""
+    record = record.copy()
+    limit = 256
+    if "maxTextBytes" in record:
+        _check(record.pop("maxTextBytes") == str(SESSION_TEXT_BYTES))
+        limit = SESSION_TEXT_BYTES
+    _check(set(record) == {"api", "id", "name", "targets"}
+           and record["api"] == "provider.session/1" and _package(record["id"])
+           and record["targets"] in SESSION_TARGET_COUNTS)
+    # The display registry admits exactly two labels and up to 64 bytes.
+    # Apply the owner's additional package_identity rules before approval.
+    labels = record["id"].split(".")
+    _check(labels[0] not in ("studio", "zerus", "review") and
+           all(re.fullmatch(r"[a-z][a-z0-9-]{0,39}", part) and not part.endswith("-") for part in labels))
+    name = record["name"]
+    _check(isinstance(name, str) and 1 <= len(name) <= 64 and name.strip() == name and name.isprintable())
+    return limit
 
 
 def _manifest(source):

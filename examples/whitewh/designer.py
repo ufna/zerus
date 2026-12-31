@@ -59,8 +59,9 @@ def canonical(value):
 class Pages:
     """One writer. Stop at any intervening revision, stale offer or lost result."""
 
-    def __init__(self, request):
+    def __init__(self, request, *, title_bytes=108):
         self.request = request
+        self.title_bytes = title_bytes
         self.read()
 
     def read(self, revision=None):
@@ -111,7 +112,7 @@ class Pages:
                   route.startswith("Work / " + role + "  →  ")]
         check(len(owners) == 1, "Ambiguous role labels. Rename them in Designer")
         history = []
-        budget = 0
+        budget, capacity = 0, 108
         if "history" in self.offered:
             self.click("history")
             for _ in range(10):  # At most ten attempts of six stages each.
@@ -123,12 +124,16 @@ class Pages:
                 raise Refused("History exceeds the provider limit")
         else:
             check("edit" in self.offered and state == "Draft")
-            budget = int(data["Message budget"].split()[0]) - len(row["value"].encode())
+            used, _, limit, *_ = data["Message budget"].split()
+            budget = int(used) - len(row["value"].encode())
+            capacity = int(limit)
+            check(0 <= budget <= capacity <= 384)
         self.click("home")
         return dict(id=number, phase=self.home_phase(), title=row["value"], state=state,
                     deps=deps, minutes=int(minutes), attempt=int(attempt), rounds=int(rounds),
                     lock=lock or "", pipeline=data["Pipeline"].split("  /  ")[0], owner=owners[0],
                     route=data["Assignment"], acceptance=data["Acceptance"], reserved=budget,
+                    capacity=capacity, details=data.get("Details", "") + data.get("Details (part 2)", ""),
                     issue=data.get("Findings") or data.get("Routing", ""), history=history)
 
     def snapshot(self, identity):
@@ -159,6 +164,7 @@ class Pages:
             self.select(selected)
         check(sum(t["state"] == "Accepted" for t in tasks) == accepted)
         return dict(**identity, revision=self.revision, team=team, goal=goal, state=first["label"],
+                    titleBytes=self.title_bytes,
                     returns=returns, effects=effects, roles=profile[3:], phases=phases, tasks=tasks)
 
     def edit_links(self, before, after):
@@ -232,7 +238,7 @@ def validate(patch):
             keys(data, "title deps minutes")
             title = data["title"]
             check(type(title) is str and title.isprintable() and title.strip() == title and
-                  0 < len(title) <= 96 and len(title.encode()) <= 108, "Invalid task text")
+                  0 < len(title) <= 96 and len(title.encode()) <= 384, "Invalid task text")
             bounded(data["minutes"], 1, 1440)
             deps = data["deps"]
             check(type(deps) is list and len(deps) <= 8)
@@ -252,14 +258,16 @@ def preflight(snapshot, changes):
               "Only draft phases are editable")
         if change["before"] is None:
             check(n == len(tasks) + 1, "New task number changed")
-            tasks.append(dict(phase=phase, reserved=0))
+            tasks.append(dict(phase=phase, reserved=0, capacity=snapshot.get("titleBytes", 108)))
         else:
             check(n <= len(tasks), "Task missing")
             task = tasks[n - 1]
             check(task["phase"] == phase and task["state"] == "Draft" and
                   all(task[k] == v for k, v in change["before"].items()), "Original task changed")
         after = change["after"]
-        check(len(after["title"].encode()) + tasks[n - 1]["reserved"] <= 108, "Message budget exceeded")
+        current = tasks[n - 1]
+        check(len(after["title"].encode()) + current["reserved"] <= current.get("capacity", 108),
+              "Message budget exceeded")
         check(all(tasks[d - 1]["phase"] <= phase for d in after["deps"]), "Later phase dependency")
 
 
@@ -374,7 +382,7 @@ def run(args):
         program = host.db.execute("SELECT program FROM installation").fetchone()[0]
         check(recognized(program), "Unrecognized provider release")
         scope = identity(host, sha256(program).hexdigest())
-        pages = Pages(SessionViews([host]).request)
+        pages = Pages(SessionViews([host]).request, title_bytes=384 if host.text_bytes(program) == 1024 else 108)
         if args.command == "apply":
             apply_edits(pages, scope, patch, approval)
             print("Applied draft changes", len(patch["changes"]), "at revision", pages.revision)

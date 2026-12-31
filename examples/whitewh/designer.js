@@ -371,7 +371,7 @@ function form(parent,t) {
   function validate() {
     const data=read();
     const text=data.title;
-    const remaining = 108-t.reserved-new TextEncoder().encode(text).length;
+    const remaining = (t.capacity ?? 108)-t.reserved-new TextEncoder().encode(text).length;
     const valid=!!text && text.trim()===text && [...text].length<=96 && remaining>=0 &&
       !/[\p{C}\p{Zl}\p{Zp}]/u.test(text) && (originals[t.id-1] || !text.startsWith("["));
     message.textContent=!valid?"Use plain text within 96 characters and the message budget.":
@@ -406,6 +406,10 @@ function inspect() {
   if (t.acceptance) {
     element(area,"h3","Acceptance");
     element(area,"p",t.acceptance);
+  }
+  if (t.details) {
+    element(area,"h3","Details");
+    element(area,"p",t.details,"context");
   }
   if (t.state==="Draft") {
     element(area,"h3",changed(t)?"Edited offline":"Edit draft");
@@ -448,13 +452,13 @@ $("add").onclick=()=>{
   title.oninput=()=>{
     const s=title.value;
     $("confirm").disabled=!s || s.trim()!==s || [...s].length>96 || s.startsWith("[") ||
-      /[\p{C}\p{Zl}\p{Zp}]/u.test(s) || new TextEncoder().encode(s).length>108;
+      /[\p{C}\p{Zl}\p{Zp}]/u.test(s) || new TextEncoder().encode(s).length>(plan.titleBytes ?? 108);
   };
   title.focus();
   $("confirm").onclick=()=>{
     $("dialog").close();
     update({id:n,title:title.value,phase:Number(phase.value),minutes:15,owner:null,
-      state:"Draft",deps:[],reserved:0,route:"Team default on import",pipeline:"default"});
+      state:"Draft",deps:[],reserved:0,capacity:plan.titleBytes ?? 108,route:"Team default on import",pipeline:"default"});
   };
 };
 $("review").onclick=()=>{

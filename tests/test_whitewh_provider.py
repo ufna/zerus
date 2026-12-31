@@ -393,6 +393,7 @@ class WhiteWh(workflow.Workflow):
                     members=["Lead", "Writer", "Reviewer"], phases=[
                         dict(name="Check", barrier=True, tasks=[
                             dict(text="Read the first chapter", criteria="Explain the result",
+                                 details="Проверьте все условия. " + "abc" * 130,
                                  minutes=6, owner=2, pipeline="docs", deps=[])])])
         code = configure.render(3, plan=plan)
         ready, = dispatch("add", source=code.decode())["providers"]

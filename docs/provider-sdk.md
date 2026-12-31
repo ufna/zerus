@@ -75,12 +75,19 @@ files and close SQLite connections before returning.
 
 Start with [Workroom](../examples/workroom/README.md). A session provider
 is one UTF-8 Python file up to 524,288 bytes (512 KiB), including the header.
-The runtime and name limits match those for a display tool. Use exactly
-these four keys on the first line.
+The runtime and name limits match those for a display tool. Use these
+four keys on the first line.
 
 ```python
 # zerus-provider: {"api":"provider.session/1","id":"example.workroom","name":"Workroom","targets":"3"}
 ```
+
+By default a single instruction fits 256 UTF-8 bytes. For a longer
+brief, add the optional fifth field `"maxTextBytes":"1024"` to the same
+object. Use that exact string. The larger limit applies to this reviewed
+program only. Older desktop managers reject the additional field. End
+access on a compatible desktop before downgrading. See the [operator
+contract](provider-sessions.md#what-an-author-implements) for receipt handling.
 
 The target count is a **decimal string** from `"1"` to `"16"` without
 leading zeros, spaces or signs. Each target is one session. You can use

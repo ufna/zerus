@@ -150,8 +150,8 @@ Zerus then frees the slot for other tasks. On resumption the same member
 receives a new message in the same attempt, once. The original task,
 acceptance criteria and correction stay in the message. Answering 6 on
 any other request holds the task for inspection. Allow one extra send in
-the budget. Long messages that exceed 256 UTF-8 bytes with the new option
-are refused. Attempts with a reviewed shared-folder baseline cannot wait.
+the budget. The complete instruction must fit the program's limit of 256
+or 1,024 UTF-8 bytes. Attempts with a reviewed shared-folder baseline cannot wait.
 
 Timers and task checks run in the scheduler. Keep the desktop or
 [source operator](control.md) running. **Resume now without waiting**
@@ -391,8 +391,9 @@ or read conversations.
 
 One installation supports eight phases, 64 tasks, eight saved templates
 of up to 12 tasks each, and 16,384 input decisions without eviction.
-Individual fields accept 96 characters. Task text and acceptance share
-108 UTF-8 bytes. The desktop approval lasts up to 24 hours and allows
+Desktop input fields accept 96 characters. Task text and acceptance share
+108 UTF-8 bytes by default. [New team](new-team.md) can generate a plan with
+up to 768 bytes per assignment including its details. The desktop approval lasts up to 24 hours and allows
 128 session acquisitions and sends combined. A first-pass estimate
 includes unfinished releases. Leave room for corrections. A source
 operator may impose a tighter budget. Removal and a new installation

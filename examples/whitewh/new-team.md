@@ -14,8 +14,9 @@ starts with a draft when enabled. Opening the page grants no access.
 An agent can also write the same JSON directly. The plan carries no host
 name, account, model, folder, executable, permission or approval. Keep it
 private because task text can contain sensitive instructions. Review every
-assignment before enabling a program. Only the task and its acceptance
-criteria reach its worker. Include enough context in each title.
+assignment before enabling a program. Workers and reviewers receive
+the assignment, acceptance criteria and optional details. Include enough
+context to do the work without reading the team goal.
 
 ## Plan format for people and agents
 
@@ -40,7 +41,7 @@ For example, save this as `team.json` in a private folder.
 }
 ```
 
-This format creates a Standard plan. Use the exact fields shown, once each,
+This format creates a Standard plan. Use the fields shown, once each,
 in one UTF-8 JSON file up to 65,536
 bytes. Use printable, trimmed strings. Numeric fields are integers. The
 first slot is the Lead. The last slot reviews. Names are labels only.
@@ -52,7 +53,8 @@ first slot is the Lead. The last slot reviews. Names are labels only.
 | `members` | 3–16 unique labels of 1–24 characters each |
 | `phases` | 1–8 nonempty draft phases with 1–64 tasks in total |
 | `barrier` | Boolean. True for the first phase. True waits for all earlier phases. |
-| `text`, `criteria` | 1–96 and 0–96 characters, at most 108 UTF-8 bytes together. Leading brackets are literal. |
+| `text`, `criteria` | 1–96 and 0–96 characters, up to 384 UTF-8 bytes together. Leading brackets are literal. |
+| `details` | Optional. One line of context or constraints up to 480 UTF-8 bytes. Omit the field for an empty value. All three text fields together may use up to 768 UTF-8 bytes. |
 | `owner` | A worker slot, from 2 through the penultimate slot |
 | `pipeline` | `docs`, `code`, `check`, `release`, `desktop`, `solo` or `none` |
 | `minutes` | 1–1440 |
@@ -63,6 +65,18 @@ Review, Test and Lead. `release` needs Review, a measured Build and Lead.
 `desktop` replaces the measured Build with a human decision.
 `solo` uses the author's self-check followed by a human decision.
 **A worker pass accepts a task with pipeline `none` immediately.**
+
+An agent can add a field such as
+`"details":"Compare the installation steps with the sample config in docs. Check the Mac path separately. Report missing steps without changing files."`
+to a task. Keep task details free of credentials. The program and its
+private checkpoint contain them. Editing a title in the desktop retains
+the original details. To change the details, revise the plan before installation.
+
+If any task has `details` or more than 108 bytes across `text` and
+`criteria`, both generators request the [longer message limit](../../docs/provider-sdk.md#install-a-session-provider).
+Use a compatible desktop or the operator from this kit. Older desktop
+managers reject that header. Compact plans keep the original header.
+Review the whole message in **Preview workflow** before release.
 
 ## Review and install
 
