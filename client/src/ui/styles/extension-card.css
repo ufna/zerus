@@ -89,6 +89,7 @@
     gap: 8px;
     align-items: center;
   }
+  .provider-slot + .provider-slot { padding-top: 10px; border-top: 1px solid var(--z-color-border); }
   .provider-folder { display: grid; gap: 4px; min-width: 0; }
   .provider-slot .provider-folder { grid-column: 2 / -1; }
   .provider-separate {
@@ -202,7 +203,7 @@
 
   @container (width < 560px) {
     .provider-slot { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
-    .provider-separate { grid-column: auto; }
+    .provider-separate, .provider-slot .provider-account { grid-column: 1 / -1; }
     .provider-slot > span, .provider-slot > button:last-of-type, .provider-slot .provider-folder { grid-column: 1 / -1; }
   }
   @container (width < 440px) {

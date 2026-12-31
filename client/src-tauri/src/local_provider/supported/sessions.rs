@@ -25,7 +25,7 @@ static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 fn folder(path: PathBuf) -> Result<(Value, fs::File)> {
     let dir = path.to_str().ok_or("invalid")?;
     if !path.is_absolute() || dir.chars().any(|c| {
-        c.is_control() || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        c.is_control() || (c != ' ' && c.is_whitespace()) || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
     }) || dir.len() > 4096 || path.canonicalize().map_err(|_| "invalid")?.as_os_str() != path.as_os_str() {
         return Err("invalid");
     }

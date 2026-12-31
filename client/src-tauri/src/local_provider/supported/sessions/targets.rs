@@ -8,6 +8,7 @@ use zerus_client_core::creation::canonical_uuid;
 const DESTINATION: &str = "destination";
 const MAX_OWNERS: usize = 4;
 const REVIEW_ROWS: usize = 4;
+const REVIEW_CHARS: usize = 1400;
 
 pub(super) struct Target {
     agent: &'static str,
@@ -47,6 +48,7 @@ fn remote_folder(dir: &str) -> bool {
             .any(|part| matches!(part, "" | "." | "..") || part.trim() != part)
         && !dir.chars().any(|c| {
             c.is_control()
+                || (c != ' ' && c.is_whitespace())
                 || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}'
                 | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
         })
@@ -269,8 +271,20 @@ pub(super) fn confirmed_scope(
     }
     let mut targets = Vec::new();
     let mut pages = Vec::new();
-    for chunk in plan.chunks(REVIEW_ROWS) {
-        pages.push(review_page(chunk, local, &mut targets)?);
+    // Keep a long directory and the slot it belongs to on the same page.
+    // Never cut a path to fit. Single large targets get their own page.
+    while targets.len() < plan.len() {
+        let start = targets.len();
+        let mut end = plan.len().min(start + REVIEW_ROWS);
+        loop {
+            let page = review_page(&plan[start..end], local, &mut targets)?;
+            if end == start + 1 || page.chars().count() <= REVIEW_CHARS {
+                pages.push(page);
+                break;
+            }
+            targets.truncate(start);
+            end -= 1;
+        }
     }
     Ok((json!({"targets":targets}), pages))
 }
@@ -515,6 +529,7 @@ mod tests {
             ("folder", "/a/"),
             ("folder", "/a\nb"),
             ("folder", "/a\u{202e}b"),
+            ("folder", "/a\u{a0}b"),
             ("device", "42"),
         ] {
             let mut row = remote();
@@ -648,6 +663,27 @@ mod tests {
         local.as_object_mut().unwrap().remove("selected");
         local["folder"] = json!("/untrusted");
         assert!(parse(&json!([local])).is_err());
+    }
+
+    #[test]
+    fn long_paths_get_their_own_page_and_keep_the_original_slot_numbers() {
+        let rows: Vec<_> = (0..5)
+            .map(|index| {
+                let mut row = remote();
+                row["folder"] = json!(format!("/item-{index}/{}", "long/".repeat(190)) + "end");
+                row["separateFolder"] = json!(true);
+                row
+            })
+            .collect();
+        let plan = parse(&json!(rows)).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        assert_eq!(scope["targets"], json!(rows));
+        assert_eq!(pages.len(), rows.len());
+        for (i, page) in pages.iter().enumerate() {
+            assert!(page.contains(&format!("{}. Claude", i + 1)));
+            assert!(page.contains(rows[i]["folder"].as_str().unwrap()));
+            assert_eq!(page.matches("/item-").count(), 1);
+        }
     }
 
     #[test]

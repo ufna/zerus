@@ -198,7 +198,7 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
       <Dropdown class="field set-select" aria-label={tr("Computer for session %1", i() + 1)} disabled={props.disabled}
         options={options[i()]()} value={slot.route} onChange={route => update(i(), { route })} />
       <Show keyed when={!slot.reuse && slot.route + "/" + slot.agent + "/" + loading()}>{_identity =>
-        <Dropdown class="field set-select" aria-label={tr("Account for session %1", i() + 1)}
+        <Dropdown class="field set-select provider-account" aria-label={tr("Account for session %1", i() + 1)}
           disabled={props.disabled || !!slot.route && !peers().has(slot.route)}
           value={slot.account} options={accounts[i()].options()}
           onChange={account => update(i(), { account })} />
@@ -237,7 +237,9 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
       <p>{localPicks() === 1 ? tr("You’ll choose the local folder in the next step.") :
         tr("You’ll choose the local folders in the next step.")}</p>
     </Show>
-    <p>{tr("Remote computers need a working SSH connection with a confirmed host key.")}</p>
+    <Show when={slots.some(slot => !!slot.route)}>
+      <p>{tr("Remote computers need a working SSH connection with a confirmed host key.")}</p>
+    </Show>
     <Show when={slots.some(slot => slot.route && !slot.reuse)}>
       <p>{tr("Enter the full path of an existing folder on each remote computer.")}</p>
       <For each={shared()}>{key => <Show when={peers().has(key)}>

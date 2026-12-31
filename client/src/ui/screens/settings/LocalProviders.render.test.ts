@@ -486,6 +486,7 @@ it("rejects contradictory folder flags, stale peers and disagreeing shared paths
     { ...separate, computer: "", machine: undefined }, { agent: "codex", computer: "", separateFolder: true, folder: "/local" },
     { ...separate, machine: other }, { ...separate, computer: "mirror" },
     { ...separate, folder: "/project/" }, { agent: "claude", computer: "mac", machine: mac, separateFolder: true },
+    { ...separate, folder: "/project/a\u00a0b" },
     { ...separate, separateFolder: false }, { ...separate, separateFolder: "true" }, { ...separate, separateFolder: null },
     { ...remote, separateFolder: undefined }, { ...remote, folder: "/other" },
   ]) {

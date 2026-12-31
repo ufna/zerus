@@ -49,7 +49,7 @@ export function peerId(computer: string) {
 
 export function validRemoteFolder(folder: unknown): folder is string {
   return typeof folder === "string" && folder.length <= 1024 && folder.startsWith("/") &&
-    folder === folder.trim() && !/[\p{Cc}\p{Cs}\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(folder) &&
+    folder === folder.trim() && !/\p{C}|(?! )\p{Z}/u.test(folder) &&
     !folder.slice(1).split("/").some(part => !part || part === "." || part === ".." || part !== part.trim()) &&
     new TextEncoder().encode(folder).length <= 1024;
 }
