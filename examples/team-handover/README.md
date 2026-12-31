@@ -73,6 +73,12 @@ reviewer returns a result through the real local session owner. After removing
 the module the fixture tests an independent acceptance and a repeat of the
 ordinary completion write. Its integration record is synthetic.
 
+The [queue suite](../../tests/queue_handover_fixture.py) first checks recovery
+of a partial result with the arithmetic scheduler. It then runs the
+[Workroom scenarios](../../tests/workroom_handover_fixture.py) in a fresh
+process with the same native test executable. Both the changed-input discard
+and the verified return must pass.
+
 An additional [native contract](../../tests/test_team_handover_native.py)
 needs the keyless Codex contract runner, the marked owner fixture and the
 same sandbox prerequisites. It is an opt-in test. A refusal to establish

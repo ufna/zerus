@@ -1,4 +1,4 @@
-"""Lend five native queue items to a sandboxed scheduler and recover a partial result."""
+"""Exercise the native queue with the arithmetic scheduler and Workroom."""
 import argparse
 from contextlib import closing
 import os
@@ -114,6 +114,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--test", type=Path, required=True)
     args = parser.parse_args()
-    if not (os.environ.get("ZERUS_TEST_BWRAP") == "1" and os.environ.get("HGS_TEST_BIN")):
-        parser.error("Set ZERUS_TEST_BWRAP=1 and HGS_TEST_BIN")
+    if not (os.environ.get("ZERUS_LAB_BWRAP") == os.environ.get("ZERUS_TEST_BWRAP") == "1"
+            and os.environ.get("HGS_TEST_BIN")):
+        parser.error("Set ZERUS_LAB_BWRAP=1, ZERUS_TEST_BWRAP=1 and HGS_TEST_BIN")
     round_trip(args.test)
+    # Give Workroom its own interpreter and the same native test executable.
+    # Its edited-source and successful returns are both required.
+    subprocess.run([sys.executable, "-B", Path(__file__).with_name("workroom_handover_fixture.py"),
+                    "--test", args.test], check=True)
