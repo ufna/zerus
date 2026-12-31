@@ -676,6 +676,9 @@ async fn walk(
                     value = relay.request(shared, configuration, request, &stop).await?;
                 }
                 let searched = value["window_more"].is_boolean();
+                // An older actor omits this hint. Only an explicit true
+                // saves the launch probes for a later baseline page.
+                let no_appends = value["no_appends"] == true;
                 if neighbours { windows.observed_neighbours(&value); }
                 else { windows.observe(&value); }
                 let page = CatalogPage::checked(value, &id, epoch, computer)?;
@@ -733,7 +736,7 @@ async fn walk(
                     deliver(shared, computer, &source, epoch, &stop, CatalogValue::JournalNeighbours(key)).await?;
                 }
                 let Some(next) = cursor.as_deref() else { break };
-                if checks > 0 && !staging && !page.last_known && page.revision > checked.or(start) {
+                if checks > 0 && !no_appends && !staging && !page.last_known && page.revision > checked.or(start) {
                     if let (Some(since), Some(head)) = (start, page.revision) {
                         checks -= 1;
                         let probe = InitialWalk { shared, source: &source, epoch, stop: &stop, configuration }

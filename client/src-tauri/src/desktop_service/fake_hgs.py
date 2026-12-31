@@ -332,11 +332,23 @@ def desktop_request():
         if case := config.get('arrival_walk'):
             if number == 1:
                 page.update(items=[row('first')], next_cursor=cursor)
+                if case in ('metadata', 'unhinted'):
+                    old = resumed('run:old', 'old', 'running', 'old-thread')
+                    old['row']['name'] = 'codex/example/old'
+                    page['items'].append(old)
             elif number == 2:
                 assert value['cursor'] == cursor
                 page.update(revision='1', stale=True, complete=False, next_cursor=str(uuid.UUID(int=301)))
                 if case == 'neighbours':
                     page.update(window_limit=48)
+                if case == 'metadata':
+                    page.update(no_appends=True)
+            elif case in ('metadata', 'unhinted') and number in (3, 4):
+                assert value['cursor'] == str(uuid.UUID(int=298 + number))
+                page.update(items=[row(f'other-{number}')], revision=str(number - 1),
+                            stale=True, complete=False, next_cursor=str(uuid.UUID(int=299 + number)))
+                if case == 'metadata' and number == 3:
+                    page.update(no_appends=True)
             elif number == 3 and case == 'neighbours':
                 assert value['cursor'] == str(uuid.UUID(int=301))
                 assert value['window']['names'] == ['codex/example/previous']
@@ -350,11 +362,13 @@ def desktop_request():
                 page.update(items=[row(f'other-{number}')], revision=str(number - 2),
                             stale=True, complete=False, next_cursor=str(uuid.UUID(int=299 + number)))
             else:
-                token = {'retry': 303, 'neighbours': 304}.get(case, 301)
+                token = {'retry': 303, 'neighbours': 304, 'metadata': 303, 'unhinted': 303}.get(case, 301)
                 assert value['cursor'] == str(uuid.UUID(int=token)) and 'window' not in value
                 (root / 'tail-started').touch()
                 wait(root / 'release-tail')
                 page.update(items=[row('last')], revision='2', stale=True, complete=False)
+                if case in ('metadata', 'unhinted'):
+                    page.update(revision='3')
                 if case == 'updated':
                     page['items'].append(resumed('run:launch', 'launch', 'paused'))
         if config.get('progressive'):
@@ -472,7 +486,17 @@ def desktop_request():
             if case == 'unverified':
                 start['row'].update(process_state='unverified')
             page.update(through_revision='1', revision='1', items=[start])
-            if case in ('git', 'activity', 'collision', 'retry', 'prefix-mismatch', 'short-prefix'):
+            if case in ('metadata', 'unhinted'):
+                # The two Git snapshots concern the row on the first page.
+                head = min(3, int((root / 'page-number').read_text()) - 1)
+                items = []
+                for rev, git in enumerate(('unavailable', 'not_repo'), 1):
+                    old = resumed('run:old', 'old', 'running', 'old-thread')
+                    old['row'].update(name='codex/example/old', git_metadata_state=git)
+                    items.append(dict(old, op='upsert', revision=str(rev)))
+                items.append(dict(start, revision='3'))
+                page.update(through_revision=str(head), revision=str(head), items=items[:head])
+            elif case in ('git', 'activity', 'collision', 'retry', 'prefix-mismatch', 'short-prefix'):
                 old = dict(start, row=dict(start['row'], git_metadata_state='unavailable'))
                 start.update(revision='2')
                 start['row'].update(git_metadata_state='not_repo')

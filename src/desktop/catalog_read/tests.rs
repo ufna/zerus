@@ -3,6 +3,7 @@ use crate::desktop::store::Location;
 use zerus_watch_protocol::CatalogItem;
 
 struct Fixture {
+    computer: &'static str,
     _temp: tempfile::TempDir,
     store: Store,
     feed: feed::Broker,
@@ -11,6 +12,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(rows: usize) -> Self {
+        Self::for_computer(rows, "peer")
+    }
+    fn for_computer(rows: usize, computer: &'static str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let location = Location {
             root: temp.path().canonicalize().unwrap().join("state/desktop"),
@@ -22,6 +26,7 @@ impl Fixture {
         let mut feed = feed::Broker::new(&epoch);
         let producer = feed.open(Some(&json!({"abi":feed::ABI,"producer":uuid::Uuid::new_v4().to_string(),"mode":"display_only"}))).unwrap();
         let mut fixture = Self {
+            computer,
             _temp: temp,
             store,
             feed,
@@ -34,7 +39,7 @@ impl Fixture {
     fn replace(&mut self, rows: usize, generation: u64) {
         let pages = rows.div_ceil(128).max(1);
         self.apply(feed::Packet::LegacyBegin {
-            computer: "peer".into(),
+            computer: self.computer.into(),
             generation,
             metadata: json!({"machine_id":"example-machine"}),
             rows,
@@ -45,14 +50,14 @@ impl Fixture {
                 .map(item)
                 .collect();
             self.apply(feed::Packet::LegacyPage {
-                computer: "peer".into(),
+                computer: self.computer.into(),
                 generation,
                 index,
                 items,
             });
         }
         self.apply(feed::Packet::LegacyComplete {
-            computer: "peer".into(),
+            computer: self.computer.into(),
             generation,
         });
     }
@@ -66,7 +71,7 @@ impl Fixture {
             &self.store,
             &self.feed,
             &self.epoch,
-            &query("catalog_page", "peer", cursor),
+            &query("catalog_page", self.computer, cursor),
             now,
         )
     }
@@ -308,10 +313,13 @@ fn encoded_output_and_corrupt_row_failures_release_the_walk() {
 
 impl Fixture {
     fn watch(rows: usize) -> (Self, u64) {
+        Self::watch_for(rows, "peer")
+    }
+    fn watch_for(rows: usize, computer: &'static str) -> (Self, u64) {
         use zerus_watch_protocol::{Body, Frame, Hello, Limits, Snapshot};
-        let mut f = Self::new(0);
+        let mut f = Self::for_computer(0, computer);
         f.apply(feed::Packet::Watch {
-            computer: "peer".into(),
+            computer: computer.into(),
             generation: 2,
             frame: Box::new(Frame {
                 v: 1,
@@ -331,7 +339,7 @@ impl Fixture {
         let pages = rows.div_ceil(128).max(1);
         for p in 0..pages {
             f.apply(feed::Packet::Watch {
-                computer: "peer".into(),
+                computer: computer.into(),
                 generation: 2,
                 frame: Box::new(Frame {
                     v: 1,
@@ -377,7 +385,7 @@ impl Fixture {
                 &mut self.store,
                 &self.producer,
                 &feed::Packet::Watch {
-                    computer: "peer".into(),
+                    computer: self.computer.into(),
                     generation: 2,
                     frame: Box::new(Frame {
                         v: 1,
@@ -408,12 +416,49 @@ impl Fixture {
         cursor: Option<&str>,
         now: Instant,
     ) -> Value {
-        let q = json!({"request_id":uuid::Uuid::new_v4().to_string(),"op":"catalog_changes","computer":"peer",
+        let q = json!({"request_id":uuid::Uuid::new_v4().to_string(),"op":"catalog_changes","computer":self.computer,
             "epoch":mark["epoch"],"incarnation":mark["incarnation"],"generation":mark["generation"],"projection":mark["projection"],
             "since_revision":since,"cursor":cursor});
         reader.at(&self.store, &self.feed, &self.epoch, &q, now)
     }
 }
+#[test]
+fn local_baseline_distinguishes_updates_from_rows_after_its_fence() {
+    for computer in ["", "peer"] {
+        let (mut f, seq) = Fixture::watch_for(900, computer);
+        let mut reader = Reader::default();
+        let now = Instant::now();
+        let first = f.read(&mut reader, None, now);
+        assert!(first.get("no_appends").is_none());
+        let mut cursor = token(&first);
+        let mut old = item(0);
+        for (i, state) in ["unavailable", "not_repo"].into_iter().enumerate() {
+            old.row["git_metadata_state"] = json!(state);
+            f.delta(seq + i as u64, i as i64 + 1, vec![old.clone()], vec![]);
+            for _ in 0..2 {
+                let page = f.read(&mut reader, Some(&cursor), now);
+                assert_eq!(page["no_appends"] == true, computer.is_empty());
+                assert_eq!(page["revision"], (i + 1).to_string());
+                assert_eq!(page["start_revision"], "0");
+                cursor = token(&page);
+            }
+        }
+        f.delta(seq + 2, 3, vec![item(900)], vec![]);
+        for _ in 0..2 {
+            let page = f.read(&mut reader, Some(&cursor), now);
+            assert!(page.get("no_appends").is_none());
+            assert_eq!(page["revision"], "3");
+            cursor = token(&page);
+        }
+        let last = f.read(&mut reader, Some(&cursor), now);
+        assert!(last["next_cursor"].is_null());
+        assert_eq!(last["items"].as_array().unwrap().len(), 4);
+        let changes = f.changes(&mut reader, &first, "0", None, now);
+        assert_eq!(changes["items"].as_array().unwrap().len(), 3);
+        assert_eq!(changes["items"][2]["key"], item(900).key);
+    }
+}
+
 #[test]
 fn large_baseline_keeps_first_watermark_and_busy_hints_need_only_one_change_page() {
     let (mut f, seq) = Fixture::watch(20_000);
