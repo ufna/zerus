@@ -1,33 +1,39 @@
-import { For, Show, batch, createContext, createEffect, createMemo, onCleanup, useContext } from "solid-js";
+import { For, Show, batch, createComputed, createContext, createEffect, createMemo, createSignal, on, onCleanup, onMount, useContext } from "solid-js";
 import type { ComposerView, WaitingMessage } from "../../types";
 import { composer } from "../../store/composer";
 import { draftKey } from "../../store/draftKeys";
 import { now, selected, subagentOpen, setSubagentOpen, setDetailTab } from "../../store/ui";
+import { pageHidden } from "../../store/visibility";
+import { motionReduced } from "../motion";
 import { tr } from "../../i18n";
 import { Icon } from "../lib/icons";
 import { clockOf, dayMonth, zonedTimeOf } from "../lib/dates";
 import { terminalWait, type Session } from "./types";
-import { QUEUED_ORIGINAL_LIMIT, requestQueuedOriginalJump, sameQueueSelection, type QueuedOriginal, type QueuedOriginalJump } from "./queued-original-navigation";
+import { QUEUED_ORIGINAL_LIMIT, requestQueuedOriginalJump, sameQueueSelection, type QueuedOriginal, type QueuedOriginalJump, type QueueSelection } from "./queued-original-navigation";
 
 type IndexRow = { original: QueuedOriginal; text: string; at?: Date; state: WaitingMessage["state"] | "terminal" | "earlier" | "new-turn" };
 
 export const queuedDate = (at?: number) =>
   at !== undefined && at > 0 && at < 253_402_300_800 ? new Date(at * 1000) : undefined;
 
-/** A bounded projection of the current native view, never retained delivery state. */
-export function inspectorQueueRows(session: Session | undefined, view: ComposerView | null | undefined,
-  waiting: readonly WaitingMessage[], opening: boolean, child: string | undefined): IndexRow[] {
+function queueSelection(session: Session | undefined, view: ComposerView | null | undefined,
+  opening: boolean, child: string | undefined): QueueSelection | undefined {
   if (!session || session.archiveId || session.state === "archived" || !session.runId || !session.conversationId
-    || !view?.loaded || opening || child || view.subagent) return [];
+    || !view?.loaded || opening || child || view.subagent) return;
   const key = draftKey({ computer: session.computer, key: session.catalogKey, name: session.name,
     session_id: session.sessionId ?? null, archive_id: null });
-  if (view.key !== key) return [];
+  if (view.key !== key) return;
+  return { sessionKey: session.key, draftKey: key, handle: view.handle,
+    runId: session.runId, conversationId: session.conversationId };
+}
+
+/** A bounded projection of the current native view, never retained delivery state. */
+function inspectorQueueRows(session: Session, selection: QueueSelection, waiting: readonly WaitingMessage[]): IndexRow[] {
   const bounded = waiting.slice(0, QUEUED_ORIGINAL_LIMIT);
   const held = terminalWait(session, bounded[0]);
   return bounded.filter(row => !!row.request_id && !row.target_changed && row.run_id === session.runId
     && row.conversation_id === session.conversationId && bounded.filter(other => other.request_id === row.request_id).length === 1)
-    .map(row => ({ original: { sessionKey: session.key, draftKey: key, handle: view.handle,
-      runId: session.runId!, conversationId: session.conversationId!, requestId: row.request_id },
+    .map(row => ({ original: { ...selection, requestId: row.request_id },
       text: row.text ?? row.preview, at: queuedDate(row.queued_at),
       state: held && row === bounded[0] ? "terminal"
         : held && row.state === "waiting" ? "earlier"
@@ -40,13 +46,17 @@ const stateLabel = (state: IndexRow["state"]) => state === "terminal" ? tr("Wait
 
 /** One selection and navigation guard for the Activity and inspector shortcuts. */
 export function createQueueIndex(previewing: () => boolean) {
+  const selection = createMemo(() => queueSelection(selected(), composer.view(), composer.opening(), subagentOpen()),
+    undefined, { equals: (a, b) => b ? sameQueueSelection(a, b) : !a });
   // Keep the focused row mounted through draft edits and unrelated view refreshes.
   const rows = createMemo<IndexRow[]>((previous) => {
-    const next = inspectorQueueRows(selected(), composer.view(), composer.waitingMessages(), composer.opening(), subagentOpen());
+    const scope = selection(), session = selected();
+    if (!scope || !session) return [];
+    const next = inspectorQueueRows(session, scope, composer.waitingMessages());
     return next.map(row => previous.find(old => old.original.requestId === row.original.requestId
       && sameQueueSelection(old.original, row.original) && old.state === row.state
       && old.text === row.text && old.at?.getTime() === row.at?.getTime()) ?? row);
-  }, []);
+  }, [], { equals: (a, b) => a.length === b.length && a.every((row, i) => row === b[i]) });
   let jump: QueuedOriginalJump | undefined;
   const current = (original: QueuedOriginal) => !previewing() && rows().some(row => row.original.requestId === original.requestId
     && sameQueueSelection(row.original, original));
@@ -81,7 +91,7 @@ export function createQueueIndex(previewing: () => boolean) {
   const since = () => { const stamp = oldestTime(); return stamp && tr("since %1", stamp); };
   const paused = () => rows()[0]?.state === "failed" || rows()[0]?.state === "unknown";
   const attention = () => paused() || rows()[0]?.state === "terminal";
-  return { rows, open, previewing, oldestTime, since, time, paused, attention };
+  return { rows, selection, open, previewing, oldestTime, since, time, paused, attention };
 }
 
 export const QueueIndex = createContext<ReturnType<typeof createQueueIndex>>();
@@ -101,42 +111,95 @@ export function ActivityQueueSummary() {
   }</Show>;
 }
 
+// Keep only the disappearing rows for a short visual transition. Counts,
+// navigation and accessible list membership always use the live originals.
+function queueMotion(queue: ReturnType<typeof createQueueIndex>) {
+  type Slot = { original: QueuedOriginal; entering: boolean };
+  const [shown, setShown] = createSignal<Slot[]>([]);
+  const enabled = createMemo(() => !motionReduced() && !pageHidden());
+  createComputed(on([queue.rows, queue.selection, enabled], ([rows, scope, animate], previous) => {
+    const continuous = !!scope && sameQueueSelection(previous?.[1], scope);
+    const moving = continuous && animate && !!previous?.[2];
+    const before = continuous ? shown() : [];
+    const next = rows.map(({ original }) =>
+      before.find(slot => slot.original.requestId === original.requestId) ?? { original, entering: moving });
+    if (moving) {
+      let exits = 0;
+      before.forEach((slot, i) => {
+        if (exits < QUEUED_ORIGINAL_LIMIT && !next.includes(slot)) {
+          next.splice(i, 0, slot);
+          exits++;
+        }
+      });
+    }
+    setShown(next);
+  }));
+  function present(slot: Slot) {
+    const [opening, setOpening] = createSignal(slot.entering);
+    const position = createMemo(() => queue.rows().findIndex(row => row.original.requestId === slot.original.requestId));
+    const leaving = () => position() < 0;
+    // The slot survives delivery state changes, including during an entrance.
+    const row = createMemo<IndexRow>(last => queue.rows()[position()] ?? last);
+    onMount(() => {
+      if (!opening()) return;
+      let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => setOpening(false)); });
+      onCleanup(() => cancelAnimationFrame(frame));
+    });
+    createEffect(() => {
+      if (!leaving()) return;
+      const timer = setTimeout(() => setShown(list => list.filter(item => item !== slot)), 200);
+      onCleanup(() => clearTimeout(timer));
+    });
+    return { row, position, leaving, collapsed: () => leaving() || (opening() && enabled()) };
+  }
+  return { shown, present };
+}
+
 export function InspectorQueue() {
   const queue = useContext(QueueIndex)!;
   const rows = queue.rows;
-  return <Show when={rows().length}>
-    <section class="icard queue-index" data-queue-index aria-label={tr("Queued in Zerus")}>
+  const motion = queueMotion(queue);
+  const empty = () => queue.selection() ? tr("Empty") : composer.opening() ? tr("Loading…") : tr("Unavailable");
+  return (
+    <section class="icard queue-index" data-queue-index aria-label={tr("Zerus queue")}>
       <header class="icard-head">
-        <span class="icard-title">{tr("Queued in Zerus")}</span><strong>{rows().length}</strong>
-        <Show when={queue.since()}>{since => <span class="queue-since">{since()}</span>}</Show>
+        <span class="icard-title">{tr("Zerus queue")}</span>
+        <Show when={queue.selection()}><strong>{rows().length}</strong></Show>
+        <Show when={rows().length ? queue.since() : empty()}>{label => <span class="queue-since">{label()}</span>}</Show>
       </header>
       <ol>
-        <For each={rows()}>{(row, index) => {
-          const text = () => row.text || tr("Message with files");
-          const attention = () => index() === 0 && queue.attention();
-          const state = () => stateLabel(row.state);
-          const action = () => attention() && queue.paused() ? tr("Review first message") : tr("Show in Activity");
-          const stamp = () => row.at && queue.time(row.at);
-          return <li data-queue-request={row.original.requestId}>
-            <button type="button" class="queue-index-row" classList={{ attention: attention() }} disabled={queue.previewing()}
-              title={action()} aria-label={[`${index() + 1}`, state(), stamp(), action(), text()].filter(Boolean).join(" — ")}
-              onClick={() => queue.open(row.original)}>
-              <span class="queue-index-number">{index() + 1}</span>
-              <span class="queue-index-meta">
-                <span class="queue-index-state"><Show when={attention()}><Icon name="circle-alert" size={14} /></Show>{state()}</span>
-                <Show when={row.at}>{at =>
-                  <time dateTime={at().toISOString()} title={zonedTimeOf(at())}>{stamp()}</time>
-                }</Show>
-              </span>
-              <span class="queue-index-link">
-                <Show when={attention() && queue.paused()}><span>{action()}</span></Show>
-                <Icon name="arrow-up-right" size={14} />
-              </span>
-              <span class="irow-val">{text()}</span>
-            </button>
+        <For each={motion.shown()}>{slot => {
+          const { row, leaving, position, collapsed } = motion.present(slot);
+          const number = createMemo<number>(last => leaving() ? last : position() + 1, 0);
+          const text = () => row().text || tr("Message with files");
+          const review = () => number() === 1 && (row().state === "failed" || row().state === "unknown");
+          const attention = () => review() || (number() === 1 && row().state === "terminal");
+          const state = () => stateLabel(row().state);
+          const action = () => review() ? tr("Review first message") : tr("Show in Activity");
+          const stamp = () => { const at = row().at; return at && queue.time(at); };
+          return <li data-queue-request={leaving() ? undefined : slot.original.requestId}
+            classList={{ collapsed: collapsed() }} aria-hidden={leaving() || undefined} inert={leaving()}>
+            <div class="queue-index-clip">
+              <button type="button" class="queue-index-row" classList={{ attention: attention() }} disabled={leaving() || queue.previewing()}
+                title={action()} aria-label={[`${number()}`, state(), stamp(), action(), text()].filter(Boolean).join(" — ")}
+                onClick={() => queue.open(slot.original)}>
+                <span class="queue-index-number">{number()}</span>
+                <span class="queue-index-meta">
+                  <span class="queue-index-state"><Show when={attention()}><Icon name="circle-alert" size={14} /></Show>{state()}</span>
+                  <Show when={row().at}>{at =>
+                    <time dateTime={at().toISOString()} title={zonedTimeOf(at())}>{stamp()}</time>
+                  }</Show>
+                </span>
+                <span class="queue-index-link">
+                  <Show when={review()}><span>{action()}</span></Show>
+                  <Icon name="arrow-up-right" size={14} />
+                </span>
+                <span class="irow-val">{text()}</span>
+              </button>
+            </div>
           </li>;
         }}</For>
       </ol>
     </section>
-  </Show>;
+  );
 }

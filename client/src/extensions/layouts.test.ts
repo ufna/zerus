@@ -20,7 +20,7 @@ afterEach(async () => {
 
 it("preserves native ordering until explicitly grouped, including when grouping by the suggested list", async () => {
   expect(defaultLaunchers).toEqual([...providerPresentations.map(entry => entry.id), "grok"]);
-  expect(builtinPlan).toEqual(["loops", "main", "goal", "plan", "agents"]);
+  expect(builtinPlan).toEqual(["main", "loops", "goal", "plan", "agents"]);
   expect(defaultPlan).toEqual([...builtinPlan, "package-progress", "package-subagents", "package-activity", "package-groups"]);
   expect(Object.isFrozen(defaultLaunchers)).toBe(true);
   expect(Object.isFrozen(defaultPlan)).toBe(true);

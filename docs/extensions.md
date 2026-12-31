@@ -886,7 +886,9 @@ switches.
   providers follow the known ones, with Run shell last. Opening one dialog
   captures its order and visibility together. Revealing hidden agents keeps
   that order. Explicit targets, task launches and retries use the original list.
-- **Plan & agents** keeps the message queue at the top. The main agent and
+- **Plan & agents** starts with **Main agent** and **Zerus queue** by default.
+  The queue stays directly below Main agent in custom layouts, even when
+  the queue is empty or Main agent is collapsed. The main agent and
   subagents remain available. Claude loops, the goal and the agent's task
   plan can be switched off individually. The host supplies goal and plan
   projections on demand. Reordering preserves the mounted cards and their

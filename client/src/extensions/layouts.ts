@@ -7,13 +7,12 @@ import type { LauncherId } from "./providerVisibility";
 
 export type LayoutKind = "launchers" | "plan";
 
-// The queue stays outside the ordered list. Main and Subagents are
+// The queue follows Main without a separate saved ID. Main and Subagents are
 // always available. Package positions are fixed host slots, never IDs
 // supplied by a manifest.
 const builtinCards = {
-  // Keep the original position and switch in saved layouts and portable profiles.
-  loops: { label: () => tr("Scheduled tasks"), icon: "clock", owner: "session.claude-loops" },
   main: { label: () => tr("Main agent"), icon: "bot", owner: null },
+  loops: { label: () => tr("Scheduled tasks"), icon: "clock", owner: "session.claude-loops" },
   goal: { label: () => tr("Goal"), icon: "circle-dot", owner: "session.goal" },
   plan: { label: () => tr("Tasks"), icon: "list-todo", owner: "session.plan" },
   agents: { label: () => tr("Subagents"), icon: "users", owner: null },

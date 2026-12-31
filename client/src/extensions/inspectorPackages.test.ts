@@ -122,12 +122,12 @@ it("shares the reader, manages card order across revocation and preserves dorman
   await change([inactive]);
   expect(sources()[children]).toEqual([]);
   expect(parts()).toEqual(builtinPlan);
-  await moveUp("main");
-  expect(planOrder()).toEqual(["main", "loops", "goal", "plan", progress, "agents", breakdown, grouped, children]);
+  await moveUp("loops");
+  expect(planOrder()).toEqual(["loops", "main", "goal", "plan", progress, "agents", breakdown, grouped, children]);
   await change([windowCounts]);
-  expect(parts()).toEqual(["main", "loops", "goal", "plan", "agents", breakdown]);
+  expect(parts()).toEqual(["loops", "main", "goal", "plan", "agents", breakdown]);
   await change([custom]);
-  expect(parts()).toEqual(["main", "loops", "goal", "plan", "agents", grouped]);
+  expect(parts()).toEqual(["loops", "main", "goal", "plan", "agents", grouped]);
   await change([a, windowCounts, custom]);
   expect(parts()).toEqual(planOrder());
   expect(ipc.listen).toHaveBeenCalledOnce();

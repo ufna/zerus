@@ -3777,7 +3777,9 @@ views identify one original, it counts once. Delivered messages and their
 files remain in Activity.
 
 The Activity shortcut and **Plan & agents** show the local Zerus queue
-for this run and conversation. The count includes a failed first message
+for this run and conversation. The queue stays below **Main agent** and
+shows **0** when empty. Individual messages slide in and out unless
+reduced motion is enabled. The count includes a failed first message
 that still needs review. The time shows when the oldest remaining message
 was queued, even after reordering. If a saved timestamp is missing, the
 summary omits the time. Select the shortcut to jump to the first message,

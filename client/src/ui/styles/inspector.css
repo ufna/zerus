@@ -68,13 +68,22 @@
   .advisor-picker-review p { color: var(--z-color-text-2); }
   .advisor-picker-error { margin: 0; overflow-wrap: anywhere; }
   .queue-index { container: queue-index / inline-size; }
-  .queue-index > header { padding: 8px 12px; flex-wrap: wrap; }
+  .queue-index > header { padding: 8px 12px; }
+  .queue-index .icard-title { flex: none; max-width: 55%; }
   .queue-index .queue-since { margin-inline-start: auto; font-size: var(--fs-sm); color: var(--z-color-muted); }
-  .queue-index ol { padding: 0 5px 5px; }
-  .queue-index li + li { border-top: 1px solid var(--z-color-divider); }
+  .queue-index ol { padding-inline: 5px; }
+  /* Explicit zero minimum lets WebKit remeasure wrapped previews when the inspector resizes. */
+  .queue-index li { display: grid; grid-template-rows: minmax(0, 1fr); opacity: 1; }
+  .queue-index li.collapsed { grid-template-rows: minmax(0, 0fr); opacity: 0; pointer-events: none; }
+  .queue-index-clip { min-width: 0; min-height: 0; overflow: hidden; }
+  .queue-index li + li .queue-index-clip { box-shadow: inset 0 1px var(--z-color-divider); }
+  .queue-index-row:focus-visible { outline-offset: -2px; }
+  :root:not([data-reduce-motion="1"]):not([data-page-hidden="1"]) .queue-index li {
+    transition: grid-template-rows 180ms var(--ease), opacity 150ms var(--ease);
+  }
   .queue-index-row {
     display: grid; width: 100%; grid-template-columns: 2em minmax(0, 1fr) auto; gap: 4px 8px;
-    padding: 9px 7px; text-align: left; align-items: start; color: var(--z-color-text-2);
+    margin-bottom: 4px; padding: 9px 7px; text-align: left; align-items: start; color: var(--z-color-text-2);
     border-radius: var(--z-radius-lg); transition: background var(--z-motion-fast);
   }
   .queue-index-number {
@@ -95,7 +104,7 @@
   .queue-index-row.attention .queue-index-link { color: var(--z-color-accent); font-weight: 600; }
   .queue-index-row:not(:disabled):is(:hover, :focus-visible) { background: var(--z-color-hover); }
   .queue-index-row:not(:disabled):is(:hover, :focus-visible) .queue-index-link { color: var(--z-color-accent); }
-  .queue-index-row:disabled { cursor: default; opacity: .7; }
+  .queue-index li:not(.collapsed) .queue-index-row:disabled { cursor: default; opacity: .7; }
   @container queue-index (max-width: 32em) {
     .queue-index-link span { display: none; }
   }
