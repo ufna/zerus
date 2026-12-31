@@ -1,0 +1,98 @@
+# Let a team work through a build
+
+Use the [private Linux operator](control.md) with a reviewed team,
+sessions and folders. You can leave a queue running from one terminal.
+
+* For a Free stream use `control.py watch`. You can still add urgent
+  work and inspect progress. This stops for a build or a person.
+* For **one upcoming build** use [auto.py](auto.py) instead. You decide
+  once what the team may build during a particular attempt. It can run
+  assignments, measure that build and continue the queue after a pass.
+  A subsequent build or Git decision returns control to you.
+
+Both modes use the installation's existing authority. They may drive **all**
+approved tasks in the team. The extra build decision covers only the named
+attempt. Run one coordinator and keep the verified kit unchanged. Closing
+the terminal can interrupt an operation. Neither command installs a
+background service or changes the desktop registry.
+
+## Set a boundary for the build
+
+Use a team with an approved phase, a pipeline containing Build and a
+[recipe](runner.md) that you wrote or reviewed outside the checkout.
+Choose an absolute operator path, checkout, full HEAD commit ID, recipe
+path, task number, attempt and a deadline within the installation grant.
+Check every command, tool and test map yourself. Keep the output of the
+planning command private. It contains paths and task text.
+
+The following example allows tests of changes to **answer.h**. The worker
+may edit it after you review the rule. Other files, including uncommitted
+work belonging to another task, come from the pinned commit. Only use
+this with trusted inputs. The build can execute code in the selected
+files and the approved checkout in the [runner sandbox](runner.md).
+Review pre-existing edits in the allowed files. The tool cannot tell
+which person wrote an edit. If another task can write the same file,
+use a separate working copy.
+
+```bash
+tool=examples/whitewh/auto.py
+deadline=$(date -d '+10 minutes' +%s)
+args=(--operator "$OPERATOR" --repo "$REPO" --head "$HEAD_ID"
+      --recipe "$RECIPE" --task 1 --attempt 1 --until "$deadline"
+      --base "$HEAD_ID" --path answer.h
+      --build-file "$PRIVATE_FOLDER/build-1-1")
+python3 -IB "$tool" plan "${args[@]}"
+```
+
+* Use a repeated `--path` for several files or a directory with a trailing
+  slash. The [selection rules](selection.md) reject an empty overlay or
+  ambiguous inputs. Every eligible tracked path needs a test mapping.
+  To measure committed changes alone, use `--base "$BASE_ID"` with no
+  working paths and an earlier commit.
+* Replace `--base` and all paths with `--full` for a fresh full run of
+  the exact committed source. A pipeline requiring Land needs this mode.
+  If a worker will commit a new revision, wait for that revision before
+  preparing its build. No decision follows a moving branch.
+* Optionally add `--pool "$POOL" --slots 2 --wait 60` to the array before
+  review to [share local capacity](runner.md) with other operators.
+  No grant or installation lease is held during the wait.
+
+Check the installation and generation, task, pipeline, exact recipe
+digest, eligible paths, build capacity and deadline. To proceed, set
+`REVIEWED_SHA256` to the approved `scopeSha256`. Keep the same array.
+
+```bash
+python3 -IB "$tool" watch "${args[@]}" --scope "$REVIEWED_SHA256"
+```
+
+## Read the result and recover
+
+Read `session.stop` even on exit code zero. `done` means the workflow
+completed. `gate` means an operator decision remains. An open Free
+queue continues waiting for work. A held task, draft, pause, signal,
+expiry or deadline can also stop the watch. `measured` indicates whether
+this invocation reached a build result. Check `build.status` for
+`applied` and `build.verdict` for `pass`. A failed build stops this
+watch after recording the verdict. The normal workflow may request a
+correction. A new attempt needs a new build decision.
+
+The operator rechecks the proposal after the worker finishes and before
+admission, including after any resource wait. The deadline limits new
+work. Already admitted session calls and tests can finish later.
+A changed plan, changed HEAD, a missing tool, a different gate or a
+different recipe cannot silently widen the decision. A measured pass
+identifies the snapshot the runner tested. Subsequent edits need another
+check.
+
+After interruption, inspect [control status and audit](control.md) and
+the [recorded build](runner.md) first. Use a new `--build-file` in the
+operator's private parent directory. Before reservation, the tool
+saves the original ticket there with owner-only permissions. Keep it
+private even if the team has moved on. Use it with `runner.py status`
+or `runner.py recover` after a lost reply. The file alone does not mean
+that a build started. The runner records the original
+ticket before starting project code. No second measurement is allowed
+under that ticket. An unanswered request is never permission to retry
+an effect. If a pass was applied and the watch stopped, continue with
+`control.py watch`. A [local Git update](publication.md) always has its
+own review and cannot be performed by this command.

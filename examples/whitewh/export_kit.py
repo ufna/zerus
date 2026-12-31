@@ -33,6 +33,8 @@ FILES = [
         "runner.py", "runner_sandbox.py", "runner.md", "test_runner.py",
         "integration.py", "test_integration.py", "publication.md",
         "control.py", "test_control.py", "control.md",
+        "selection.py", "test_selection.py", "selection.md",
+        "auto.py", "test_auto.py", "auto.md",
     )),
 ]
 MODULE = "examples/whitewh/whitewh.py"

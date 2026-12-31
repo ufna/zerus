@@ -14,7 +14,8 @@ For a complete command-line workflow from the extracted kit, start a
 [private source operator](examples/whitewh/control.md). Keep this
 installation separate from the desktop installation. A local Git release
 can require a [confirmed branch update](examples/whitewh/publication.md)
-before the task is accepted.
+before the task is accepted. A [foreground watch](examples/whitewh/auto.md)
+can drive approved work and measure one named attempt on Linux.
 
 Select **examples/whitewh/whitewh.py** in **Settings → Extensions → My
 extensions → Local providers → Add provider**. It is the only file to

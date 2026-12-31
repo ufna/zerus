@@ -77,6 +77,10 @@ private installation without desktop registry access.
   on a dedicated local branch. Verify that Lead alone leaves the task open.
   Test a changed tip, an unanswered Git commit and rollback of the
   provider generation. A fresh review cannot reuse an old landing ticket.
+* [Watch an approved attempt](../examples/whitewh/auto.md) and check that
+  a pool wait allows revocation. Include a second changed file inside
+  the allowed set during that wait and check there is no reservation.
+  Confirm the controller cannot run a second attempt under one approval.
 
 These are separately exercised behaviors. They do not prove unattended
 orchestration across computers.
