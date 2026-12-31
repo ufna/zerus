@@ -17,6 +17,14 @@ const ROSTER_LIMIT: usize = 8192;
 pub struct InheritedLock(File);
 
 impl InheritedLock {
+    /// Reject an unsupported descriptor range before committing an admission.
+    /// The actual spawn still measures the descriptor set again.
+    pub fn check_inheritance() -> io::Result<()> {
+        // The sender lock, child stdio and exec status pipes still need
+        // descriptors. Admission runs before the standard streams exist.
+        descriptor_capacity(12).map(|_| ())
+    }
+
     /// Nonblocking exclusive acquisition. The supplied file must already have
     /// host-verified ownership, permissions, identity and durable ticket binding.
     /// Recovery must open the exact existing file, never create a missing one.
@@ -71,6 +79,10 @@ impl AsRawFd for InheritedLock {
 // Intentionally no Drop impl / LOCK_UN: a child may still own the same flock.
 
 fn descriptor_bound() -> io::Result<i32> {
+    descriptor_capacity(0)
+}
+
+fn descriptor_capacity(headroom: usize) -> io::Result<i32> {
     let mut limit = std::mem::MaybeUninit::<libc::rlimit>::uninit();
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
@@ -81,17 +93,18 @@ fn descriptor_bound() -> io::Result<i32> {
     }
     // A descriptor opened before a soft-limit reduction can be above that
     // limit. Inspect only this process, with a bounded roster, before forking.
-    let highest = highest_descriptor()?;
+    let (highest, count) = descriptor_roster()?;
     let end = (limit as i32).max(highest + 1);
-    if end > FD_LIMIT {
+    if end > FD_LIMIT || (headroom != 0 && count + headroom > ROSTER_LIMIT.min(limit as usize)) {
         return Err(io::Error::from(io::ErrorKind::Unsupported));
     }
     Ok(end)
 }
 
 #[cfg(target_os = "linux")]
-fn highest_descriptor() -> io::Result<i32> {
+fn descriptor_roster() -> io::Result<(i32, usize)> {
     let mut highest = 2;
+    let mut total = 0;
     for (count, entry) in std::fs::read_dir("/proc/self/fd")?.enumerate() {
         if count == ROSTER_LIMIT {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
@@ -105,12 +118,13 @@ fn highest_descriptor() -> io::Result<i32> {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
         highest = highest.max(fd);
+        total = count + 1;
     }
-    Ok(highest)
+    Ok((highest, total))
 }
 
 #[cfg(target_os = "macos")]
-fn highest_descriptor() -> io::Result<i32> {
+fn descriptor_roster() -> io::Result<(i32, usize)> {
     let mut entries = vec![
         libc::proc_fdinfo {
             proc_fd: 0,
@@ -139,7 +153,7 @@ fn highest_descriptor() -> io::Result<i32> {
         }
         highest = highest.max(entry.proc_fd);
     }
-    Ok(highest)
+    Ok((highest, used as usize / width))
 }
 
 /// Isolated exchanges have no lock or capability to pass through exec.

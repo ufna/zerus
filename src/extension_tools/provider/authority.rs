@@ -156,12 +156,42 @@ fn latest(db: &Connection, machine: &str, package: &str, project: &str) -> Resul
 }
 
 pub(super) fn authorize(
-    db: &Connection,
+    db: &mut Connection,
+    state: &Path,
     machine: &str,
     bytes: &[u8],
-    gate: &mut crate::session_control::Admission<'_>,
 ) -> Result<Value> {
     let a: Approval = decode(bytes)?;
+    // Missing tables on first use and missing proofs both fall through to
+    // normal admission. Only a committed receipt can clear a prior claim.
+    let _ = attachment::recover(db, state, machine, &a);
+    let mut gate = crate::session_control::Admission::new(state);
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| "busy")?;
+    let report = enroll(&tx, machine, a, &mut gate)?;
+    tx.commit().map_err(|_| "unknown")?;
+    Ok(report)
+}
+
+pub(super) fn after_revoke(db: &Connection, state: &Path, machine: &str, grant: &str) {
+    // Receipt repair cannot delay the actual fence or undo a revocation.
+    // Result-only grants have no delegation.
+    if let Ok(root) = db.query_row(
+        "SELECT root FROM delegations WHERE grant_id=? AND owner_id=?",
+        params![grant, machine],
+        |r| r.get::<_, String>(0),
+    ) {
+        let _ = actions::recover_closed(db, state, machine, &root, 64);
+    }
+}
+
+fn enroll(
+    db: &Connection,
+    machine: &str,
+    a: Approval,
+    gate: &mut crate::session_control::Admission<'_>,
+) -> Result<Value> {
     let hourly = a.per_hour.unwrap_or(a.limit);
     if a.owner != machine
         || !id(machine)

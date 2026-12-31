@@ -457,7 +457,7 @@ it("rechecks custom choices, keeps failed destination reviews editable and never
   ipc.registry.mockRejectedValueOnce("destination").mockResolvedValueOnce(inventory(ready));
   review().click();
   await settle();
-  expect(group().querySelector("[role=alert]")?.textContent).toContain("selected computers and folders");
+  expect(group().querySelector("[role=alert]")?.textContent).toContain("selected computers, folders and sessions");
   const entry = providerRegistry.inventory()!.providers[0];
   const local = { agent: "codex", computer: "" } as const;
   const remote = { agent: "claude", computer: "mac", machine: mac, folder: "/example" } as const;

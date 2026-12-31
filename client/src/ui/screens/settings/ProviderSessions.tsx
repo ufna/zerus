@@ -167,6 +167,9 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
         <SessionPicker slot={slot} index={i() + 1} disabled={props.disabled || missing()} pick={pin => update(i(), { pin })} />
       </Show>
     </div>}</For>
+    <Show when={slots.some(slot => slot.reuse)}>
+      <p>{tr("Choose a session with an active conversation that has never been resumed or forked.")}</p>
+    </Show>
     <Show when={duplicate()}><p role="alert">{tr("Choose a different session for each slot.")}</p></Show>
     <Show when={loading()}><p role="status">{tr("Loading accounts…")}</p></Show>
     <Show when={readFailed()}><p role="alert">{tr("Accounts are unavailable.")}</p></Show>

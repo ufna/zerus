@@ -185,7 +185,9 @@ does not reserve the conversation exclusively. Check for other activity
 before assigning work.
 
 Teams retains control of members on active and paused teams even with
-the Teams preview turned off. A separate
+the Teams preview turned off. This includes a launch that the actor has
+submitted but has yet to bind to its roster. An interrupted launch stays
+reserved while Teams checks its original launch ID. A separate
 [parked queue transfer](../examples/team-handover/workroom.md#use-three-existing-team-members)
 can authorize members of the paused team for its exact transfer UUID and
 program digest. The owner checks that reservation on enrollment, attachment
@@ -375,6 +377,13 @@ Retain the complete private directory for recovery.
   The operator attempts all reachable owners even when one is offline.
   Success requires closure on every enrolled owner. Closing
   the Python object alone does not revoke approval.
+* The owner checks up to 64 unsettled sends after it commits a revocation.
+  When another installation requests a session, the owner checks for late
+  evidence from closed grants before considering that claim. Neither check
+  needs keys from a removed installation. A matching original receipt or
+  a proven native refusal can settle a send. If evidence is unavailable,
+  the owner keeps the claim and sends nothing. A successful check alone
+  cannot authorize a new installation.
 * After successful revocation and before removal, `host.closed_action(request_id)`
   looks up the original owner decision for a request from the current
   generation. Use the private audit's `request` UUID. The owner can settle
