@@ -90,6 +90,15 @@ class SourceArchive(unittest.TestCase):
         with patch.object(self.host, "_worker", self.worker):
             return check.recover(self.host, self.ticket)
 
+    def test_runner_and_archive_cannot_reserve_the_same_ticket(self):
+        approval = self.plan()["scopeSha256"]
+        with self.host.db:
+            self.host.db.execute("CREATE TABLE whitewh_runs(ticket TEXT PRIMARY KEY)")
+            self.host.db.execute("INSERT INTO whitewh_runs VALUES(?)", (self.ticket,))
+        with self.assertRaisesRegex(check.ReviewError, "already_reserved"):
+            self.build(approval)
+        self.assertEqual(self.status(), {"status": "missing"})
+
     def test_artifact_and_gate_bound_to_approved_scope(self):
         source_before = check.git(self.repo, "for-each-ref")
         (self.repo / "untracked").write_text("private working file")

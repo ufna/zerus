@@ -27,6 +27,11 @@ FILES = [
         "designer.js", "designer.md", "designer.py", "source_archive.py",
         "workspace.py", "workspace.md", "test_stream.py", "test_workspace.py",
         "test_designer.py", "test_source_archive.py", "test_whitewh.py",
+        "compatibility.md", "configure.py", "import_fork.py", "test_import_fork.py",
+        "roster.md", "test_roster.py", "test_operations.py",
+        "intake.py", "test_intake.py", "operator.md",
+        "runner.py", "runner_sandbox.py", "runner.md", "test_runner.py",
+        "integration.py", "test_integration.py",
     )),
 ]
 MODULE = "examples/whitewh/whitewh.py"

@@ -82,6 +82,20 @@ class Designer(unittest.TestCase):
         self.fixture = Fixture(Path(tmp.name) / "checkpoint")
         self.click = self.fixture.click
 
+    def test_paged_roster_projects_all_slots_and_assignments(self):
+        from test_roster import provider
+        import configure
+        for count in (3, 10, 16):
+            with patch.dict(globals(), whitewh=provider(count)):
+                fixture = Fixture(self.fixture.path.with_name(f"checkpoint-{count}"))
+                fixture.scope["program"] = sha256(configure.render(count)).hexdigest()
+                for n in range(1, count):
+                    fixture.click("add", f"Task {n}")
+                plan = fixture.export()
+                roles = [role["label"] for role in plan["roles"]]
+                self.assertEqual(len(roles), count)
+                self.assertEqual([task["owner"] for task in plan["tasks"]], roles[1:-1] + [roles[1]])
+
     def test_graph_spans_pages_phases_and_returned_attempts(self):
         self.click("designer")
         self.click("goal", "Publish a reference")

@@ -55,7 +55,8 @@ limit. There is no background polling. Reserve exports for actual reviews.
   compares work estimates by owner with completed stages and elapsed
   time, including waiting, from the source snapshot.
 - Choose **Add task** to append to an existing draft phase. New jobs
-  inherit the team's default pipeline and alternating worker assignment.
+  appear as **Unassigned** until the team applies its default pipeline
+  and worker role on import. Export again to inspect the assignments.
   On a draft card, change its title, minutes or prerequisite checkboxes,
   then choose **Update draft** before switching cards. Select at most
   eight earlier tasks from the same or earlier phases. **Undo** restores

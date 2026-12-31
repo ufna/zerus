@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { createStore } from "solid-js/store";
 import { providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
-import { existingRow, peerId, providerAccounts, selection, validRemoteFolder,
+import { existingRow, peerId, providerAccounts, selection, sessionOwnerLimit, validRemoteFolder,
   type Placement, type SelectedSession } from "../../../extensions/providerTargets";
 import { tr } from "../../../i18n";
 import { loadMarkCatalogs } from "../../../store/accounts";
@@ -120,13 +120,19 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     ]);
     return { options, unavailable };
   });
-  const options = createMemo(() => [
-    { value: "", label: tr("This computer") },
-    ...Array.from(peers(), ([value, peer]) => ({ value, label: peer.computer,
-      disabled: selected().some(key => key !== value && peers().get(key)?.machine === peer.machine) })),
-    ...selected().filter(key => !peers().has(key)).map(value =>
-      ({ value, label: tr("%1 (unavailable)", value.split("/")[0]), disabled: true })),
-  ]);
+  // Count existing sessions as well as launches. Replacing the sole slot
+  // on one computer can still free a place for a different computer.
+  const options = slots.map((_, index) => createMemo(() => {
+    const other = new Set(slots.filter((_, i) => i !== index).map(slot => slot.route));
+    const full = (route: string) => other.size >= sessionOwnerLimit && !other.has(route);
+    return [
+      { value: "", label: tr("This computer"), disabled: full("") },
+      ...Array.from(peers(), ([value, peer]) => ({ value, label: peer.computer,
+        disabled: full(value) || [...other].some(key => key !== value && peers().get(key)?.machine === peer.machine) })),
+      ...selected().filter(key => !peers().has(key)).map(value =>
+        ({ value, label: tr("%1 (unavailable)", value.split("/")[0]), disabled: true })),
+    ];
+  }));
   function update(i: number, patch: Partial<Slot>) {
     setSlots(i, { account: "", pin: undefined, ...patch });
     if (patch.route !== undefined) setFolders(previous => new Map([...previous].filter(([key]) => selected().includes(key))));
@@ -152,7 +158,7 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
           if (agent === "codex" || agent === "claude") update(i(), { agent });
         }} />
       <Dropdown class="field set-select" aria-label={tr("Computer for session %1", i() + 1)} disabled={props.disabled}
-        options={options()} value={slot.route} onChange={route => update(i(), { route })} />
+        options={options[i()]()} value={slot.route} onChange={route => update(i(), { route })} />
       <Show keyed when={!slot.reuse && slot.route + "/" + slot.agent + "/" + loading()}>{_identity =>
         <Dropdown class="field set-select" aria-label={tr("Account for session %1", i() + 1)}
           disabled={props.disabled || !!slot.route && !peers().has(slot.route)}

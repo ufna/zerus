@@ -15,6 +15,13 @@ import re
 import sys
 import uuid
 
+if __package__:
+    from .configure import recognized
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from configure import recognized
+    sys.path.pop(0)
+
 HERE = Path(__file__).resolve().parent
 PROGRAM = HERE / "whitewh.py"
 PAGE = dict(provider="whitewh.teams", surface="page", selection=None)
@@ -131,8 +138,13 @@ class Pages:
         team = self.view["title"].removesuffix(" / Plan")
         self.click("workflow")
         profile = self.click("profile")["rows"]
+        while "next" in self.offered:
+            check(len(profile) <= 11)
+            more = self.click("next")["rows"]
+            check(more[:3] == profile[:3])
+            profile = profile + more[3:]
         roles = [row["label"] for row in profile[3:]]
-        check(len(roles) == 4)
+        check(3 <= len(roles) <= 16 and len(set(roles)) == len(roles))
         self.click("home")
         phases = []
         for i, row in enumerate(self.click("phases")["rows"][1:], 1):
@@ -194,7 +206,8 @@ def bounded(n, lo, hi):
 
 def validate(patch):
     keys(patch, "format generation project program revision changes")
-    check(patch["format"] == FORMAT and patch["program"] == sha256(PROGRAM.read_bytes()).hexdigest(),
+    check(patch["format"] == FORMAT and type(patch["program"]) is str and
+          re.fullmatch(r"[a-f0-9]{64}", patch["program"]),
           "Unrecognized provider release")
     for field in ("generation", "project"):
         value = patch[field]
@@ -309,7 +322,9 @@ def run(args):
         sys.path.pop(0)
     check(args.operator == args.operator.resolve(strict=True), "Use the absolute canonical operator directory")
     with closing(Host(args.operator, cli="/usr/bin/false")) as host:
-        scope = identity(host, sha256(PROGRAM.read_bytes()).hexdigest())
+        program = host.db.execute("SELECT program FROM installation").fetchone()[0]
+        check(recognized(program), "Unrecognized provider release")
+        scope = identity(host, sha256(program).hexdigest())
         pages = Pages(SessionViews([host]).request)
         if args.command == "apply":
             apply_edits(pages, scope, patch, approval)

@@ -19,10 +19,10 @@ import stat
 import tempfile
 
 if __package__:
-    from .channel import ProtocolError, Worker
+    from .channel import PROGRAM_BYTES, SESSION_PROGRAM_BYTES, ProtocolError, Worker
     from .lab import opaque
 else:
-    from channel import ProtocolError, Worker
+    from channel import PROGRAM_BYTES, SESSION_PROGRAM_BYTES, ProtocolError, Worker
     from lab import opaque
 
 
@@ -36,12 +36,13 @@ CREATE TABLE IF NOT EXISTS provider_heads (
 """
 
 
-def _program(path, digest, schema):
+def _program(path, digest, schema, *, session=False):
     if type(schema) is not int or not 1 <= schema < 2**31:
         raise ProtocolError("invalid state schema")
+    limit = SESSION_PROGRAM_BYTES if session else PROGRAM_BYTES
     with Path(path).open("rb") as source:
-        code = source.read(65537)
-    if not code or len(code) > 65536 or sha256(code).hexdigest() != digest:
+        code = source.read(limit + 1)
+    if not code or len(code) > limit or sha256(code).hexdigest() != digest:
         raise ProtocolError("unapproved fixture")
     return code
 

@@ -34,26 +34,51 @@ else:
     from session_host import Host, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id, _session_identity
 
 
-# Older desktops cannot execute these records as display-only packages.
-TABLE = """CREATE TABLE IF NOT EXISTS session_packages(
+MAX_OWNERS = 4
+TARGET_COUNTS = tuple(str(n) for n in range(1, channel.SESSION_TARGETS + 1))
+
+
+def _table(program_bytes, targets):
+    return f"""CREATE TABLE IF NOT EXISTS session_packages(
     id TEXT PRIMARY KEY, name TEXT NOT NULL, installation TEXT UNIQUE NOT NULL,
-    digest TEXT NOT NULL, program BLOB NOT NULL CHECK(length(program)<=65536),
-    targets INTEGER NOT NULL CHECK(targets BETWEEN 1 AND 4), owner_generation TEXT)"""
+    digest TEXT NOT NULL, program BLOB NOT NULL CHECK(length(program)<={program_bytes}),
+    targets INTEGER NOT NULL CHECK(targets BETWEEN 1 AND {targets}), owner_generation TEXT)"""
+
+
+# The shared display registry keeps its existing schema and version.
+TABLE = _table(channel.SESSION_PROGRAM_BYTES, channel.SESSION_TARGETS)
 PHASES = {"active": "active", "closing": "closing", "enrolling": "enrolling",
           "expired": "expired", "revoked": "ended", "removed": "ended"}
 
 
-def _header(source):
-    line = source.partition("\n")[0]
-    _check(line.startswith(desktop.HEADER) and "\r" not in line.removesuffix("\r"))
-    return desktop._object(line[len(desktop.HEADER):])
+def _upgrade_registry(db, sql):
+    # SQLite stores CREATE TABLE without IF NOT EXISTS. Rebuild only the
+    # exact old session table, under the registry lock and one transaction.
+    # Keep both the installation and the separate reservations unchanged.
+    def normalized(statement):
+        return "".join(statement.replace("IF NOT EXISTS ", "").split()).lower()
+
+    if normalized(sql) == normalized(TABLE):
+        return
+    _check(normalized(sql) == normalized(_table(65536, 4))
+           and not db.execute("""SELECT 1 FROM sqlite_schema WHERE tbl_name='session_packages'
+                                 AND type IN ('trigger','index') AND sql IS NOT NULL LIMIT 1""").fetchone(),
+           "store")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("ALTER TABLE session_packages RENAME TO previous_session_packages")
+        db.execute(TABLE)
+        db.execute("""INSERT INTO session_packages
+                      SELECT id,name,installation,digest,program,targets,owner_generation
+                      FROM previous_session_packages""")
+        db.execute("DROP TABLE previous_session_packages")
 
 
 def _manifest(source):
-    record = _header(source)
+    record = desktop._header(source)
     _check(set(record) == {"api", "id", "name", "targets"}
            and record["api"] == "provider.session/1" and desktop._package(record["id"])
-           and record["targets"] in ("1", "2", "3", "4"))
+           and record["targets"] in TARGET_COUNTS)
     # The display registry admits exactly two labels and up to 64 bytes.
     # Apply the owner's additional package_identity rules before approval.
     labels = record["id"].split(".")
@@ -77,7 +102,7 @@ def _folder(scope):
 
 def _targets(scope, machine, count):
     """Translate the reviewed destinations to ordered, single-use slots."""
-    _check(type(scope) is dict)
+    _check(type(scope) is dict and type(count) is int and 1 <= count <= channel.SESSION_TARGETS)
     if "targets" not in scope:
         pin = _folder(scope)
         return [dict(machine=machine, slots=[dict(agent="codex", folder=scope["folder"],
@@ -111,7 +136,7 @@ def _targets(scope, machine, count):
                    and folder.startswith("/") and folder.isprintable() and len(folder.encode()) <= 1024
                    and all(p and p == p.strip() and p not in (".", "..") for p in folder.split("/")[1:]))
             target = dict(machine=item["machine"], alias=alias, slots=[spec])
-        _check(owners.setdefault(target["machine"], alias) == alias)
+        _check(owners.setdefault(target["machine"], alias) == alias and len(owners) <= MAX_OWNERS)
         # New sessions share the one folder selected for their computer.
         # An existing session has its own separately reviewed directory.
         if "selected" not in spec:
@@ -156,7 +181,9 @@ def _local(cli):
 
 
 def _owners(host):
-    return host.db.execute("SELECT * FROM owners ORDER BY machine LIMIT 5").fetchall()
+    rows = host.db.execute("SELECT * FROM owners ORDER BY machine LIMIT ?", (MAX_OWNERS + 1,)).fetchall()
+    _check(len(rows) <= MAX_OWNERS, "store")
+    return rows
 
 
 def _registration(host, owners):
@@ -247,7 +274,7 @@ def _note_contact(root, row, machine):
                            (row["installation"],)).fetchone()
         _check(saved, "stale")
         owners = sorted(set(json.loads(saved[0])) | {machine})
-        _check(len(owners) <= 4, "store")
+        _check(len(owners) <= MAX_OWNERS, "store")
         db.execute("UPDATE session_reservations SET contacted=? WHERE installation=?",
                    (_bytes(owners), row["installation"]))
 
@@ -284,7 +311,7 @@ def _entry(root, cli, row, db, *, inventory=False):
         source = row["program"].decode()
         _check(sha256(row["program"]).hexdigest() == row["digest"] and
                _manifest(source) == (row["id"], row["name"]) and
-               _header(source)["targets"] == str(row["targets"]), "store")
+               desktop._header(source)["targets"] == str(row["targets"]), "store")
         if row["owner_generation"] is not None:
             with closing(Host(_root(root, row), cli=cli)) as host:
                 phase, expires, placements = _verify(host, row)
@@ -343,14 +370,18 @@ def _enroll(root, db, cli, row, scope, targets):
 
 
 def _records(db):
-    if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_packages'").fetchone():
+    schema = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='session_packages'").fetchone()
+    if not schema:
         return {}
     result = {}
     for row in db.execute("SELECT * FROM session_packages ORDER BY id LIMIT 5"):
-        _check(len(result) < 4 and type(row["program"]) is bytes and len(row["program"]) <= 65536
+        _check(len(result) < 4 and type(row["program"]) is bytes
+               and len(row["program"]) <= channel.SESSION_PROGRAM_BYTES
+               and type(row["targets"]) is int and 1 <= row["targets"] <= channel.SESSION_TARGETS
                and desktop._hex(row["installation"]) and desktop._hex(row["digest"], 64)
                and desktop._package(row["id"]), "store")
         result[row["id"]] = row
+    _upgrade_registry(db, schema[0])
     return result
 
 
@@ -365,9 +396,9 @@ def _tick(host, root, row):
             # before that call and release the registry before any SSH I/O.
             with desktop._store(root, False) as db:
                 _check(db is not None and _reservations(db, host, row, advance=True), "stale")
-        # At most four single-slot targets. Reserve time in the native 95 s
-        # window for one action (30 s) and the isolated guest step.
-        host.pump(read_timeout=10)
+        # Share the previous 40 s read allowance among pending rows. Leave
+        # room in the native 95 s window for one action and the guest step.
+        host.pump(read_timeout=10, read_budget=40)
         step = host.step()
         return {"idle": step.get("idle") is True}
     finally:
@@ -386,7 +417,8 @@ def dispatch(root, req, *, cli):
         _check(set(req) == {"op", "request"} and len(json.dumps(body).encode()) <= channel.MAX_BYTES)
     if op == "add":
         _check(set(req) == {"op", "source"} and isinstance(req["source"], str))
-        header = _header(req["source"])
+        header = desktop._header(req["source"])
+        _check(desktop._package(header.get("id")))
     machine = _local(cli) if op == "enable" and "scope" in req else None
     with desktop._store(root, op == "add") as db:
         if db is None:
@@ -400,7 +432,7 @@ def dispatch(root, req, *, cli):
             _check(len(sessions) + len(base.records) < 4, "limit")
             _check(header.get("id") not in sessions and header.get("id") not in base.records, "duplicate")
             if header.get("api") == "provider.session/1":
-                package, name, source = desktop._validate(req["source"], _manifest)
+                package, name, source = desktop._validate(req["source"], _manifest, session=True)
                 with db:
                     db.execute(TABLE)
                     db.execute("INSERT INTO session_packages VALUES(?,?,?,?,?,?,NULL)",
@@ -497,4 +529,4 @@ def dispatch(root, req, *, cli):
 
 def main():
     cli = sys.argv.pop(2)
-    desktop.main(lambda root, req: dispatch(root, req, cli=cli))
+    desktop.main(lambda root, req: dispatch(root, req, cli=cli), session_installs=True)

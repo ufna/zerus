@@ -1,0 +1,465 @@
+"""Review, measure and attest a single WhiteWh build gate from the trusted operator."""
+
+import argparse
+from contextlib import closing
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import sys
+import tempfile
+import time
+
+if __name__ == "__main__" and sys.platform != "linux":
+    print('{"error":"unsupported_host"}', file=sys.stderr)
+    raise SystemExit(2)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import runner_sandbox as sandbox
+    import source_archive as source
+    import workspace
+    from source_archive import ReviewError, _read, _require, _sha, canonical, git, validate_ticket
+finally:
+    sys.path.pop(0)
+
+
+@dataclass(frozen=True)
+class Job:
+    ticket: str
+    repo: Path
+    head: str
+    recipe: Path
+    files: tuple = ()
+    base: str = None
+    full: bool = False
+    fresh: bool = False
+
+
+def _digest(value):
+    return _sha(canonical(value))
+
+
+def _hex(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+
+
+def _id(name):
+    return isinstance(name, str) and re.fullmatch("[a-z][a-z0-9_.-]{0,47}", name)
+
+
+def _unique(items):
+    data = dict(items)
+    _require(len(data) == len(items), "duplicate_key")
+    return data
+
+
+def _recipe(job, root):
+    path = job.recipe
+    _require(path.is_absolute() and path.resolve(strict=True) == path and root not in path.parents
+             and not any(workspace._exists(p / ".git") for p in path.parents), "external_recipe_required")
+    pin = path.lstat()
+    _require(pin.st_uid == os.geteuid() and not pin.st_mode & 0o022, "untrusted_recipe")
+    recipe_id = _digest([str(path), workspace._stamp(pin)])
+    raw = _read(path, 32768, pin)
+    spec = json.loads(raw, object_pairs_hook=_unique)
+    _require(type(spec) is dict and set(spec) == {"version", "build", "suites", "cacheSeconds"}
+             and type(spec["version"]) is int and spec["version"] == 1
+             and type(spec["suites"]) is list and 1 <= len(spec["suites"]) <= 8
+             and type(spec["cacheSeconds"]) is int and 0 <= spec["cacheSeconds"] <= 86400,
+             "invalid_recipe")
+    names = {"build"}
+    for i, step in enumerate([spec["build"], *spec["suites"]]):
+        fields = {"argv", "seconds", "memoryMiB"} | ({"name", "paths"} if i else {"output"})
+        pin_key = "stdoutSha256" if i else "sha256"
+        _require(type(step) is dict and set(step) in (fields, fields | {pin_key})
+                 and type(step["seconds"]) is int and 1 <= step["seconds"] <= 300
+                 and type(step["memoryMiB"]) is int and 64 <= step["memoryMiB"] <= 2048,
+                 "invalid_limits")
+        if spec["cacheSeconds"] or pin_key in step:
+            _require(_hex(step.get(pin_key)), "output_pin_required")
+        argv = step["argv"]
+        _require(type(argv) is list and 1 <= len(argv) <= 48
+                 and all(isinstance(a, str) and a.isprintable() and 0 < len(a.encode()) <= 512 for a in argv)
+                 and (argv[0] in {"/usr/bin/" + tool for tool in sandbox.TOOLS}
+                      or (i and argv[0] == "/artifact")), "invalid_command")
+        if not i:
+            _require(_id(step["output"]) and step["output"] != "home", "invalid_output")
+            continue
+        _require(_id(step["name"]) and step["name"] not in names, "invalid_suite")
+        names.add(step["name"])
+        paths = step["paths"]
+        _require(type(paths) is list and 1 <= len(paths) <= 32, "invalid_map")
+        for item in paths:
+            _require(isinstance(item, str) and item.isprintable() and 1 <= len(item.encode()) <= 256
+                     and "\\" not in item and "*" not in item
+                     and all(p not in ("", ".", "..", ".git") for p in item.removesuffix("/").split("/")),
+                     "invalid_map")
+    return spec, _sha(raw), recipe_id
+
+
+def _suites(job, spec):
+    _require(type(job.full) is bool and type(job.fresh) is bool and job.full == (job.base is None),
+             "choose_full_or_base")
+    suites = spec["suites"]
+    if job.full:
+        return suites, []
+    _require(re.fullmatch("[0-9a-f]{%d}" % len(job.head), job.base)
+             and git(job.repo, "cat-file", "-t", job.base) == b"commit\n", "invalid_base")
+    git(job.repo, "merge-base", "--is-ancestor", job.base, job.head)
+    raw = git(job.repo, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only",
+              "--no-renames", "--no-ext-diff", "--no-textconv", job.base, job.head, limit=8 << 20)
+    changed = sorted(set(job.files) | {name.decode() for name in raw.split(b"\0") if name})
+    _require(1 <= len(changed) <= source.MAX_FILES, "choose_full")
+    affected = set()
+    for name in changed:
+        matches = [suite["name"] for suite in suites
+                   if any(name.startswith(p) if p.endswith("/") else name == p for p in suite["paths"])]
+        _require(matches, "unmapped_change_choose_full")
+        affected.update(matches)
+    return [s for s in suites if s["name"] in affected], changed
+
+
+def _selection(job):
+    selection, edits = [], {}
+    for name in sorted(job.files):
+        data, pin = workspace._working(job.repo, name)
+        edits[name] = data
+        _require(sum(map(len, edits.values())) <= workspace.MAX_CHANGED_BYTES, "change_limit")
+        selection.append(dict(pathSha256=_sha(name.encode()), identity=pin, sha256=_sha(data)))
+    return selection, edits
+
+
+def _inputs(job, root):
+    """Keep local paths, command arguments and source bytes out of the evidence."""
+    spec, recipe, recipe_id = _recipe(job, root)
+    admin = workspace._checkout(job.repo)
+    manifest, entries = source.manifest(job.repo, job.head)
+    workspace._paths(entries)
+    tracked = {name: length for name, _, _, length in entries}
+    _require(len(job.files) <= workspace.MAX_CHANGES and len(set(job.files)) == len(job.files)
+             and all(name in tracked for name in job.files), "invalid_selection")
+    selection, edits = _selection(job)
+    size = manifest["sourceBytes"] + sum(len(data) - tracked[name] for name, data in edits.items())
+    _require(size <= source.MAX_TOTAL, "source_limit")
+    suites, changed = _suites(job, spec)
+    snapshot = workspace._archive(job.repo, entries, edits)["artifactSha256"]
+    steps = [spec["build"], *suites]
+    platform = sandbox.toolchain(steps)
+    runtime = _digest([_sha(Path(p).read_bytes()) for p in
+                       (__file__, sandbox.__file__, source.__file__, workspace.__file__)])
+    summary = [dict(name=s.get("name", "build"), seconds=s["seconds"], memoryMiB=s["memoryMiB"],
+                    argvSha256=_digest(s["argv"]), expected=s.get("sha256", s.get("stdoutSha256"))) for s in steps]
+    scope = dict(runner=runtime, source=manifest, admin=admin, selected=len(edits), selection=selection,
+                 snapshotSha256=snapshot, base=job.base, full=job.full, fresh=job.full or job.fresh,
+                 changed=len(changed), changedSha256=_digest(changed), recipeSha256=recipe, recipeFile=recipe_id,
+                 output=spec["build"]["output"], platformSha256=_digest(platform), cacheSeconds=spec["cacheSeconds"],
+                 steps=summary)
+    return scope, (entries, edits, steps, platform)
+
+
+def _check_inputs(job, root, approved, steps):
+    """Recheck mutable inputs before launching any project tool or trusting a cached measurement."""
+    _, recipe, recipe_id = _recipe(job, root)
+    _require(recipe == approved["recipeSha256"] and recipe_id == approved["recipeFile"]
+             and workspace._checkout(job.repo) == approved["admin"]
+             and workspace.identity_of(job.repo, job.repo.stat()) == approved["source"]["checkout"]
+             and git(job.repo, "rev-parse", "--verify", "HEAD").strip() == job.head.encode()
+             and _selection(job)[0] == approved["selection"]
+             and _digest(sandbox.toolchain(steps)) == approved["platformSha256"], "changed_inputs")
+
+
+def _cache_key(scope):
+    # Deliberately exclude the checkout, ticket and individual task identity.
+    # A measurement depends on the entire snapshot, including unaffected paths.
+    return _digest([scope["generation"], scope["program"], scope["source"]["repository"],
+                    scope["runner"], scope["recipeSha256"], scope["platformSha256"],
+                    scope["snapshotSha256"], scope["steps"]])
+
+
+def _exists(db, name):
+    return db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def _row(db, ticket):
+    validate_ticket(ticket)
+    if _exists(db, "whitewh_runs"):
+        return db.execute("SELECT * FROM whitewh_runs WHERE ticket=?", (ticket,)).fetchone()
+
+
+def _read_result(db, ticket, *, original=False):
+    row = _row(db, ticket)
+    if not row:
+        return dict(status="missing")
+    scope = json.loads(row["scope"], object_pairs_hook=_unique)
+    validate_ticket(row["request"])
+    _require(scope["ticket"] == ticket and canonical(scope) == row["scope"] and _digest(scope) == row["approved"]
+             and scope["selected"] == len(scope["selection"]) and (not scope["full"] or scope["fresh"])
+             and row["measured"] == (not scope["reuse"]) and row["cache_key"] == _cache_key(scope), "changed_approval")
+    install = db.execute("SELECT generation,project,package FROM control ORDER BY seq LIMIT 1").fetchone()
+    _require(install and tuple(install) == (scope["installation"], scope["project"], "whitewh.teams"),
+             "wrong_installation")
+    result = dict(status="unconfirmed", request=row["request"], scope=scope, scopeSha256=row["approved"])
+    proof = db.execute("SELECT * FROM whitewh_receipts WHERE ticket=?", (ticket,)).fetchone()
+    if not proof:
+        return result
+    record = json.loads(proof["receipt"], object_pairs_hook=_unique)
+    evidence = _digest(record)
+    _require(canonical(record) == proof["receipt"] and record["request"] == row["request"]
+             and record["scopeSha256"] == row["approved"]
+             and record["verdict"] in ("pass", "fail")
+             and proof["payload"] == f"{ticket} {record['verdict']} {evidence}", "changed_receipt")
+    if scope["reuse"]:
+        _require(not original and not scope["fresh"] and scope["cacheSeconds"] and not record["steps"],
+                 "invalid_reuse")
+        prior = _read_result(db, scope["reuse"]["ticket"], original=True)
+        _require(prior["status"] == "applied" and prior["receipt"]["verdict"] == record["verdict"] == "pass"
+                 and prior["evidenceSha256"] == scope["reuse"]["evidenceSha256"]
+                 and _cache_key(prior["scope"]) == row["cache_key"]
+                 and all(prior["receipt"][k] == record[k] for k in ("artifactSha256", "artifactBytes", "measuredAt")),
+                 "invalid_reuse")
+    elif record["verdict"] == "pass":
+        _require(_hex(record["artifactSha256"]) and 0 < record["artifactBytes"] <= sandbox.MAX_ARTIFACT
+                 and len(scope["steps"]) == len(record["steps"]) >= 2, "invalid_pass")
+        for i, (step, outcome) in enumerate(zip(scope["steps"], record["steps"])):
+            actual = outcome["stdoutSha256"] if i else record["artifactSha256"]
+            _require(step["name"] == outcome["name"] and outcome["state"] == "passed" and outcome["exit"] == 0
+                     and (step["expected"] is None or step["expected"] == actual), "invalid_pass")
+    result.update(receipt=record, evidenceSha256=evidence)
+    if _exists(db, "notifications"):
+        note = db.execute("SELECT * FROM notifications WHERE request=?", (row["request"],)).fetchone()
+        if note:
+            _require(note["activation"] == scope["generation"] and note["digest"] == _sha(proof["payload"].encode())
+                     and note["status"] in ("applied", "unknown", "stale", "refused"), "changed_notification")
+            result["status"] = note["status"]
+            journal = db.execute("""SELECT outcome,generation,input_digest FROM control
+                WHERE request=? AND action='notify' ORDER BY seq LIMIT 3""", (row["request"],))
+            states = ["unknown"] + ([] if note["status"] == "unknown" else [note["status"]])
+            expected = [(state, scope["generation"], note["digest"]) for state in states]
+            _require([tuple(r) for r in journal] == expected, "changed_notification")
+    return result
+
+
+def verified(host, ticket):
+    """Read an applied pass while the caller owns the operator lock. Never mutate or acquire it."""
+    result = _read_result(host.db, ticket)
+    _require(result["status"] == "applied" and result["receipt"]["verdict"] == "pass", "no_applied_pass")
+    scope = result["scope"]
+    install = host.db.execute("SELECT * FROM installation").fetchone()
+    _require(install["generation"] == host.generation == scope["generation"] and install["state"] == "active"
+             and install["expires"] > time.time() and time.monotonic() < host._until
+             and install["digest"] == _sha(install["program"]) == scope["program"]
+             and source.recognized(install["program"]) and not source.session_update.pending(host)
+             and not host.unsettled(), "stale_generation")
+    info = {key: scope[key] for key in ("installation", "project", "generation", "program", "ticket",
+            "task", "attempt", "selected", "full", "snapshotSha256", "recipeSha256")}
+    info.update({key: scope["source"][key] for key in ("repository", "head", "tree")})
+    return dict(info, artifactSha256=result["receipt"]["artifactSha256"], evidenceSha256=result["evidenceSha256"])
+
+
+def _reuse(db, scope):
+    if scope["fresh"] or not scope["cacheSeconds"] or not _exists(db, "whitewh_runs"):
+        return None
+    row = db.execute("""SELECT ticket FROM whitewh_runs WHERE cache_key=? AND measured=1
+                        ORDER BY rowid DESC LIMIT 1""", (_cache_key(scope),)).fetchone()
+    if row:
+        prior = _read_result(db, row[0], original=True)
+        if (prior["status"] == "applied" and prior["receipt"]["verdict"] == "pass"
+                and 0 <= time.time() - prior["receipt"]["measuredAt"] <= scope["cacheSeconds"]):
+            return dict(ticket=row[0], evidenceSha256=prior["evidenceSha256"])
+
+
+def _prepare(host, job):
+    _require(sys.platform == "linux", "unsupported_host")
+    with host._lock(seconds=1):
+        gate = source.gate(host, job.ticket)
+    inputs, data = _inputs(job, host.root)
+    _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
+    scope = dict(gate, **inputs)
+    with host._lock(seconds=1):
+        _require(source.gate(host, job.ticket) == gate, "changed_gate")
+        scope["reuse"] = _reuse(host.db, scope)
+    return dict(scope=scope, scopeSha256=_digest(scope)), gate, inputs, data
+
+
+def plan(host, job):
+    return _prepare(host, job)[0]
+
+
+def _reserve(host, scope, expected, gate):
+    request = secrets.token_hex(16)
+    with host._lock(seconds=1), host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        _require(source.gate(host, scope["ticket"]) == gate and _reuse(host.db, scope) == scope["reuse"],
+                 "changed_gate")
+        host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_runs(
+            ticket TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, scope BLOB NOT NULL,
+            approved TEXT NOT NULL, cache_key TEXT NOT NULL, measured INTEGER NOT NULL)""")
+        host.db.execute("CREATE INDEX IF NOT EXISTS whitewh_input ON whitewh_runs(cache_key,measured)")
+        host.db.execute("CREATE INDEX IF NOT EXISTS whitewh_note ON control(request) WHERE action='notify'")
+        host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_receipts(
+            ticket TEXT PRIMARY KEY, receipt BLOB NOT NULL, payload TEXT NOT NULL)""")
+        _require(not _row(host.db, scope["ticket"]) and not source._row(host.db, scope["ticket"]), "already_reserved")
+        host.db.execute("INSERT INTO whitewh_runs VALUES(?,?,?,?,?,?)",
+                        (scope["ticket"], request, canonical(scope), expected, _cache_key(scope), not scope["reuse"]))
+    return request
+
+
+def _pin(path):
+    info = path.lstat()
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _measure(host, job, gate, inputs, data):
+    entries, edits, steps, platform = data
+    measured = dict(verdict="fail", steps=[], artifactSha256=None, artifactBytes=0, measuredAt=int(time.time()))
+    with tempfile.TemporaryDirectory(prefix="whitewh-run-", dir="/tmp") as scratch:
+        root = Path(scratch)
+        tree, artifact = root / "source", root / "artifact"
+        tree.mkdir(mode=0o700)
+        parents, pins = {tree}, {}
+        for name, mode, base in workspace._blobs(job.repo, entries):
+            raw = edits.get(name, base)
+            path = tree / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            parents.update(p for p in path.parents if p.is_relative_to(tree))
+            with path.open("xb") as stream:
+                stream.write(raw)
+            path.chmod(mode)
+            os.utime(path, (1, 1))
+            _require(_read(path, source.MAX_BLOB) == raw, "changed_snapshot")
+            pins[path] = _pin(path)
+        # Pin the complete namespace too. A new file changes its parent's ctime.
+        for folder in parents:
+            folder.chmod(0o755)
+            os.utime(folder, (1, 1))
+            pins[folder] = _pin(folder)
+        for i, step in enumerate(steps):
+            _check_inputs(job, host.root, inputs, steps)
+            with host._lock(seconds=1):
+                _require(source.gate(host, job.ticket) == gate, "changed_gate")
+            if i:
+                _require(_sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
+            result, output = sandbox.execute(platform, tree, step, artifact if i else None)
+            _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
+            result["name"] = step.get("name", "build")
+            measured["steps"].append(result)
+            if result["state"] != "passed":
+                return measured
+            if not i:
+                _require(0 < len(output) <= sandbox.MAX_ARTIFACT, "missing_artifact")
+                digest = _sha(output)
+                measured.update(artifactSha256=digest, artifactBytes=len(output))
+                if step.get("sha256", digest) != digest:
+                    result["state"] = "wrong_artifact"
+                    return measured
+                with artifact.open("xb") as stream:
+                    stream.write(output)
+                artifact.chmod(0o500)
+                os.utime(artifact, (1, 1))
+        _require(_sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
+        measured["verdict"] = "pass"
+        return measured
+
+
+def run(host, job, expected):
+    proposal, gate, inputs, data = _prepare(host, job)
+    _require(proposal["scopeSha256"] == expected, "different_proposal")
+    scope = proposal["scope"]
+    sandbox.execute(data[-1])  # Probe isolation without a project, before admission.
+    _check_inputs(job, host.root, inputs, data[2])
+    request = _reserve(host, scope, expected, gate)
+    if scope["reuse"]:
+        prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)
+        _require(prior["status"] == "applied" and prior["evidenceSha256"] == scope["reuse"]["evidenceSha256"],
+                 "changed_measurement")
+        record = dict(prior["receipt"], steps=[])
+    else:
+        record = _measure(host, job, gate, inputs, data)
+    _require(_inputs(job, host.root)[0] == inputs, "changed_inputs")
+    record.update(request=request, scopeSha256=expected)
+    payload = f"{job.ticket} {record['verdict']} {_digest(record)}"
+    with host._lock(seconds=1), host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        _require(source.gate(host, job.ticket) == gate, "changed_gate")
+        if scope["reuse"]:
+            _require(_reuse(host.db, scope) == scope["reuse"], "changed_measurement")
+        host.db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
+        saved = _read_result(host.db, job.ticket)
+        _require(saved["scope"] == scope and saved["receipt"] == record, "changed_reservation")
+    host.notify(request, payload)
+    return status(host.root, job.ticket)
+
+
+def status(root, ticket):
+    source.session_host._private(root)
+    path = root / "operator.db"
+    source.session_host._private(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        return _read_result(db, ticket)
+
+
+def recover(host, ticket):
+    with host._lock(seconds=1):
+        result = _read_result(host.db, ticket)
+        if result["status"] != "unknown":
+            return result
+        _require(result["scope"]["generation"] == host.generation, "stale_generation")
+        payload = host.db.execute("SELECT payload FROM whitewh_receipts WHERE ticket=?", (ticket,)).fetchone()[0]
+    # Only an admitted, unresolved notification enters Host's outcome lookup.
+    host.notify(result["request"], payload)
+    return status(host.root, ticket)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("plan", "run", "status", "recover"):
+        cmd = commands.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--operator", required=True, type=Path)
+        cmd.add_argument("--ticket", required=True)
+        if name in ("plan", "run"):
+            cmd.add_argument("--repo", required=True, type=Path)
+            cmd.add_argument("--head", required=True)
+            cmd.add_argument("--recipe", required=True, type=Path)
+            cmd.add_argument("--file", dest="files", action="append", default=[])
+            cmd.add_argument("--fresh", action="store_true")
+            select = cmd.add_mutually_exclusive_group(required=True)
+            select.add_argument("--base")
+            select.add_argument("--full", action="store_true")
+        if name == "run":
+            cmd.add_argument("--scope", required=True)
+    args = parser.parse_args(argv)
+    try:
+        root = args.operator
+        _require(root.resolve(strict=True) == root, "noncanonical_operator")
+        if args.action == "status":
+            result = status(root, args.ticket)
+        else:
+            with closing(source.session_host.Host(root, cli="/usr/bin/false")) as host:
+                if args.action == "recover":
+                    result = recover(host, args.ticket)
+                else:
+                    job = Job(args.ticket, args.repo, args.head, args.recipe, tuple(args.files),
+                              args.base, args.full, args.fresh)
+                    result = plan(host, job) if args.action == "plan" else run(host, job, args.scope)
+    except ReviewError as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return 2
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, TypeError, KeyError, EOFError,
+            source.channel.ProtocolError):
+        print('{"error":"runner_unavailable"}', file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    passed = args.action == "plan" or (result["status"] == "applied" and result["receipt"]["verdict"] == "pass")
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -583,6 +583,11 @@ jobs:
             echo "::warning::Bubblewrap unavailable. Run isolated provider upgrades, views and scripted sessions on a supported Linux host."
             echo "available=false" >> "$GITHUB_OUTPUT"
           fi
+      - name: WhiteWh provider and operator contracts
+        shell: bash
+        env:
+          ZERUS_TEST_BWRAP: ${{ steps.provider-sandbox.outputs.available == 'true' && '1' || '0' }}
+        run: python3 -B -m unittest discover -s examples/whitewh -v
       - name: Isolated provider upgrades, views and scripted session workflows
         if: steps.provider-sandbox.outputs.available == 'true'
         shell: bash
@@ -601,6 +606,7 @@ jobs:
             scripts.extensions.provider_lab.test_session_update
           python3 -B tests/test_provider_session_host.py -v
           python3 -B tests/test_provider_workflow.py -v
+          python3 -B tests/test_whitewh_provider.py -v
           python3 -IB -m unittest discover -s examples/team-handover -v
           python3 -IB -m unittest discover -s examples/workroom -v
           messages=$(mktemp)

@@ -8,6 +8,8 @@ use zerus_client_core::{ComputerId, MachineMeta};
 
 mod targets;
 
+const MAX_TARGETS: usize = 16;
+
 pub(super) fn valid_selection(value: &Value) -> bool {
     targets::parse(value).is_ok()
 }
@@ -60,12 +62,12 @@ pub(super) fn review(
             .row_for_session(alias, session)
     };
     let mut selection = None;
-    let (title, message, accept) = if remove {
+    let (title, pages, accept) = if remove {
         if !matches!(session["phase"].as_str(), Some("ready" | "ended")) {
             return Err("stale");
         }
         (text!("Uninstall this session provider?"),
-         render(&text!("Zerus removes the installed program. Its private session records, receipts, agent conversations and the original file stay on this computer.")),
+         vec![render(&text!("Zerus removes the installed program. Its private session records, receipts, agent conversations and the original file stay on this computer."))],
          text!("Uninstall"))
     } else {
         if session["phase"] != "ready" {
@@ -73,7 +75,7 @@ pub(super) fn review(
         }
         let count = session["targets"]
             .as_u64()
-            .filter(|n| (1..=4).contains(n))
+            .filter(|n| (1..=MAX_TARGETS as u64).contains(n))
             .ok_or("invalid")?;
         if let Some(raw) = request
             .as_object_mut()
@@ -111,7 +113,7 @@ pub(super) fn review(
         } else {
             None
         };
-        let (scope, message) = if let Some(plan) = &selection {
+        let (scope, pages) = if let Some(plan) = &selection {
             targets::confirmed_scope(plan, local.as_ref())?
         } else {
             let scope = local.ok_or("invalid")?;
@@ -122,7 +124,7 @@ pub(super) fn review(
                 "{line} — {count}\n{}\n\n{risk}\n\n{limit}",
                 scope["folder"].as_str().ok_or("invalid")?
             );
-            (scope, message)
+            (scope, vec![message])
         };
         request["scope"] = scope;
         (
@@ -134,23 +136,37 @@ pub(super) fn review(
             } else {
                 text!("Allow this extension to use new sessions?")
             },
-            message,
+            pages,
             text!("Trust and enable"),
         )
     };
-    let confirmed = app
-        .dialog()
-        .message(format!("{id}\n\n{message}\n\nSHA-256\n{digest}"))
-        .title(render(&title))
-        .parent(&window)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            render(&accept),
-            render(&text!("Cancel")),
-        ))
-        .blocking_show();
-    if !confirmed || crate::main_window(app).is_none() {
-        return Ok(None);
+    // Keep every selected session visible. Only the last page can grant
+    // access, and all identities are checked again after that decision.
+    for (index, message) in pages.iter().enumerate() {
+        let last = index + 1 == pages.len();
+        let page = if pages.len() == 1 {
+            String::new()
+        } else {
+            format!("  ({}/{})", index + 1, pages.len())
+        };
+        let confirmed = app
+            .dialog()
+            .message(format!("{id}{page}\n\n{message}\n\nSHA-256\n{digest}"))
+            .title(render(&title))
+            .parent(&window)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(
+                if last {
+                    render(&accept)
+                } else {
+                    render(&text!("Next"))
+                },
+                render(&text!("Cancel")),
+            ))
+            .blocking_show();
+        if !confirmed || crate::main_window(app).is_none() {
+            return Ok(None);
+        }
     }
     if let Some(plan) = &mut selection {
         targets::verify(plan, |alias| live_peer(app, alias))?;

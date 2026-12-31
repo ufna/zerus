@@ -22,6 +22,7 @@ use std::{
 use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, &'static str>;
+const MAX_TARGETS: usize = 16;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scopes(
@@ -631,7 +632,7 @@ fn command(args: &[OsString]) -> Result<Value> {
     if matches!(args,[cmd] if cmd=="--describe") {
         return Ok(
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
-            "sessionAuthority":{"api":"session.owner/1","authorizeBytes":262144,"sendBytes":16384,
+            "sessionAuthority":{"api":"session.owner/1","maxTargets":MAX_TARGETS,"authorizeBytes":262144,"sendBytes":16384,
               "grant":"authorize","operations":["start","first","send","action","close"],"management":["access","suspend","unblock"],
               "firstMessage":true,"first":["name","session_id"],"existingSession":true},
             "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",

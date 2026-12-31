@@ -19,6 +19,13 @@ import sys
 import tarfile
 import tempfile
 
+if __package__:
+    from .configure import recognized
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from configure import recognized
+    sys.path.pop(0)
+
 CHECKOUT = Path(__file__).resolve().parents[2]
 PROGRAM = Path(__file__).resolve().with_name("whitewh.py")
 sys.path[:0] = [str(CHECKOUT), str(CHECKOUT / "examples/provider-build")]
@@ -48,12 +55,12 @@ def validate_ticket(ticket):
     _require(isinstance(ticket, str) and re.fullmatch("[0-9a-f]{32}", ticket), "invalid_ticket")
 
 
-def manifest(repo, head):
+def manifest(repo, head, *, require_head=True):
     """Describe committed files only. No checkout filters or archive attributes."""
     _require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head), "invalid_head")
     _, identity = repository(repo)
     selected = git(repo, "rev-parse", "--verify", "HEAD").strip()
-    _require(selected == head.encode() and git(repo, "cat-file", "-t", head) == b"commit\n",
+    _require((not require_head or selected == head.encode()) and git(repo, "cat-file", "-t", head) == b"commit\n",
              "changed_head")
     tree = git(repo, "rev-parse", "--verify", head + "^{tree}").strip()
     _require(re.fullmatch(b"[0-9a-f]+", tree) and len(tree) == len(head), "invalid_tree")
@@ -191,14 +198,14 @@ def gate(host, ticket):
     _require(install and install[0]["action"] == "install" and
              install[0]["package"] == "whitewh.teams", "wrong_installation")
     program = host.db.execute("SELECT program FROM installation").fetchone()[0]
-    _require(active["digest"] == _sha(program) == _sha(PROGRAM.read_bytes()), "unreviewed_program")
+    _require(active["digest"] == _sha(program) and recognized(program), "unreviewed_program")
     checkpoint = host.state_dir / "checkpoint"
     _require(checkpoint.is_file() and not checkpoint.is_symlink() and
              checkpoint.with_name("checkpoint.initialized").is_file(), "missing_gate")
     with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2), "unsupported_checkpoint")
+        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102), "unsupported_checkpoint")
         current = json.loads(db.execute("SELECT data FROM team").fetchone()[0])["gate"]
         _require(current and current["kind"] == "build" and current["ticket"] == ticket, "stale_gate")
         n, ordinal = current["task"], current["ordinal"]
@@ -294,6 +301,9 @@ def run(host, repo, head, ticket, expected):
         _require(dict(gate(host, ticket), source=scope["source"], recipe=RECIPE) == scope, "changed_gate")
         host.db.execute(SCHEMA)
         _require(_row(host.db, ticket) is None, "already_reserved")
+        if host.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='whitewh_runs'").fetchone():
+            _require(not host.db.execute("SELECT 1 FROM whitewh_runs WHERE ticket=?", (ticket,)).fetchone(),
+                     "already_reserved")
         host.db.execute("INSERT INTO whitewh_archives VALUES(?,?,?,?,NULL,NULL)",
                         (ticket, request, canonical(scope), expected))
     # No lease on the operator during the expensive checkout and build.
