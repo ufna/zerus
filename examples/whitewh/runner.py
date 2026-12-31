@@ -1,14 +1,16 @@
 """Review, measure and attest a single WhiteWh build gate from the trusted operator."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
+from itertools import islice
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import sqlite3
+import stat
 import sys
 import tempfile
 import time
@@ -16,6 +18,9 @@ import time
 if __name__ == "__main__" and sys.platform != "linux":
     print('{"error":"unsupported_host"}', file=sys.stderr)
     raise SystemExit(2)
+
+if sys.platform == "linux":
+    import fcntl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
@@ -28,6 +33,8 @@ finally:
 
 
 BUILD_CACHE_SLOTS = 4
+MAX_PARTICIPANTS = 64
+POOL_ENTRY = re.compile(r"(wait|run)-([0-9]{20})-([0-9a-f]{32})-([0-9]{2})-([0-9a-f]{64})")
 
 
 @dataclass(frozen=True)
@@ -40,10 +47,126 @@ class Job:
     base: str = None
     full: bool = False
     fresh: bool = False
+    pool: Path = None
+    slots: int = 1
+    wait: int = 0
 
 
 def _digest(value):
     return _sha(canonical(value))
+
+
+def pool_info(pool, *, count=1, wait=0):
+    """Review a private local pool without joining or writing anything."""
+    _require(sys.platform == "linux", "unsupported_host")
+    _require(isinstance(pool, Path) and pool.is_absolute() and pool.resolve(strict=True) == pool
+             and not any(workspace._exists(p / ".git") for p in (pool, *pool.parents)), "invalid_pool")
+    config = pool / "capacity"
+    folder, pin = pool.lstat(), config.lstat()
+    _require(stat.S_ISDIR(folder.st_mode) and stat.S_ISREG(pin.st_mode)
+             and all(i.st_uid == os.geteuid() and not i.st_mode & 0o077 for i in (folder, pin)), "invalid_pool")
+    raw = _read(config, 3, pin)
+    _require(re.fullmatch(rb"[1-9][0-9]?\n", raw) and 1 <= int(raw) <= 32
+             and type(count) is int and 1 <= count <= int(raw)
+             and type(wait) is int and 0 <= wait <= 300, "invalid_resources")
+    identity = _digest([workspace.identity_of(pool, folder), workspace._stamp(pin), int(raw)])
+    return dict(identity=identity, capacity=int(raw), count=count, wait=wait)
+
+
+@contextmanager
+def _try_lock(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+def _participants(directory, info):
+    """The directory lock serializes registration, admission and dead-marker recovery."""
+    active, used, waiting = 0, 0, []
+    with os.scandir(directory) as entries:
+        names = [entry.name for entry in islice(entries, MAX_PARTICIPANTS + 2)]
+    # Finish the bounded scan before removing abandoned entries.
+    _require(len(names) <= MAX_PARTICIPANTS + 1, "resource_queue_full")
+    for name in names:
+        if name == "capacity":
+            continue
+        match = POOL_ENTRY.fullmatch(name)
+        pin = os.stat(name, dir_fd=directory, follow_symlinks=False)
+        _require(match and pin.st_uid == os.geteuid() and stat.S_ISREG(pin.st_mode)
+                 and not pin.st_mode & 0o077 and pin.st_nlink == 1 and not pin.st_size, "invalid_pool_entry")
+        fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=directory)
+        try:
+            _require(os.path.samestat(pin, os.fstat(fd)), "changed_pool")
+            with _try_lock(fd) as abandoned:
+                if abandoned:
+                    os.unlink(name, dir_fd=directory)
+                    continue
+        finally:
+            os.close(fd)
+        state, _, _, units, identity = match.groups()
+        _require(identity == info["identity"] and 1 <= int(units) <= info["capacity"], "changed_pool")
+        if state == "run":
+            active += 1
+            used += int(units)
+        else:
+            waiting.append(name)
+    return active, used, sorted(waiting)
+
+
+@contextmanager
+def slots(pool, *, count=1, wait=0):
+    """Claim one FIFO turn and all requested slots, without any operator lock."""
+    info = pool_info(pool, count=count, wait=wait)
+    started = time.monotonic()
+    directory = os.open(pool, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    owner = None
+    try:
+        while True:
+            with _try_lock(directory) as turn:
+                if turn:
+                    _require(os.path.samestat(pool.lstat(), os.fstat(directory))
+                             and pool_info(pool, count=count, wait=wait) == info, "changed_pool")
+                    active, used, waiting = _participants(directory, info)
+                    if owner is None:
+                        _require(active + len(waiting) < MAX_PARTICIPANTS, "resource_queue_full")
+                        order = 1 + (int(waiting[-1].split("-")[1]) if waiting else 0)
+                        name = (f"wait-{order:020d}-{secrets.token_hex(16)}-"
+                                f"{count:02d}-{info['identity']}")
+                        owner = os.open(name, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+                                        0o600, dir_fd=directory)
+                        fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        waiting.append(name)
+                    _require(name in waiting and os.path.samestat(os.fstat(owner),
+                             os.stat(name, dir_fd=directory, follow_symlinks=False)), "changed_pool")
+                    if waiting[0] == name and used + count <= info["capacity"]:
+                        running = "run-" + name[5:]
+                        _require(not workspace._exists(running, directory), "changed_pool")
+                        os.rename(name, running, src_dir_fd=directory, dst_dir_fd=directory)
+                        name = running
+                        break
+            remaining = started + wait - time.monotonic()
+            _require(remaining > 0, "resource_busy")
+            time.sleep(min(0.05, remaining))
+            _require(time.monotonic() < started + wait, "resource_busy")
+        # Only the marker lock is held during work. Its descriptor is close-on-exec.
+        yield dict(info, waitedMs=int((time.monotonic() - started) * 1000))
+    finally:
+        try:
+            if owner is not None:
+                with _try_lock(directory) as turn, suppress(FileNotFoundError):
+                    if turn and os.path.samestat(os.fstat(owner),
+                                                os.stat(name, dir_fd=directory, follow_symlinks=False)):
+                        os.unlink(name, dir_fd=directory)
+        finally:
+            if owner is not None:
+                os.close(owner)
+            os.close(directory)
 
 
 def _hex(value):
@@ -141,6 +264,9 @@ def _selection(job):
 
 def _inputs(job, root):
     """Keep local paths, command arguments and source bytes out of the evidence."""
+    if job.pool is None:
+        _require(type(job.slots) is int and job.slots == 1 and type(job.wait) is int and job.wait == 0,
+                 "pool_required")
     spec, recipe, recipe_id = _recipe(job, root)
     admin = workspace._checkout(job.repo)
     manifest, entries = source.manifest(job.repo, job.head)
@@ -166,6 +292,8 @@ def _inputs(job, root):
                  buildCacheSeconds=spec.get("buildCacheSeconds", 0), steps=summary)
     if scope["buildCacheSeconds"]:
         scope["buildStore"] = _store_identity(root)
+    if job.pool is not None:
+        scope["resource"] = pool_info(job.pool, count=job.slots, wait=job.wait)
     return scope, (entries, edits, steps, platform)
 
 
@@ -173,6 +301,8 @@ def _check_inputs(job, root, approved, steps):
     """Recheck mutable inputs before launching any project tool or trusting a cached measurement."""
     if approved["buildCacheSeconds"]:
         _require(_store_identity(root) == approved["buildStore"], "changed_build_store")
+    if job.pool is not None:
+        _require(pool_info(job.pool, count=job.slots, wait=job.wait) == approved["resource"], "changed_pool")
     _, recipe, recipe_id = _recipe(job, root)
     _require(recipe == approved["recipeSha256"] and recipe_id == approved["recipeFile"]
              and workspace._checkout(job.repo) == approved["admin"]
@@ -294,6 +424,7 @@ def _read_result(db, ticket, *, original=False):
     evidence = _digest(record)
     _require(canonical(record) == proof["receipt"] and record["request"] == row["request"]
              and record["scopeSha256"] == row["approved"]
+             and ("resource" in scope) == ("resourceWaitMs" in record)
              and record["verdict"] in ("pass", "fail")
              and proof["payload"] == f"{ticket} {record['verdict']} {evidence}", "changed_receipt")
     build = scope.get("buildReuse")
@@ -477,12 +608,27 @@ def _measure(host, job, gate, inputs, data, cached):
         return measured, raw
 
 
-def run(host, job, expected):
+def run(host, job, expected, *, authorize=None):
+    if job.pool is None:
+        return _run(host, job, expected, authorize=authorize)
+    review = plan(host, job)
+    _require(review["scopeSha256"] == expected, "different_proposal")
+    # Wait outside every operator lock. After admission to the local pool,
+    # recompute the complete proposal before reserving this gate or starting a tool.
+    with slots(job.pool, count=job.slots, wait=job.wait) as lease:
+        waited = lease.pop("waitedMs")
+        _require(lease == review["scope"]["resource"], "changed_pool")
+        return _run(host, job, expected, waited, authorize=authorize)
+
+
+def _run(host, job, expected, waited=None, *, authorize=None):
     proposal, gate, inputs, data = _prepare(host, job)
     _require(proposal["scopeSha256"] == expected, "different_proposal")
     scope = proposal["scope"]
     sandbox.execute(data[-1])  # Probe isolation without a project, before admission.
     _check_inputs(job, host.root, inputs, data[2])
+    if authorize is not None:
+        authorize()
     request, cached = _reserve(host, scope, expected, gate)
     if scope["reuse"]:
         prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)
@@ -492,6 +638,9 @@ def run(host, job, expected):
     else:
         record, output = _measure(host, job, gate, inputs, data, cached)
     _require(_inputs(job, host.root)[0] == inputs, "changed_inputs")
+    record.pop("resourceWaitMs", None)  # A reused verdict cannot inherit another ticket's queue time.
+    if waited is not None:
+        record["resourceWaitMs"] = waited
     record.update(request=request, scopeSha256=expected)
     payload = f"{job.ticket} {record['verdict']} {_digest(record)}"
     with host._lock(seconds=1), host.db:
@@ -548,6 +697,9 @@ def main(argv=None):
             cmd.add_argument("--recipe", required=True, type=Path)
             cmd.add_argument("--file", dest="files", action="append", default=[])
             cmd.add_argument("--fresh", action="store_true")
+            cmd.add_argument("--pool", type=Path)
+            cmd.add_argument("--slots", type=int, default=1)
+            cmd.add_argument("--wait", type=int, default=0, metavar="SECONDS")
             select = cmd.add_mutually_exclusive_group(required=True)
             select.add_argument("--base")
             select.add_argument("--full", action="store_true")
@@ -568,7 +720,7 @@ def main(argv=None):
                     result = recover(host, args.ticket)
                 else:
                     job = Job(args.ticket, args.repo, args.head, args.recipe, tuple(args.files),
-                              args.base, args.full, args.fresh)
+                              args.base, args.full, args.fresh, args.pool, args.slots, args.wait)
                     result = plan(host, job) if args.action == "plan" else run(host, job, args.scope)
     except ReviewError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)

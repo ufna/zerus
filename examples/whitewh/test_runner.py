@@ -7,6 +7,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -42,6 +44,105 @@ assert Path('/artifact').read_bytes() == b'answer=42'
 print('private diagnostic',file=sys.stderr)
 print('checked output')
 """
+
+
+def resource_pool(root, capacity=2):
+    pool = root / "pool"
+    pool.mkdir(mode=0o700)
+    (pool / "capacity").write_text(f"{capacity}\n")
+    (pool / "capacity").chmod(0o600)
+    return pool
+
+
+def spawn(case, args):
+    process = subprocess.Popen([sys.executable, "-IB", *args], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def finish():
+        if process.poll() is None:
+            process.kill()
+        process.communicate(timeout=10)
+    case.addCleanup(finish)
+    return process
+
+
+def wait_for(pool, markers, count):
+    until = time.monotonic() + 6
+    while time.monotonic() < until:
+        found = list(pool.glob(markers))
+        if len(found) == count:
+            return found
+        time.sleep(0.01)
+    raise AssertionError(f"Expected {count} {markers} markers")
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux resource locks")
+class Resources(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.pool = resource_pool(self.root)
+
+    def hold(self, units):
+        script = """
+from pathlib import Path
+import sys, time
+sys.path.insert(0,sys.argv[1])
+import runner
+with runner.slots(Path(sys.argv[2]), count=int(sys.argv[3]), wait=20):
+    time.sleep(30)
+"""
+        return spawn(self, ["-c", script, str(Path(runner.__file__).parent), str(self.pool), str(units)])
+
+    def test_fifo_weighted_claim_and_sigkill_recovery(self):
+        with runner.slots(self.pool):
+            large = self.hold(2)
+            wait_for(self.pool, "wait-*", 1)
+            small = self.hold(1)
+            wait_for(self.pool, "wait-*", 2)
+            self.assertEqual(len(list(self.pool.glob("run-*"))), 1)
+        wait_for(self.pool, "run-*-02-*", 1)
+        self.assertEqual(len(list(self.pool.glob("wait-*-01-*"))), 1)
+        large.kill()
+        large.wait(timeout=5)
+        wait_for(self.pool, "run-*-01-*", 1)
+        small.kill()
+        small.wait(timeout=5)
+        with runner.slots(self.pool, count=2, wait=1) as lease:
+            self.assertEqual(lease["count"], 2)
+        self.assertEqual([p.name for p in self.pool.iterdir()], ["capacity"])
+
+    def test_dead_waiter_has_no_priority_and_timeout_does_not_take_a_slot(self):
+        with runner.slots(self.pool):
+            waiter = self.hold(2)
+            wait_for(self.pool, "wait-*", 1)
+            before = time.monotonic()
+            with self.assertRaisesRegex(ReviewError, "resource_busy"), runner.slots(self.pool, wait=1):
+                self.fail("skipped earlier request")
+            self.assertGreaterEqual(time.monotonic() - before, 0.9)
+            waiter.kill()
+            waiter.wait(timeout=5)
+            with runner.slots(self.pool):
+                self.assertEqual(len(list(self.pool.glob("run-*"))), 2)
+
+    def test_invalid_or_changed_pool_and_unknown_entries_are_refused(self):
+        for invalid in [dict(count=True), dict(count=3), dict(wait=-1), dict(wait=301)]:
+            with self.assertRaisesRegex(ReviewError, "invalid_resources"):
+                runner.pool_info(self.pool, **invalid)
+        with runner.slots(self.pool):
+            (self.pool / "capacity").write_text("4\n")
+            with self.assertRaisesRegex(ReviewError, "changed_pool"), runner.slots(self.pool):
+                self.fail("reconfigured an active pool")
+        unsafe = self.pool / ("run-" + "0"*20 + "-" + "0"*32 + "-01-" + "a"*64)
+        unsafe.symlink_to(self.pool / "capacity")
+        with self.assertRaisesRegex(ReviewError, "invalid_pool_entry"), runner.slots(self.pool):
+            self.fail("followed a link")
+        self.assertTrue(unsafe.is_symlink())
+        self.assertEqual((self.pool / "capacity").read_text(), "4\n")
+        (self.pool / "capacity").chmod(0o644)
+        with self.assertRaisesRegex(ReviewError, "invalid_pool"):
+            runner.pool_info(self.pool)
 
 
 @unittest.skipUnless(sys.platform == "linux" and Path("/usr/bin/git").is_file(), "Linux Git companion")
@@ -94,6 +195,77 @@ class Runner(unittest.TestCase):
     def execute(self, job=None, plan=None):
         job = job or self.job
         return runner.run(self.host, job, (plan or self.plan(job))["scopeSha256"])
+
+    def queued_cli(self, pool):
+        job = replace(self.job, pool=pool, wait=15)
+        plan = self.plan(job)
+        self.assertEqual(plan["scope"]["resource"], runner.pool_info(pool, wait=15))
+        command = [runner.__file__, "run", "--operator", str(self.root), "--recipe", str(job.recipe),
+                   "--ticket", job.ticket, "--repo", str(job.repo), "--head", job.head,
+                   "--base", job.base, "--pool", str(pool), "--slots", "1", "--wait", "15",
+                   "--scope", plan["scopeSha256"]]
+        return spawn(self, command)
+
+    @isolated
+    def test_two_real_operators_wait_without_holding_operator_locks(self):
+        other = Runner()
+        self.addCleanup(other.doCleanups)
+        other.setUp()
+        pool = resource_pool(self.root.parent, 1)
+        with runner.slots(pool):
+            first = self.queued_cli(pool)
+            wait_for(pool, "wait-*", 1)
+            second = other.queued_cli(pool)
+            wait_for(pool, "wait-*", 2)
+            for fixture in (self, other):
+                with fixture.host._lock(seconds=1):
+                    self.assertFalse(fixture.host._has("whitewh_runs"))
+            time.sleep(.12)
+        for child in (first, second):
+            out, err = child.communicate(timeout=30)
+            self.assertEqual(child.returncode, 0, err)
+            result = json.loads(out)
+            self.assertEqual((result["status"], result["receipt"]["verdict"]), ("applied", "pass"))
+            self.assertGreaterEqual(result["receipt"]["resourceWaitMs"], 100)
+            self.assertNotIn(str(pool), out.decode())
+        self.assertEqual([p.name for p in pool.iterdir()], ["capacity"])
+
+    def test_stale_review_and_busy_pool_leave_no_admission(self):
+        pool = resource_pool(self.root.parent, 1)
+        with self.assertRaisesRegex(ReviewError, "pool_required"):
+            self.plan(replace(self.job, wait=1))
+        with runner.slots(pool):
+            with self.assertRaisesRegex(ReviewError, "resource_busy"), patch.object(
+                    runner.sandbox, "execute", side_effect=AssertionError):
+                self.execute(replace(self.job, pool=pool))
+            blocked = self.queued_cli(pool)
+            wait_for(pool, "wait-*", 1)
+            self.spec["build"]["seconds"] += 1
+            self.save()
+        out, err = blocked.communicate(timeout=10)
+        self.assertEqual((out, blocked.returncode), (b"", 2))
+        self.assertEqual(json.loads(err), {"error": "different_proposal"})
+        self.assertFalse(self.host._has("whitewh_runs"))
+
+    def test_operator_can_decline_once_after_admission_to_pool(self):
+        pool = resource_pool(self.root.parent)
+        job = replace(self.job, pool=pool)
+        review = self.plan(job)
+        calls = []
+
+        def decline():
+            with self.host._lock(), runner.slots(pool):
+                self.assertEqual(len(list(pool.glob("run-*"))), 2)
+                self.assertFalse(self.host._has("whitewh_runs"))
+            calls.append("decline")
+            raise ReviewError("deadline")
+
+        with patch.object(runner.sandbox, "execute") as probe, self.assertRaisesRegex(ReviewError, "deadline"):
+            runner.run(self.host, job, review["scopeSha256"], authorize=decline)
+        self.assertEqual(calls, ["decline"])
+        self.assertEqual(probe.call_count, 1)
+        self.assertFalse(self.host._has("whitewh_runs"))
+        self.assertEqual([p.name for p in pool.iterdir()], ["capacity"])
 
     def test_map_limits_and_missing_tool_before_admission(self):
         self.assertEqual([s["name"] for s in self.plan()["scope"]["steps"]], ["build", "unit"])

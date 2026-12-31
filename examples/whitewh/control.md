@@ -139,15 +139,60 @@ python3 -IB "$tool" run --operator "$OPERATOR" --steps 12
 python3 -IB "$tool" audit --operator "$OPERATOR" --limit 10
 ```
 
-**Only `run` pumps and steps the provider.** It can start sessions and send
+**Only `run` and `watch` pump and step the provider.** They can start sessions and send
 messages, including approved Lead consultations before a phase is released.
-It performs 1–128 cycles, one by default. Each pumps outstanding receipts
+`run` performs 1–128 cycles, one by default. Each pumps outstanding receipts
 and at most one new owner action, then runs a bounded provider step.
 There is a one-second wait between cycles. Owner calls can take longer.
 Repeat `run` while `active`. It stops early when idle, blocked or waiting
 at a gate. Review the page and actual outputs before proceeding. Check
 native prompts in the owning sessions. No trust or tool prompt is answered
 by this command. No background service continues when the command exits.
+
+### Watch approved work in the foreground
+
+Use `watch` to progress through ordinary waits and [Free intake](operator.md#give-a-monitor-one-urgent-action)
+without starting a new process for each group of cycles. Set `GENERATION`
+to the installation UUID returned by `install`. Supplying this optional
+pin refuses a different installation before scheduling. Always provide
+`--seconds` from 1 to 86,400. The original grant deadline still applies.
+
+```bash
+python3 -IB "$tool" watch --operator "$OPERATOR" --generation "$GENERATION" \
+  --seconds 900 --until-done
+```
+
+In another terminal you can inspect the page, offer commands, revoke the
+grant or submit a previously reviewed urgent instruction via the intake
+companion. One scheduling process owns the operator at a time. A second
+`watch` or `run` returns `coordinator_busy`. Views and intake keep their
+own short SDK lock. The watcher acquires no extra grants, answers no
+prompts and makes no gate decisions.
+
+The watcher waits a second between advancing cycles and backs off to eight
+seconds for unchanged receipts. While Free intake is open and idle, it
+checks the latest journal entry every two seconds. New decisions wake the
+provider on the next poll. Closing intake lets the team finish. Add
+`--until-done` to return as soon as the plan is complete. Without it,
+completed plans also wait for further decisions until the time limit.
+
+Read the single final JSON object's `stop`, `generation`, `steps` and
+`status` fields. The latest redacted report includes counts and pending
+operation IDs when available.
+
+| `stop` | Operator action |
+| --- | --- |
+| `gate` | Inspect `gate`, `build_task` and `build_attempt`. Use the [Build handoff](#build-handoff) for Build or Land. Open **Waiting for you** for a personal decision. |
+| `draft`, `paused`, `blocked` | Inspect the page and audit. Address the decision before starting another watch. |
+| `done` | Inspect the finished work. |
+| `deadline`, `signal` | Scheduling has stopped. Inspect any outstanding receipts before continuing. |
+| `inactive` | Check grant status and expiry on this exact installation. |
+
+Ctrl+C and SIGTERM wake idle polling. A cycle already in progress may
+finish its current SDK operation and record the result after a signal or
+deadline. Neither event revokes the grant. An unresolved input, replacement
+CLI or changed installation stops scheduling. Check the original audit
+before resuming. Never repeat an uncertain delivery.
 
 ### Lost replies and private audit
 
@@ -195,7 +240,8 @@ a new private filename. Do not log the ticket or reuse it on a later attempt.
 
 To pause an active phase, use a current page offering `pause`. This is a
 single offered command. Existing reservations can still start or finish
-when you explicitly run more cycles. Check `pending` until empty. To resume,
+when you explicitly run more cycles. A watcher returns at `paused`. Use
+`run` to collect pending results until `pending` is empty. To resume,
 use the newly offered `resume` action. Stopping the loop leaves the grant
 active. To fence admissions immediately, go directly to `revoke`.
 

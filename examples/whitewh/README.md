@@ -16,6 +16,8 @@ switching or native workflow canvas.
 | What you need | Start here |
 | --- | --- |
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
+| Keep a queue running or measure one upcoming task automatically | [Watch the team](auto.md) |
+| Select changed files automatically in a shared working folder | [Limit the overlay](selection.md) |
 | More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
 | Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
 | Urgent intake from a health monitor | [Delegate one action](operator.md#give-a-monitor-one-urgent-action) |

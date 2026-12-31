@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -17,6 +18,7 @@ import uuid
 
 import control
 import configure
+import intake
 from scripts.extensions.provider_lab import views
 
 
@@ -73,7 +75,7 @@ class Control(unittest.TestCase):
         if verb == "authorize":
             self.keys.append(data["key"])
             self.secrets.append(data["key"])
-        if self.failure == verb:
+        if self.failure == verb or (self.failure == "send" and verb == "action"):
             raise OSError("Private failure " + self.ticket)
         if verb == "--describe":
             answer = dict(sessionAuthority=dict(api="session.owner/1", existingSession=True))
@@ -131,6 +133,11 @@ class Control(unittest.TestCase):
         answer = self.cli("command", "--id", key, "--offer", ref, *opts)
         self.assertEqual(answer, {"status": "applied"})
         return ref
+
+    def open_free(self):
+        self.install()
+        for action in ("phases", "mode", "home", "approve"):
+            self.click(action)
 
     def test_isolated_script_and_changed_review(self):
         cmd = [sys.executable, "-IB", control.__file__, *self.args("plan", *self.config_args)]
@@ -226,6 +233,7 @@ class Control(unittest.TestCase):
         executable.write_bytes(b"new")
         sha = control.digest(b"new")
         self.assertEqual(self.cli("run", fail=True), {"error": "changed_cli"})
+        self.assertEqual(self.cli("watch", "--seconds", 10, fail=True), {"error": "changed_cli"})
         self.cli("run", "--new-cli-sha256", sha, fail=True)
         self.cli("enroll", "--new-cli-sha256", sha, fail=True)
         self.cli("revoke", fail=True)
@@ -279,6 +287,7 @@ class Control(unittest.TestCase):
             self.secrets.append(token)
             self.assertEqual(offer, control.reference(token))
         self.cli("run", fail=True)
+        self.assertEqual(self.cli("watch", "--seconds", 30, fail=True), {"error": "unresolved_input"})
         self.assertEqual(self.cli("outcome", "--offer", offer), {"status": "applied"})
         self.assertEqual(self.cli("command", *args)["status"], "stale")
         self.assertEqual(self.cli("outcome", "--offer", offer), {"status": "applied"})
@@ -292,9 +301,11 @@ class Control(unittest.TestCase):
         self.install()
         self.click("add", "Check the change")
         self.assertEqual(self.cli("run")["status"], "draft")
+        self.assertEqual(self.cli("watch", "--seconds", 10)["stop"], "draft")
         self.click("approve")
         self.assertEqual(self.cli("quiesce", "--offer", self.offer()), {"status": "applied"})
         self.assertEqual(self.cli("run")["status"], "paused")
+        self.assertEqual(self.cli("watch", "--seconds", 10)["stop"], "paused")
         self.assertNotIn("start", self.calls)
         self.click("resume")
         for steps in (0, 129):
@@ -313,6 +324,139 @@ class Control(unittest.TestCase):
         self.assertEqual(self.cli("audit")["after"], 4)
         self.assertEqual(self.calls.count("send"), 2)
 
+    def test_watch_needs_lifetime_and_original_generation(self):
+        self.install()
+        for args in ([], ["--seconds", 0], ["--seconds", 86401], ["--seconds", "none"]):
+            self.cli("watch", *args, fail=True)
+        self.assertEqual(self.cli("watch", "--seconds", 30, "--generation", ident(), fail=True),
+                         {"error": "wrong_generation"})
+        now = [time.monotonic()]
+        verify = control.executable
+
+        def delayed_check(value):
+            now[0] += 2
+            return verify(value)
+
+        with patch.object(time, "monotonic", side_effect=lambda: now[0]), patch.object(
+                control, "executable", side_effect=delayed_check):
+            report = self.cli("watch", "--seconds", 1)
+            self.assertEqual((report["stop"], report["steps"]), ("deadline", 0))
+        self.assertEqual(self.calls, ["version", "--describe", "authorize"])
+
+    @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
+    def test_watch_idle_then_urgent_input_and_clean_completion(self):
+        self.open_free()
+        generation = self.cli("status")["generation"]
+        waits = []
+
+        def inject(wake, seconds):
+            waits.append(seconds)
+            self.assertLess(len(waits), 18)
+            if len(waits) == 3:
+                # Arrives after two idle polls. A repeated incident still
+                # consumes just one task and one set of owner operations.
+                self.assertEqual(waits, [2, 2, 2])
+                with closing(control.session_host.Host(self.operator, cli="/usr/bin/false")) as host:
+                    plan = intake.plan(host, "Check alarm", 1, int(time.time()) + 90)
+                    monitor = intake.Watch(host, plan)
+                    req = dict(key=monitor.key, request=secrets.token_hex(16))
+                    self.secrets.append(monitor.key)
+                    for _ in range(2):
+                        self.assertEqual(monitor.submit(req), {"status": "applied"})
+            if self.calls.count("receipt") == 2:
+                self.click("phases")
+                self.click("close")
+
+        with patch.object(control, "wait_cycle", side_effect=inject):
+            result = self.cli("watch", "--seconds", 120, "--generation", generation, "--until-done")
+        self.assertEqual((result["status"], result["stop"], result["generation"]), ("done", "done", generation))
+        self.assertEqual((result["completed"], result["total"], result["effects"]), (1, 1, 4))
+        self.assertEqual(result["steps"], len(waits) - 1)
+        self.assertEqual(self.messages, ["codex/fixture/member2", "codex/fixture/member4"])
+        self.assertEqual(self.calls.count("authorize"), 1)
+
+    @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
+    def test_watch_uncertain_input_backs_off_until_revoked(self):
+        self.install()
+        self.click("add", "One attempt")
+        self.click("approve")
+        self.failure = "send"
+        waits = []
+
+        def revoke(wake, seconds):
+            waits.append(seconds)
+            if len(waits) == 9:
+                self.assertEqual(self.cli("revoke")["status"], "revoked")
+
+        with patch.object(control, "wait_cycle", side_effect=revoke):
+            result = self.cli("watch", "--seconds", 120)
+        self.assertEqual(result["stop"], "inactive")
+        self.assertEqual(waits[-4:], [8] * 4)
+        self.assertEqual(self.calls.count("send"), 1)
+        self.assertGreater(self.calls.count("action"), 1)
+        self.assertEqual(self.cli("audit")["rows"][-1]["state"], "unknown")
+
+    @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
+    def test_watch_time_limit_expiry_and_cli_replaced_while_idle(self):
+        binary = self.root / "dummy"
+        binary.write_bytes(b"fixture")
+        binary.chmod(0o700)
+        self.scope["cli"] = str(binary)
+        self.config.write_text(json.dumps(self.scope))
+        self.open_free()
+        result = self.cli("watch", "--seconds", 1)
+        self.assertEqual((result["stop"], result["steps"]), ("deadline", 1))
+        with patch.object(control, "wait_cycle", side_effect=lambda *_: binary.write_bytes(b"changed")):
+            self.assertEqual(self.cli("watch", "--seconds", 30, fail=True), {"error": "changed_cli"})
+        binary.write_bytes(b"fixture")
+        wall = [time.time()]
+        with patch.object(time, "time", side_effect=lambda: wall[0]), patch.object(
+                control, "wait_cycle", side_effect=lambda *_: wall.__setitem__(0, self.scope["expires"] + 1)):
+            self.assertEqual(self.cli("watch", "--seconds", 30)["stop"], "inactive")
+        self.assertEqual(self.cli("status")["status"], "expired")
+        self.assertEqual(self.calls, ["version", "--describe", "authorize"])
+
+    @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
+    def test_watch_real_signals_and_exclusive_scheduler(self):
+        self.open_free()
+        # Only the test's own child receives a signal. It has an idle Free
+        # phase, an inert CLI and no session credentials.
+        child = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import control
+wait = control.wait_cycle
+def ready(wake, seconds):
+    Path(sys.argv[2]).touch()
+    wait(wake, seconds)
+control.wait_cycle = ready
+raise SystemExit(control.main(sys.argv[3:]))
+"""
+        for number in (signal.SIGINT, signal.SIGTERM):
+            ready = self.root / str(number)
+            args = [sys.executable, "-IB", "-c", child, Path(control.__file__).parent, ready,
+                    *self.args("watch", "--seconds", 60)]
+            with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  start_new_session=True) as process:
+                try:
+                    end = time.monotonic() + 10
+                    while not ready.exists() and process.poll() is None and time.monotonic() < end:
+                        time.sleep(.02)
+                    self.assertTrue(ready.exists())
+                    self.assertEqual(self.cli("watch", "--seconds", 1, fail=True), {"error": "coordinator_busy"})
+                    self.assertEqual(self.cli("run", fail=True), {"error": "coordinator_busy"})
+                    self.assertEqual(self.cli("status")["status"], "active")
+                    process.send_signal(number)
+                    out, err = process.communicate(timeout=5)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=5)
+                self.assertEqual((process.returncode, err), (0, b""))
+                report = json.loads(out)
+                self.assertEqual((report["stop"], report["status"], report["steps"]), ("signal", "open", 1))
+        self.assertEqual(self.cli("run")["status"], "open")
+
     @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
     def test_release_ticket_only_in_exclusive_private_file(self):
         self.install()
@@ -328,8 +472,9 @@ class Control(unittest.TestCase):
         self.click("pipeline", "publish")
         self.click("home")
         self.click("approve")
-        with patch.object(time, "sleep", return_value=None):
-            report = self.cli("run", "--steps", 14)
+        with patch.object(control, "wait_cycle"):
+            report = self.cli("watch", "--seconds", 30)
+        self.assertEqual(report["stop"], "gate")
         self.assertEqual(report["status"], "build")
         self.assertNotIn("ticket", report)
         self.click("workflow")
@@ -350,8 +495,9 @@ class Control(unittest.TestCase):
         with closing(control.session_host.Host(self.operator, cli="/usr/bin/false")) as host:
             answer = host.notify(secrets.token_hex(16), f"{ticket} pass {'c' * 64}")
             self.assertEqual(answer, {"status": "applied"})
-        with patch.object(time, "sleep", return_value=None):
-            report = self.cli("run", "--steps", 14)
+        with patch.object(control, "wait_cycle"):
+            report = self.cli("watch", "--seconds", 30)
+        self.assertEqual(report["stop"], "gate")
         self.assertEqual((report["status"], report["gate"]), ("waiting", "land"))
         self.assertNotIn("ticket", report)
         recovered = self.root / "build-again"

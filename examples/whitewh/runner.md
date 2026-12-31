@@ -103,6 +103,55 @@ operation could not complete. Missing tools are named before reservation.
 There is no installer and no fallback to direct execution. Resume the
 normal operator loop after an applied verdict.
 
+## Limit simultaneous jobs on one computer
+
+Operators running as the same Linux user can share a local slot pool.
+Choose an absolute path for a **new, dedicated directory** in private
+storage outside Git checkouts. Use a local filesystem supporting Linux
+`flock` on files and directories. To create a pool with four slots once,
+run
+
+```bash
+(umask 077 && mkdir -m 700 -- "$POOL" && printf '4\n' > "$POOL/capacity")
+```
+
+Append these options to the `inputs` array **before** planning and use
+the identical array for the reviewed run.
+
+```bash
+inputs+=(--pool "$POOL" --slots 2 --wait 60)
+```
+
+* The private `capacity` file holds an integer from 1 to 32 and a newline.
+  Leave the folder, file and reservation markers untouched while in use.
+  To resize, drain all jobs, change the file and review fresh plans.
+* Each job requests 1 slot by default, up to the whole pool. The runner
+  takes all requested slots together. `--wait` is an integer from 0 to 300
+  seconds. The default 0 tries once. Omit all three options to run
+  independently. Slots are cooperative weights, with no CPU or memory
+  enforcement beyond the existing sandbox limits.
+* Review `scope.resource` for the pool identity, capacity, count and wait.
+  Planning never joins a queue. Up to 64 active and waiting jobs share a
+  pool. Registered jobs go in order, so a large request at the front
+  may leave some slots idle while earlier jobs finish.
+* Waiting holds no operator lock and reserves no build ticket.
+  `resource_busy` or `resource_queue_full` stops before admission. On
+  obtaining slots the runner rechecks the proposal, source, recipe,
+  tools, gate and cache offers. Slots cover the run through notification.
+  The receipt records `resourceWaitMs`. Suite timeouts remain separate.
+* On exit or process death Linux releases the marker lock. The next
+  participant removes abandoned markers. A suspended holder still owns
+  its slots. Recover an interrupted build by its original ticket as usual.
+  Loss of a slot never authorizes another build or notification.
+
+Trusted Python callers can preview `runner.pool_info(pool, count=2, wait=60)`
+with a `pathlib.Path`, or use `with runner.slots(pool, count=2, wait=60) as lease:`
+around other local work. The lease adds `waitedMs` to the preview. Keep
+operator locks outside the wait and avoid forking while holding slots.
+For a runner job set `Job(..., pool=pool, slots=2, wait=60)` directly.
+An optional `runner.run(..., authorize=check)` calls the trusted zero-argument
+check once immediately before reservation, after any wait. Raise to refuse.
+
 ## Reuse across worktrees
 
 The recipe above keeps both caches off. Enable at most one mode for

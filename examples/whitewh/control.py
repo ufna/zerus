@@ -1,13 +1,17 @@
 """Review and drive a private WhiteWh source installation on Linux."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from copy import deepcopy
+import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
+import select
+import signal
 import sqlite3
 import stat
 import sys
@@ -217,6 +221,27 @@ def display(host, args):
     return request(event)
 
 
+def summary(report, steps):
+    fields = ("status", "completed", "total", "held", "returns", "effects", "pending",
+              "idle", "gate", "build_task", "build_attempt")
+    return dict({k: report[k] for k in fields if k in report}, steps=steps)
+
+
+@contextmanager
+def coordinator(database):
+    # Linux flock on the private database is independent of SQLite's record
+    # locks and the SDK directory lease needed by views, intake and revoke.
+    fd = os.open(database, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("coordinator_busy") from None
+        yield os.fstat(fd)
+    finally:
+        os.close(fd)
+
+
 def run(host, steps):
     require(1 <= steps <= 128, "invalid_steps")
     for n in range(steps):
@@ -227,9 +252,108 @@ def run(host, steps):
         report = host.step()
         if report["idle"] or report["status"] in ("build", "waiting", "blocked"):
             break
-    fields = ("status", "completed", "total", "held", "returns", "effects", "pending",
-              "idle", "gate", "build_task", "build_attempt")
-    return dict({k: report[k] for k in fields if k in report}, steps=n + 1)
+    return summary(report, n + 1)
+
+
+class WatchHost(session_host.Host):
+    """Keep the original CLI and store throughout this foreground process."""
+
+    def check_pins(self):
+        require(os.path.samestat((self.root / "operator.db").lstat(), self.store_pin), "changed_installation")
+        try:
+            info = Path(self.cli).lstat()
+        except OSError:
+            raise Refused("changed_cli") from None
+        require(os.path.samestat(info, self.cli_pin) and info.st_ctime_ns == self.cli_pin.st_ctime_ns,
+                "changed_cli")
+
+    def _run(self, argv, stdin):
+        self.check_pins()
+        return super()._run(argv, stdin)
+
+
+@contextmanager
+def watch_signals():
+    # Wake an idle poll immediately. Finish any SDK operation already in
+    # progress so it can journal its exact owner receipt.
+    reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    stopped, previous = [], {}
+
+    def interrupt(number, frame):
+        if not stopped:
+            stopped.append(number)
+            os.write(writer, b"x")
+
+    try:
+        wake = select.poll()
+        wake.register(reader, select.POLLIN)
+        for number in (signal.SIGINT, signal.SIGTERM):
+            previous[number] = signal.signal(number, interrupt)
+        yield stopped, wake
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        os.close(reader)
+        os.close(writer)
+
+
+def wait_cycle(wake, seconds):
+    if seconds > 0:
+        wake.poll(math.ceil(seconds * 1000))
+
+
+def watch(host, end, until_done):
+    report, cursor, steps, delay = {"status": "stopped"}, None, 0, 1
+
+    def finish(reason):
+        result = dict(summary(report, steps), generation=host.generation, stop=reason)
+        if reason == "inactive":
+            result["status"] = "inactive"
+        return result
+
+    with watch_signals() as (stopped, wake):
+        while True:
+            if stopped or time.monotonic() >= end:
+                return finish("signal" if stopped else "deadline")
+            host.check_pins()
+            if not host.active(host.generation):
+                return finish("inactive")
+            # Capture before stepping. An input racing the step is visible
+            # next time even if it committed after the guest's last read.
+            newest = host.db.execute("SELECT seq FROM control ORDER BY seq DESC LIMIT 1").fetchone()[0]
+            if cursor != newest or report["status"] == "active":
+                cursor = newest
+                try:
+                    with host._lock(seconds=1):
+                        require(not host.unsettled() and not session_update.pending(host), "unresolved_input")
+                        code, approved = host.db.execute("SELECT program,digest FROM installation").fetchone()
+                        require(approved == host.program_pin == digest(code), "changed_installation")
+                    remaining = end - time.monotonic()
+                    if stopped or remaining <= 0:
+                        continue
+                    host.pump(read_timeout=30, read_budget=min(120, remaining))
+                    if stopped or time.monotonic() >= end:
+                        continue
+                    host.check_pins()
+                    current = host.step()
+                except RuntimeError:
+                    if not host.active(host.generation):
+                        return finish("inactive")
+                    raise
+                delay = min(8, delay * 2) if current == report else 1
+                report, steps = current, steps + 1
+                if stopped or time.monotonic() >= end:
+                    continue
+                state = report["status"]
+                if state in ("build", "waiting"):
+                    return finish("gate")
+                if state in ("draft", "paused", "blocked") or state == "done" and until_done:
+                    return finish(state)
+                require(state in ("active", "open", "done"), "invalid_report")
+            # Open Free phases and completed plans wait for a new journal
+            # entry. Polling does not invoke a worker or consume a UI offer.
+            interval = delay if report["status"] == "active" else 2
+            wait_cycle(wake, min(interval, min(end, host._until) - time.monotonic()))
 
 
 def audit(host, args):
@@ -246,6 +370,10 @@ def audit(host, args):
 def execute(args):
     require(sys.platform == "linux", "linux_required")
     action = args.action
+    if action == "watch":
+        require(type(args.seconds) is int and 1 <= args.seconds <= 86400, "invalid_seconds")
+        # Charge validation and CLI hashing against the caller's lifetime.
+        end = time.monotonic() + args.seconds
     root = canonical(args.operator, new=action in ("plan", "install"))
     private(root.parent)
     if action in ("plan", "install"):
@@ -263,7 +391,13 @@ def execute(args):
         db.execute("PRAGMA trusted_schema=OFF")
         require(db.execute("SELECT 1 FROM sqlite_schema WHERE name='whitewh_control' AND type='table'").fetchone(),
                 "unrecognized_operator")
-    with closing(session_host.Host(root, cli="/usr/bin/false")) as host:
+    with ExitStack() as stack:
+        if action in ("run", "watch"):
+            pin = stack.enter_context(coordinator(database))
+        host_type = WatchHost if action == "watch" else session_host.Host
+        host = stack.enter_context(closing(host_type(root, cli="/usr/bin/false")))
+        if action == "watch" and args.generation is not None:
+            require(type(args.generation) is str and args.generation == host.generation, "wrong_generation")
         saved = host.db.execute("SELECT * FROM whitewh_control WHERE generation=?", (host.generation,)).fetchone()
         require(saved, "unrecognized_operator")
         if action == "status":
@@ -278,12 +412,14 @@ def execute(args):
         require(host._status() != "removed"
                 and saved["binding"] == binding(host, saved["cli"], saved["cli_sha"], saved["scope_sha"]),
                 "changed_installation")
-        if action in ("enroll", "run", "revoke"):
+        if action in ("enroll", "run", "watch", "revoke"):
             approved = saved["cli_sha"]
             if action == "revoke" and args.new_cli_sha256 is not None:
                 # This invocation can only close the saved grant. Never change
                 # the approved executable for enrollment or future dispatch.
                 approved = args.new_cli_sha256
+            if action == "watch":
+                host.cli_pin = Path(saved["cli"]).lstat()
             require(approved == executable(saved["cli"]), "changed_cli")
             host.cli = saved["cli"]
         if action == "revoke":
@@ -296,6 +432,9 @@ def execute(args):
             return status(host)
         if action == "run":
             return run(host, args.steps)
+        if action == "watch":
+            host.store_pin, host.program_pin = pin, row[1]
+            return watch(host, end, args.until_done)
         return display(host, args)
 
 
@@ -308,7 +447,7 @@ def parse(argv):
     parser = Parser(description=__doc__, allow_abbrev=False)
     actions = parser.add_subparsers(dest="action", required=True)
     for name in ("plan", "install", "enroll", "status", "view", "command", "quiesce", "outcome",
-                 "run", "audit", "revoke", "remove"):
+                 "run", "watch", "audit", "revoke", "remove"):
         sub = actions.add_parser(name, allow_abbrev=False)
         sub.add_argument("--operator", required=True)
         if name in ("plan", "install"):
@@ -324,6 +463,10 @@ def parse(argv):
             sub.add_argument("--value")
         if name == "run":
             sub.add_argument("--steps", type=int, default=1)
+        if name == "watch":
+            sub.add_argument("--seconds", type=int, required=True)
+            sub.add_argument("--until-done", action="store_true")
+            sub.add_argument("--generation", help="Require this exact installation UUID before scheduling")
         if name == "revoke":
             sub.add_argument("--new-cli-sha256")
         if name == "remove":
