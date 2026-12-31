@@ -34,6 +34,7 @@ enum PointPass {
     Initial,
     Redrain,
     AfterLaunchWait,
+    AfterReceiptWait,
     #[cfg(target_os = "macos")]
     Restage,
 }
@@ -164,6 +165,7 @@ enum PointResult {
     Published,
     Unchanged,
     AwaitLaunch,
+    AwaitReceipt(PathBuf),
     Rejected(CloneReason),
     #[cfg(target_os = "macos")]
     Interrupted(CloneReason),
@@ -1303,6 +1305,8 @@ pub(super) enum PointChange {
     Saved,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Live,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    FirstIdle,
 }
 
 pub(super) fn point_change(key: &Key, old: &str, new: &str) -> anyhow::Result<Option<PointChange>> {
@@ -1317,7 +1321,8 @@ pub(super) fn point_change(key: &Key, old: &str, new: &str) -> anyhow::Result<Op
         if live_activity_eligible(key, &before["record"]) && live_activity_eligible(key, &after["record"]) {
             PointChange::Live
         } else {
-            return Ok(None);
+            return Ok(first_idle(key, before["record"].take(), after["record"].take())
+                .then_some(PointChange::FirstIdle));
         }
     };
     let before = &mut before["record"];
@@ -1401,6 +1406,60 @@ fn extend_batch(batch: &mut changes::Batch, extra: changes::Batch) -> bool {
 fn unknown_launch(record: &Value) -> bool {
     record["phase"] == "unknown" && record["activity"] == "unknown"
         && string(record, "conversation_id").is_empty()
+}
+
+// Directory activity alone does not mean another session needs the writer.
+// Retain the entire drain (including loss and control changes) and charge
+// it to the next pass. Even a repeat of the original key gets a fresh read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn wait_for_receipt(
+    batch: &mut changes::Batch,
+    mut missing: impl FnMut() -> bool,
+    mut sample: impl FnMut(usize, Duration) -> anyhow::Result<Option<changes::Batch>>,
+) -> anyhow::Result<()> {
+    let stop = Instant::now() + Duration::from_millis(275);
+    for _ in 0..11 {
+        let left = stop.saturating_duration_since(Instant::now());
+        if left.is_zero() || batch.entries >= STEP_ENTRIES || !missing() {
+            break;
+        }
+        let timeout = left.min(Duration::from_millis(25));
+        if let Some(extra) = sample(STEP_ENTRIES - batch.entries, timeout)? {
+            extend_batch(batch, extra);
+            if batch.restart || batch.keys.len() != 1 {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn receipt_wait_retains_wakeups_and_yields_to_another_key_or_loss() {
+    let first = Key("first.json".into());
+    for stop in ["loss", "other", "budget", "timeout"] {
+        let mut batch = changes::Batch { keys: vec![first.clone()], ..Default::default() };
+        let mut calls = 0;
+        wait_for_receipt(&mut batch, || true, |limit, _| {
+            calls += 1;
+            assert_eq!(limit, STEP_ENTRIES - calls + 1);
+            let mut next = changes::Batch { entries: 1, ..Default::default() };
+            match calls {
+                1 => (), // Unrelated directory activity.
+                2 => next.keys.push(first.clone()),
+                3 if stop == "other" => next.keys.push(Key("second.json".into())),
+                3 if stop == "loss" => next.restart = true,
+                3 if stop == "budget" => next.entries = limit,
+                _ => assert_eq!(stop, "timeout"),
+            }
+            Ok(Some(next))
+        }).unwrap();
+        assert_eq!(calls, if stop == "timeout" { 11 } else { 3 });
+        assert_eq!(batch.entries, if stop == "budget" { STEP_ENTRIES } else { calls });
+        assert_eq!(batch.restart, stop == "loss");
+        assert_eq!(batch.keys.len(), if stop == "other" { 2 } else { 1 });
+    }
 }
 
 // Keep one deadline outside the gate. A launch can publish a second
@@ -1573,13 +1632,23 @@ fn point_delivery(
 fn unused_identity(
     store: &Store, generation: i64, key: &Key, record: &Value,
 ) -> anyhow::Result<bool> {
-    Ok(store.db.query_row(
+    let absent: bool = store.db.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM sources WHERE source=?1)
-            AND NOT EXISTS(SELECT 1 FROM snapshots WHERE generation=?2 AND source=?1)
-            AND NOT EXISTS(SELECT 1 FROM sources INDEXED BY sources_name
-                WHERE tombstone=0 AND json_extract(seed,'$.record.name')=?3)
+            AND NOT EXISTS(SELECT 1 FROM snapshots WHERE generation=?2 AND source=?1)",
+        params![key.0, generation], |r| r.get(0),
+    )?;
+    Ok(absent && unique_identity(store, generation, key, record)?)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unique_identity(
+    store: &Store, generation: i64, key: &Key, record: &Value,
+) -> anyhow::Result<bool> {
+    Ok(store.db.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sources INDEXED BY sources_name
+                WHERE tombstone=0 AND json_extract(seed,'$.record.name')=?3 AND source<>?1)
             AND NOT EXISTS(SELECT 1 FROM snapshots INDEXED BY snapshots_session
-                WHERE generation=?2 AND json_extract(seed,'$.record.session_id')=?4)
+                WHERE generation=?2 AND json_extract(seed,'$.record.session_id')=?4 AND source<>?1)
             AND NOT EXISTS(SELECT 1 FROM snapshots INDEXED BY snapshots_conversation
                 WHERE generation=?2 AND json_extract(seed,'$.record.conversation_id')=?5)",
         params![key.0, generation, string(record, "name"), string(record, "session_id"),
@@ -1611,6 +1680,72 @@ fn launch_identity(record: &Value) -> bool {
             let text = string(record, field);
             uuid::Uuid::parse_str(text).is_ok_and(|id| !id.is_nil() && id.to_string() == text)
         })
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn pending_launch(key: &Key, record: &Value) -> bool {
+    launch_identity(record) && unknown_launch(record)
+        && !key.0.starts_with("dsh/") && !key.0.starts_with("opencode/")
+        && matches!(string(record, "state"), "" | "running")
+        && !string(record, "pane").is_empty()
+        && record["_listing"]["pending_launch"] == true
+        && record["_listing"]["live_public"] == false
+        && record["_listing"]["requires_canonical"] == false
+        && record["_listing"]["process_pin_checked"] == true
+        && process_index::pins::Pin::display_seed(record).is_some()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn launch_proof(store: &Store, key: &Key, record: &Value, stats: &mut Stats, retry_missing: bool)
+    -> std::result::Result<(), PointResult>
+{
+    let reject = PointResult::Rejected(CloneReason::MissingBase);
+    let Ok(id) = string(record, "session_id").parse() else { return Err(reject) };
+    let pending = pending_launch(key, record);
+    if STEP_BYTES - stats.bytes < 4097 || !pending && (!live_activity_eligible(key, record)
+        || record["_listing"]["live_public"] != true)
+    {
+        return Err(reject);
+    }
+    stats.bytes += 4097; // Maximum receipt read, including the overflow probe.
+    let folder = launches::folder_in(&store.root.path);
+    match watch_source::initial_receipt(&folder, id, record) {
+        Some(true) => Ok(()),
+        None if retry_missing && !pending => Err(PointResult::AwaitReceipt(
+            folder.join(format!("{}.json", string(record, "launch_id"))),
+        )),
+        _ => Err(reject),
+    }
+}
+
+// The first native event supplies a conversation, never a new launch.
+// Compare the entire remaining projection, including the original child and
+// supervisor pins. Do not expand the ordinary live or saved change classes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn first_idle(key: &Key, mut before: Value, mut after: Value) -> bool {
+    if !pending_launch(key, &before) || !launch_identity(&after)
+        || after["phase"] != "idle" || !live_activity_eligible(key, &after)
+        || after["_listing"]["live_public"] != true
+        || !before["transcript"].is_null()
+        || !["active_tools", "subagents"].iter().all(|field| {
+            [&before, &after].iter().all(|r| r[*field].is_null() || r[*field].as_object().is_some_and(|v| v.is_empty()))
+        })
+    {
+        return false;
+    }
+    for row in [&mut before, &mut after] {
+        let fields = row.as_object_mut().unwrap();
+        for field in ["conversation_id", "conversation_state", "transcript", "activity", "phase",
+            "updated", "last_event_at", "last_main_progress_at", "main_done", "active_tools", "subagents"]
+        {
+            fields.remove(field);
+        }
+        let classification = fields.get_mut("_listing").unwrap().as_object_mut().unwrap();
+        for field in ["pending_launch", "live_public", "saved_before_first_message"] {
+            classification.remove(field);
+        }
+    }
+    before == after
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1707,6 +1842,17 @@ fn try_point(
             let Ok(Some(change)) = point_change(key, &old_seed, &seed) else {
                 return Ok(PointResult::Rejected(CloneReason::UnsupportedChange));
             };
+            if change == PointChange::FirstIdle {
+                if !single || !store::valid_version(&old_stamp) {
+                    return Ok(PointResult::Rejected(CloneReason::UnsupportedChange));
+                }
+                let record = &Seed::decode(key, &seed)?["record"];
+                if launch_proof(store, key, record, stats, false).is_err()
+                    || !unique_identity(store, cut.generation, key, record)?
+                {
+                    return Ok(PointResult::Rejected(CloneReason::UnsupportedChange));
+                }
+            }
             (old_seed, old_stamp, from, change)
         } else {
             let Ok(decoded) = Seed::decode(key, &seed) else {
@@ -1730,15 +1876,9 @@ fn try_point(
                 if may_wait && unknown_launch(record) {
                     return Ok(PointResult::AwaitLaunch);
                 }
-                if !live_activity_eligible(key, record) || record["_listing"]["live_public"] != true
-                    || STEP_BYTES - stats.bytes < 4097
-                {
-                    return Ok(PointResult::Rejected(CloneReason::MissingBase));
-                }
-                stats.bytes += 4097; // Maximum receipt read, including the overflow probe.
-                let id = uuid::Uuid::parse_str(string(record, "session_id"))?;
-                if !watch_source::original_launch(&launches::folder_in(&store.root.path), id, record) {
-                    return Ok(PointResult::Rejected(CloneReason::MissingBase));
+                let retry = matches!(candidate.pass, PointPass::Initial | PointPass::AfterLaunchWait);
+                if let Err(outcome) = launch_proof(store, key, record, stats, retry) {
+                    return Ok(outcome);
                 }
                 PointChange::Live
             };
@@ -1782,13 +1922,16 @@ fn try_point(
     }
     let removal = replacements[0].row.is_none();
     let insertion = replacements[0].from_revision == 0;
+    let first_event = kind == Some(PointChange::FirstIdle);
     let canonical = if removal || (insertion && kind == Some(PointChange::Saved)) {
         store.saved_membership_fence(&cut)?
     } else {
         let stamps = replacements.iter().filter_map(|edit| {
             edit.row.as_ref().map(|(_, stamp)| (edit.key.0.as_str(), stamp.as_str()))
         }).collect();
-        let addition = replacements[0].row.as_ref().filter(|_| insertion).map(|(seed, _)| seed.as_str());
+        // A newly learned conversation requires the same complete writer
+        // history and exact projection as a new launch.
+        let addition = replacements[0].row.as_ref().filter(|_| insertion || first_event).map(|(seed, _)| seed.as_str());
         store.point_fence(&cut, &stamps, addition)?
     };
     let Some(canonical) = canonical else {
@@ -1845,8 +1988,8 @@ fn try_point(
             params![next, cut.generation, key.0, from_revision, old_seed, old_stamp, charge],
         )?;
         tx.prepare_cached("UPDATE meta SET revision=?1 WHERE id=1")?.execute([next])?;
-        if *from_revision == 0 || row.is_none() {
-            // This changes membership within a generation. Invalidate
+        if *from_revision == 0 || row.is_none() || first_event {
+            // A new conversation can change visible membership. Invalidate
             // direct saved-row projection even in an older running Watch.
             tx.execute("UPDATE meta SET writes=writes+1 WHERE id=1", [])?;
         }
@@ -2417,6 +2560,28 @@ impl Background {
                         until,
                     )? {
                         PointResult::Unchanged => return Ok(point_stats),
+                        PointResult::AwaitReceipt(path) => {
+                            // The tmux client can return after its child sent
+                            // SessionStart. The receipt is outside the binding
+                            // feed. Yield the gate and keep no staged inputs.
+                            drop(store);
+                            point_stats.entries = candidate.batch.entries;
+                            candidate.batch.entries = 0;
+                            candidate.batch.caught_up = false;
+                            wait_for_receipt(&mut candidate.batch,
+                                || matches!(path.try_exists(), Ok(false)),
+                                |limit, timeout| {
+                                    #[cfg(target_os = "linux")]
+                                    let ready = changes.wait_for_activity(timeout.as_millis() as i32);
+                                    #[cfg(target_os = "macos")]
+                                    let ready = changes.receipt_wait_interrupted(timeout);
+                                    ready.then(|| changes.drain(limit)).transpose()
+                                },
+                            )?;
+                            self.prepared = Some(Prepared::new(candidate.batch, PointPass::AfterReceiptWait));
+                            point_stats.continuing = true;
+                            return Ok(point_stats);
+                        }
                         PointResult::AwaitLaunch => {
                             // A new launch can write the same binding several
                             // times before the first native session event.

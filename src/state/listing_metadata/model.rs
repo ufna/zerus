@@ -107,6 +107,7 @@ impl Seed {
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if public["_listing"]["live_public"] == true
+            || public["_listing"]["pending_launch"] == true
             || public["_listing"]["finished_children_digest"].is_string()
             || public["_listing"]["working_children_digest"].is_string()
         {
@@ -124,6 +125,7 @@ impl Seed {
             public.as_object_mut().unwrap().remove(FIELD);
             let classification = public["_listing"].as_object_mut().unwrap();
             classification.remove("process_pin_checked");
+            classification.remove("pending_launch");
             classification.remove("finished_children_digest");
             classification.remove("working_children_digest");
         }
@@ -274,10 +276,7 @@ impl Seed {
         ]
         .iter()
         .any(|key| record.get(*key).is_some());
-        let live = matches!(string(record,"agent"),"claude"|"codex")
-                && matches!(string(record,"phase"),"idle"|"working"|"tool")
-                && matches!(string(record,"activity"),"idle"|"busy")
-                && !string(record,"conversation_id").is_empty()
+        let public_run = matches!(string(record,"agent"),"claude"|"codex")
                 && string(record,"expected_id").is_empty()
                 && string(record,"error").is_empty()
                 && ["expected_id","error"].iter().all(|key|record[*key].is_null()||record[*key].is_string())
@@ -287,6 +286,9 @@ impl Seed {
                 && !["pending_approval","pending_approval_at","pending_child_approvals","child_approval_overflow","exited_at","session_end","permissions_pending","startup_choice"]
                     .iter().any(|key|record.get(*key).is_some())
                 && (record["pending_questions"].is_null() || record["pending_questions"].as_object().is_some_and(|questions|questions.is_empty()));
+        let live = public_run && matches!(string(record,"phase"),"idle"|"working"|"tool")
+            && matches!(string(record,"activity"),"idle"|"busy")
+            && !string(record,"conversation_id").is_empty();
         out.insert("_listing".into(),json!({
             // A parent always needs the original canonical overlay, even if
             // its own progress can be published within the same generation.
@@ -300,6 +302,18 @@ impl Seed {
         if record["startup_kind"] == "new" && string(record, "conversation_id").is_empty() {
             out.get_mut("_listing").unwrap()["saved_before_first_message"] =
                 json!(lifecycle::saved_before_first_message(record));
+            // Preserve a pin only after the actual child has been published.
+            // The supervisor's first write cannot qualify. This never makes
+            // an unconfirmed launch eligible for live activity projection.
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if public_run && record["phase"] == "unknown" && record["activity"] == "unknown"
+                && (record["conversation_id"].is_null() || record["conversation_id"] == "")
+                && ["active_tools", "subagents"].iter()
+                    .all(|k| record[*k].is_null() || record[*k].as_object().is_some_and(|v| v.is_empty()))
+                && process_index::pins::Pin::display_seed(record).is_some()
+            {
+                out.get_mut("_listing").unwrap()["pending_launch"] = json!(true);
+            }
         }
         for (key, fields) in [
             (

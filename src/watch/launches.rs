@@ -4,9 +4,10 @@ use super::*;
 use std::collections::HashSet;
 use uuid::Uuid;
 
-// A receipt is usually committed before the first session event. Use
-// the existing debounce window without adding any idle polling.
+// The first event can arrive several pulses after the receipt. Sample
+// only while a replacement is queued, with an absolute per-receipt bound.
 pub(super) const CHECK: Duration = Duration::from_millis(40);
+const RECEIPT_WINDOW: Duration = PULSE.saturating_mul(3);
 // Leave space for both 10 ms journal busy timeouts before a scheduled job.
 pub(super) const CHECK_BUDGET: Duration = Duration::from_millis(20);
 
@@ -16,16 +17,18 @@ pub(super) struct Roster {
     ambiguous: bool,
     added: usize,
     retry: Vec<Uuid>,
-    check: Option<Instant>,
+    check: Option<(Instant, Instant)>,
 }
 
 impl Roster {
     pub(super) fn expect_hint(&mut self, now: Instant) {
-        self.check = Some(now + CHECK);
+        self.check = Some((now + CHECK, now + RECEIPT_WINDOW));
     }
 
-    pub(super) fn end_checks(&mut self) {
-        self.check = None;
+    pub(super) fn expire_checks(&mut self, now: Instant) {
+        if self.check.is_some_and(|(_, until)| now >= until) {
+            self.check = None;
+        }
     }
 
     fn check_due(
@@ -34,9 +37,10 @@ impl Roster {
         listing: Option<Instant>,
         refresh: Option<Instant>,
     ) -> Option<Instant> {
-        let at = self.check?.max(now);
+        let (next, until) = self.check?;
+        let at = next.max(now);
         let listing = listing?;
-        let deadline = listing.min(refresh.unwrap_or(listing));
+        let deadline = listing.min(refresh.unwrap_or(listing)).min(until);
         (at + CHECK_BUDGET <= deadline).then_some(at)
     }
 
@@ -144,12 +148,12 @@ impl Watch<'_> {
     }
 
     pub(super) fn check_launch_hint(&mut self, now: Instant) {
-        self.launches.end_checks();
+        let Some((_, until)) = self.launches.check.take() else { return };
         let Some(ids) = self.peek_launches() else {
             return;
         };
         if ids.is_empty() {
-            self.launches.expect_hint(now);
+            self.launches.check = Some((now + CHECK, until));
         } else {
             self.start_launches(ids);
         }
@@ -170,6 +174,7 @@ impl Watch<'_> {
         // A probe may have queued only a metadata update on this pulse.
         self.emit_catalog();
         if self.can_show_launches() && self.spawn_launches(ids, None) {
+            self.launches.check = None;
             self.catalog_job = Some(CatalogJob::Launch);
         }
     }
@@ -370,7 +375,7 @@ mod tests {
             roster.expect_hint(now);
         }
         assert_eq!(roster.check_due(now, listing, None), None);
-        roster.end_checks();
+        roster.expire_checks(now + RECEIPT_WINDOW);
         assert_eq!(roster.check_due(now, Some(start + PULSE), None), None);
     }
 
@@ -405,9 +410,19 @@ mod tests {
         watch.journal = Some(reader);
         let prior = Uuid::new_v4();
         watch.launches.retry = vec![prior];
-        let now = Instant::now();
+        let start = Instant::now();
+        let now = start + PULSE;
+        watch.launches.expect_hint(start);
+        // A refresh occupying a pulse must not erase the only receipt
+        // observation. Leave the journal for a check in the next gap.
+        watch.catalog_job = Some(CatalogJob::Refresh);
+        watch.pulse(now);
+        watch.catalog_job = None;
+        let listing = Some(start + RECEIPT_WINDOW + PULSE);
+        assert_eq!(watch.launches.check_due(now, listing, None), Some(now));
         watch.check_launch_hint(now);
-        assert_eq!(watch.launches.check, Some(now + CHECK));
+        assert_eq!(watch.launches.check, Some((now + CHECK, start + RECEIPT_WINDOW)));
+        assert_eq!(watch.launches.check_due(start + RECEIPT_WINDOW, listing, None), None);
         db.execute_batch("BEGIN EXCLUSIVE; INSERT INTO events VALUES(6,'other');")
             .unwrap();
         watch.check_launch_hint(now + CHECK);

@@ -438,6 +438,16 @@ impl Changes {
         self.wait_for_bindings(Duration::from_millis(200), None, false);
     }
 
+    // A receipt isn't a binding. Don't debounce any concurrent feed work.
+    pub fn receipt_wait_interrupted(&self, timeout: Duration) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let delivered = Arc::clone(&state.delivered);
+        let (state, _) = delivered.wait_timeout_while(state, timeout, |s| {
+            s.restart.is_none() && s.events.is_empty()
+        }).unwrap_or_else(|e| e.into_inner());
+        state.restart.is_some() || !state.events.is_empty()
+    }
+
     // Called after committing the scan cursor and releasing the writer.
     // Only the next bounded drain may consume an event or establish a cut.
     pub fn wait_for_scan_delivery(&self) {

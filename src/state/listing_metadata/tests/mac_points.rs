@@ -99,14 +99,23 @@ fn check_launch(delayed: bool, completes: bool) {
     let pending = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
     assert!(pending.continuing && pending.started.is_none() && pending.published_cut.is_none());
     if !completes {
-        // The very same unknown row after the wait must take the ordinary
-        // recovery path instead of starting another wait.
+        // A delayed provider leaves the same pinned child after the wait.
+        // Publish the unconfirmed row once, then its first conversation.
         let worker = work.as_mut().unwrap();
         worker.deliver_key(&Key::at(&root, &file).unwrap());
         worker.await_points(1);
-        let fallback = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
-        assert!(!fallback.continuing);
-        assert_eq!(fallback.started, Some(accounting::Started::Clone(accounting::CloneReason::MissingBase)));
+        let unconfirmed = publish(&root, &mut work);
+        assert_eq!(unconfirmed.generation, original.generation);
+        assert_eq!(unconfirmed.high_water, original.high_water + 1);
+        write(&row);
+        work.as_mut().unwrap().await_points(1);
+        let ready = publish(&root, &mut work);
+        assert_eq!(ready.generation, original.generation);
+        assert_eq!(ready.high_water, unconfirmed.high_water + 1);
+        let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+        let old = pages::Cursor::after_cut(&unconfirmed, "");
+        assert_eq!(reader.page_limit(Some(&old), 1).unwrap().rows[0].1["record"]["phase"], "unknown");
+        assert_eq!(reader.page_limit(None, 1).unwrap().rows[0].1["record"]["phase"], "idle");
         return;
     }
     write(&row);
