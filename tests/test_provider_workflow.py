@@ -339,5 +339,147 @@ class Workflow(unittest.TestCase):
         self.run_batch(True)
 
 
+@unittest.skipUnless(test_pause.TMUX and (
+    (sys.platform == "linux" and os.environ.get("ZERUS_TEST_BWRAP") == "1") or
+    (sys.platform == "darwin" and os.environ.get("ZERUS_LAB_MAC") == "1")
+), "opt-in local sandbox and private tmux")
+class WorkroomDesktop(unittest.TestCase):
+    """Drive the desktop operator through its public requests and real owner CLI."""
+
+    def setUp(self):
+        self.test = terminals.SessionHost()
+        self.addCleanup(self.test.doCleanups)
+        answer = '''
+    assert agent == "codex" and item.startswith(("Do task #", "Review #"))
+    event("UserPromptSubmit", prompt=text, require_success=True)
+    prompt()
+    if "Hold for revocation" in item:
+        (home / "holding").touch()
+        deadline = time.monotonic() + 20
+        while not (home / "release").exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError("fixture barrier never released")
+            time.sleep(.025)
+    value = 1
+'''
+        probe = terminals.PROBE.replace(terminals.ANSWER, answer)
+        probe = probe.replace("    with (home / (", FINISHED + "    with (home / (")
+        with patch.object(terminals, "PROBE", probe):
+            self.test.setUp()
+        self.fixture = self.test.fixture
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.fixture.project)
+        with patch.object(sys, "path", [str(test_pause.REPO), *sys.path]):
+            from scripts.extensions.provider_lab import session_desktop
+            if sys.platform == "darwin":
+                from scripts.extensions.provider_lab import mac_worker
+                # The terminal fixture needs Python 3.11+ for tomllib. Resolve
+                # the real sandbox command in the desktop's Apple interpreter.
+                def apple_command(code, state, *, read_only=False):
+                    return json.loads(subprocess.check_output([
+                        "/usr/bin/python3", "-ISB", "-c",
+                        "import json, sys, pathlib; sys.path.insert(0,sys.argv[1]); "
+                        "import mac_worker; print(json.dumps(mac_worker.command("
+                        "pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), "
+                        "read_only=sys.argv[4]=='ro')))",
+                        Path(mac_worker.__file__).parent, code, state, "ro" if read_only else "rw",
+                    ], timeout=10))
+                launcher = patch.object(mac_worker, "command", apple_command)
+                launcher.start()
+                self.addCleanup(launcher.stop)
+        self.desktop = session_desktop
+
+    def request(self, op, **args):
+        return self.desktop.dispatch(self.fixture.root / "providers", dict(op=op, **args), cli=test_pause.HGS)
+
+    def display(self, op, **args):
+        return self.request("display", request=dict(op=op, **args))
+
+    def click(self, action, **args):
+        offer = self.display("view", **self.page)
+        self.assertIn(action, [a["id"] for a in offer["view"]["actions"]])
+        reply = self.display("command", **self.page, token=offer["token"], id=action, **args)
+        self.assertEqual(reply, {"status": "applied"})
+
+    def drive(self, pin, finished):
+        deadline = time.monotonic() + 60
+        while not finished(self.request("tick", **pin)):
+            if time.monotonic() >= deadline:
+                self.fail(f"Workroom timed out. Last view {self.display('view', **self.page)['view']!r}")
+            time.sleep(.05)
+
+    def test_dependent_tasks_member_tabs_and_stop_during_send(self):
+        source = test_pause.REPO / "examples/workroom/workroom.py"
+        ready, = self.request("add", source=source.read_text())["providers"]
+        package = ready["id"]
+        self.page = dict(provider=package, surface="page", selection=None)
+        self.assertEqual((ready["name"], ready["digest"], ready["session"]["phase"]),
+                         ("Workroom", digest(source), "ready"))
+        self.assertEqual(self.display("list"), {"providers": []})
+        folder = self.fixture.project
+        info = folder.stat()
+        scope = dict(folder=str(folder), device=str(info.st_dev), inode=str(info.st_ino))
+        with self.assertRaisesRegex(self.desktop.Failure, "stale"):
+            self.request("enable", id=package, generation=ready["generation"], digest=ready["digest"],
+                         scope=dict(scope, inode=str(info.st_ino + 1)))
+        self.assertEqual(self.fixture.cli("access", {})["entries"], [])
+        enabled, = self.request("enable", id=package, generation=ready["generation"],
+                                digest=ready["digest"], scope=scope)["providers"]
+        self.assertEqual((enabled["session"]["phase"], enabled["session"]["targets"]), ("active", 3))
+        pin = dict(id=package, generation=enabled["generation"])
+        self.assertEqual(self.display("list"), {"providers": [package]})
+        self.assertEqual(self.display("groups", provider=package)["groups"], [])
+        self.click("add", value="Prepare the first draft")
+        self.click("add", value="[1] Check the accepted draft")
+        self.click("resume")
+        self.drive(pin, lambda tick: tick["idle"])
+        page = self.display("view", **self.page)["view"]
+        self.assertEqual(page["rows"][0], dict(label="Done", value="2 of 2 accepted, 0 returned"))
+        self.assertEqual(page["graph"][1]["after"], ["task-1"])
+        self.test.wait_for_result("codex", count=4)
+        self.assertEqual([r["id"] for r in self.test.calls if r["op"] == "send"],
+                         ["work-1-1", "review-1-1", "work-2-1", "review-2-1"])
+        for _, request, _ in self.test.sends:
+            receipt = self.fixture.cli("receipt", self.test.lookups[request])
+            self.assertEqual((receipt["status"], receipt["value"]), ("confirmed", 1))
+
+        group, = self.display("groups", provider=package)["groups"]
+        members = group["members"]
+        self.assertEqual([m["label"] for m in members], ["Worker A", "Worker B", "Reviewer"])
+        self.assertEqual(len({m["launch"] for m in members}), 3)
+        for member, position in zip(members, (0, 2, 1)):
+            binding = self.fixture.binding(self.test.sends[position][0])
+            self.assertEqual((binding["agent"], binding["launch_dir"]), ("codex", str(folder)))
+            self.assertEqual(member["machine"], self.test.machine)
+            for key in ("launch", "run", "conversation"):
+                self.assertEqual(member[key], binding[key + "_id"])
+            tab = dict(self.page, surface="tab", selection=member["selection"])
+            self.assertEqual(self.display("view", **tab)["view"]["title"], "Workroom / " + member["label"])
+
+        self.click("add", value="Hold for revocation")
+        self.click("resume")
+        self.drive(pin, lambda tick: (self.fixture.root / "holding").exists())
+        lookup = self.test.lookups[self.test.sends[-1][1]]
+        self.assertEqual(self.fixture.cli("receipt", lookup), {"active": True, "status": "waiting"})
+        ended, = self.request("disable", **pin)["providers"]
+        self.assertEqual(ended["session"]["phase"], "ended")
+        (self.fixture.root / "release").touch()
+        self.assertEqual(self.display("list"), {"providers": []})
+        self.fixture.wait(lambda: self.fixture.cli("receipt", lookup).get("late") == 1)
+        self.assertEqual(self.fixture.cli("receipt", lookup), dict(active=False, status="closed", late=1))
+        with self.assertRaisesRegex(self.desktop.Failure, "stale"):
+            self.request("tick", **pin)
+        self.assertEqual(self.request("remove", id=package, generation=ended["generation"]), {"providers": []})
+        with self.assertRaisesRegex(self.desktop.Failure, "stale"):
+            self.request("tick", **pin)
+        self.assertEqual((len(self.test.admissions), len(self.test.sends)), (8, 5))
+        # Revoking access leaves the original agents with their owner. The
+        # private profile has no configured account, so all use native Codex.
+        for name in {name for name, _, _ in self.test.sends}:
+            session = json.loads(self.fixture.hgs("inspect", name, "--summary"))
+            self.assertEqual(session["account_id"], "native-codex")
+            self.assertIn(session["run_id"], {member["run"] for member in members})
+
+
 if __name__ == "__main__":
     unittest.main()

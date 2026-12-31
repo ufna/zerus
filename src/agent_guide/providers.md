@@ -7,7 +7,14 @@ command and outcome in one Python file. Use provider.view/1. This grants
 no session control. Install in Settings > Extensions > Local providers.
 The person approves execution in a native dialog. Never simulate consent.
 
-The source SDK offers a separate session/1 experiment in
+To use ordinary sessions from a local file, start with
+examples/workroom/workroom.py. Use provider.session/1 and a targets string
+from "1" to "4". The person selects one folder and approves up to 128
+starts and sends over 24 hours for fresh local Codex sessions. Agents have
+their normal OS access. Keep the desktop running. Disable ends access and
+leaves the sessions running. See docs/provider-sdk.md for recovery.
+
+The source SDK offers the same session/1 operations in
 docs/provider-sessions.md. A trusted Linux operator can approve an exact
 program and fresh launch slots once. The native_step entry point uses
 targets, start, send and receipt. The result inbox alone grants no control.

@@ -1,0 +1,163 @@
+//! Native approval for one session operator. The display bridge is not a
+//! scheduler. Each tick is a separate, bounded exchange on a blocking worker.
+use super::*;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+static RUNNING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn folder(path: PathBuf) -> Result<(Value, fs::File)> {
+    let dir = path.to_str().ok_or("invalid")?;
+    if !path.is_absolute() || dir.chars().any(|c| {
+        c.is_control() || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    }) || dir.len() > 4096 || path.canonicalize().map_err(|_| "invalid")?.as_os_str() != path.as_os_str() {
+        return Err("invalid");
+    }
+    // Keep the selected object alive through owner admission. A new
+    // directory at the same name cannot reuse its inode during review.
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|_| "invalid")?;
+    let info = handle.metadata().map_err(|_| "invalid")?;
+    if path.canonicalize().map_err(|_| "invalid")?.as_os_str() != path.as_os_str() {
+        return Err("invalid");
+    }
+    Ok((
+        json!({"folder":dir, "device":info.dev().to_string(), "inode":info.ino().to_string()}),
+        handle,
+    ))
+}
+
+pub(super) fn review(
+    app: &AppHandle,
+    mut request: Value,
+    digest: &str,
+    session: &Value,
+    remove: bool,
+) -> Result<Option<(Value, Option<fs::File>)>> {
+    let window = crate::main_window(app).ok_or(UNAVAILABLE)?;
+    let id = request["id"].as_str().ok_or("invalid")?.to_owned();
+    let mut held = None;
+    let (title, message, accept) = if remove {
+        if !matches!(session["phase"].as_str(), Some("ready" | "ended")) {
+            return Err("stale");
+        }
+        (text!("Uninstall this session provider?"),
+         render(&text!("Zerus removes the installed program. Its private session records, receipts, agent conversations and the original file stay on this computer.")),
+         text!("Uninstall"))
+    } else {
+        if session["phase"] != "ready" {
+            return Err("stale");
+        }
+        let count = session["targets"]
+            .as_u64()
+            .filter(|n| (1..=4).contains(n))
+            .ok_or("invalid")?;
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title(render(&text!("Choose a working folder for new sessions")))
+            .set_parent(&window)
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        let (scope, handle) = folder(file.into_path().map_err(|_| "invalid")?)?;
+        held = Some(handle);
+        let line = render(&text!("New local Codex sessions"));
+        let risk = render(&text!("This Python extension can start agents and send them instructions without asking again. Agents use your current defaults and normal account permissions. They can act outside this folder."));
+        let limit = render(&text!("Access ends after 24 hours or 128 operations, including launches. End access in Extensions to stop new work. Existing agents keep running."));
+        let message = format!(
+            "{line} — {count}\n{}\n\n{risk}\n\n{limit}",
+            scope["folder"].as_str().ok_or("invalid")?
+        );
+        request["scope"] = scope;
+        (
+            text!("Allow this extension to use new sessions?"),
+            message,
+            text!("Trust and enable"),
+        )
+    };
+    let confirmed = app
+        .dialog()
+        .message(format!("{id}\n\n{message}\n\nSHA-256\n{digest}"))
+        .title(render(&title))
+        .parent(&window)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            render(&accept),
+            render(&text!("Cancel")),
+        ))
+        .blocking_show();
+    Ok((confirmed && crate::main_window(app).is_some()).then_some((request, held)))
+}
+
+#[test]
+fn selected_directory_identity_survives_replacement() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().canonicalize().unwrap().join("selected");
+    fs::create_dir(&path).unwrap();
+    let (scope, handle) = folder(path.clone()).unwrap();
+    fs::remove_dir(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert_eq!(scope["inode"], handle.metadata().unwrap().ino().to_string());
+    assert_ne!(scope["inode"], path.metadata().unwrap().ino().to_string());
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    assert!(folder(alias).is_err());
+}
+
+struct Guard(String);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+pub(super) fn supervise(root: &Path, list: &Value) {
+    let Some(rows) = list["providers"].as_array() else {
+        return;
+    };
+    for row in rows.iter().take(4) {
+        if row["session"]["phase"] != "active" || row["enabled"] != true {
+            continue;
+        }
+        let Some(pin) = row["generation"].as_str().filter(|s| hex(s, 32)) else {
+            continue;
+        };
+        if !RUNNING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pin.to_owned())
+        {
+            continue;
+        }
+        let guard = Guard(pin.to_owned());
+        let tick = json!({"op":"tick","id":row["id"],"generation":pin});
+        let root = root.to_path_buf();
+        tauri::async_runtime::spawn(async move {
+            let _guard = guard;
+            let mut delay = 1;
+            loop {
+                // Yield to control and display requests. Never share their
+                // semaphore with owner IO. The operator rechecks the grant
+                // at reservation and again at the actual owner admission.
+                let path = root.clone();
+                let request = tick.clone();
+                let outcome = tokio::task::spawn_blocking(move || exchange(&path, &request)).await;
+                delay = match outcome {
+                    Ok(Err("stale")) => break,
+                    Ok(Ok(reply)) if reply["idle"] == false => 2,
+                    Ok(Ok(_)) => 8,
+                    _ => (delay * 2).min(60),
+                };
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
+        });
+    }
+}

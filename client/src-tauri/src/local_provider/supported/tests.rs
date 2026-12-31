@@ -118,3 +118,71 @@ fn embedded_operator_loads_only_approved_bytes_and_fences_old_commands() {
     assert_eq!(removed, json!({"providers":[]}));
     assert!(view().is_err());
 }
+
+#[test]
+fn session_installation_uses_native_scope_and_the_same_private_registry() {
+    if !program_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("providers");
+    let owner = dir.path().join("fixture");
+    let invoke = |req: Value| exchange_with(&root, &req, &owner);
+    let source = include_str!("../../../../../examples/workroom/workroom.py");
+    let installed = invoke(json!({"op":"add","source":source})).unwrap();
+    let row = &installed["providers"][0];
+    assert_eq!(row["session"]["phase"], "ready");
+    assert_eq!(row["session"]["targets"], 3);
+    let id = &row["id"];
+    let pin = json!({"op":"enable","id":id,"generation":row["generation"]});
+    assert_eq!(validate(&pin), Ok("enable"));
+    let mut approve = pin.clone();
+    let selected = dir.path().canonicalize().unwrap();
+    let info = selected.metadata().unwrap();
+    approve["scope"] =
+        json!({"folder":selected,"device":info.dev().to_string(),"inode":info.ino().to_string()});
+    approve["digest"] = row["digest"].clone();
+    assert_eq!(validate(&approve), Err("invalid"));
+    assert_eq!(
+        validate(&json!({"op":"tick","id":id,"generation":row["generation"]})),
+        Err("invalid")
+    );
+    assert_eq!(
+        invoke(json!({"op":"display","request":{"op":"list"}})).unwrap(),
+        json!({"providers":[]})
+    );
+    if std::env::var("ZERUS_TEST_DESKTOP_PROVIDER").as_deref() != Ok("1") {
+        return;
+    }
+    fs::write(&owner, r#"#!/usr/bin/python3 -ISB
+import json, sys
+machine = '11111111-2222-4333-8444-555555555555'
+if sys.argv[1:] == ['--expect-machine',machine,'version']:
+    sys.exit(0)
+assert sys.argv[1:3] == ['extension','provider']
+op = sys.argv[3]
+if op == 'access':
+    print(json.dumps(dict(owner=machine)))
+elif op == '--describe':
+    print(json.dumps(dict(sessionAuthority=dict(api='session.owner/1'))))
+elif op == 'authorize':
+    grant = json.load(sys.stdin)
+    assert len(grant['slots']) == 3 and grant['limit'] == 128
+    assert all(len(s['expected_directory']) == 2 for s in grant['slots'])
+    print(json.dumps(dict(owner=machine, grant='11111111-1111-4111-8111-111111111111', key=grant['key'])))
+elif op == 'revoke':
+    print(json.dumps(dict(status='revoked')))
+else:
+    sys.exit(1)
+"#).unwrap();
+    fs::set_permissions(&owner, fs::Permissions::from_mode(0o700)).unwrap();
+    let enabled = invoke(approve).unwrap();
+    let generation = &enabled["providers"][0]["generation"];
+    let tick = json!({"op":"tick","id":id,"generation":generation});
+    assert_eq!(invoke(tick.clone()), Ok(json!({"idle":true})));
+    let view = invoke(json!({"op":"display","request":{"op":"view","surface":"page","selection":null,"provider":id}})).unwrap();
+    assert!(view["view"]["actions"].is_array());
+    let closed = invoke(json!({"op":"disable","id":id,"generation":generation})).unwrap();
+    assert_eq!(closed["providers"][0]["session"]["phase"], "ended");
+    assert_eq!(invoke(tick), Err("stale"));
+}

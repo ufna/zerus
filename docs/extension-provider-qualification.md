@@ -231,6 +231,35 @@ packages and compatibility readers. The retired package archive decoder
 `zerus-team-planner` is separate from the live `zerus-team-plan` engine.
 Distribution builds retain both products.
 
+## Installed session provider
+
+Use the ordinary CLI built from this checkout. With a private tmux socket
+the Workroom fixture exercises a stale folder refusal, installation, one
+approval, two dependent tasks, exact result receipts, three ordinary
+member tabs and revocation during work. The native dialogs and the model
+are simulated. Run the bridge tests separately.
+
+```bash
+export HGS_TEST_BIN="$HOME/.local/bin/hgs"
+case "$(uname)" in
+  Linux) export ZERUS_LAB_BWRAP=1 ZERUS_TEST_BWRAP=1 ;;
+  Darwin) export ZERUS_LAB_MAC=1 ;;
+esac
+python3 -IB -m unittest discover -s examples/workroom -v
+python3 -B -m unittest scripts.extensions.provider_lab.test_session_desktop -v
+python3 -B tests/test_provider_workflow.py WorkroomDesktop -v
+(cd client/src-tauri && ZERUS_TEST_DESKTOP_PROVIDER=1 cargo test --locked --lib local_provider::)
+```
+
+In a live test use [the three-file assignment](../examples/workroom/README.md#run-a-small-team)
+in a fresh folder. Compare the files with their instructions. Move a
+queued task from its member tab and reject its old edit ticket. Change
+one output before review. Require a return, a correction and a new
+decision with distinct request IDs. Verify a second independent tool
+retains its own data across disable and removal. This test covers local
+session control. Track multi-computer scheduling, migration and the
+independent provider test separately.
+
 ## Native session operator
 
 The [source SDK](provider-sessions.md) connects independent packages to ordinary

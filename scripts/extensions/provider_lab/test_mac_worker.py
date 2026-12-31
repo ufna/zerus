@@ -48,9 +48,75 @@ class DesktopWorkerTests(unittest.TestCase):
             for options in ({}, {"isolate": False}, {"read_only": True}, {"desktop": False}):
                 with self.subTest(options=options), self.assertRaises(channel.ProtocolError):
                     self.worker(TIDE, **options)
+            self.desktop_limits = True
+            for options in ({}, {"isolate": False}, {"read_only": True}):
+                with self.subTest(limited=options), self.assertRaises(channel.ProtocolError):
+                    self.worker(TIDE, desktop=False, **options)
             spawn.assert_not_called()
         with patch.object(mac_worker.sys, "base_prefix", str(self.root)):
             self.assertIsNone(mac_worker.command(self.root, self.state))
+            self.assertIsNone(mac_worker.command(self.root, self.state, read_only=True))
+
+    @unittest.skipUnless(MAC or LINUX, "opt-in isolated desktop workers")
+    def test_limited_session_and_read_only_groups_share_private_state(self):
+        program = self.root / "session.py"
+        program.write_text("""
+import errno, os, resource, sys
+from pathlib import Path
+API = {"groups": 1}
+assert "--limited" in sys.argv
+assert "HOME" not in os.environ and "HOST_PRIVATE" not in os.environ
+assert resource.getrlimit(resource.RLIMIT_CPU) == (2, 2)
+
+def denied(path, flags):
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as error:
+        assert error.errno in (errno.EROFS, errno.EPERM, errno.EACCES)
+        return
+    os.close(fd)
+    raise AssertionError("writable group state")
+
+if Path("checkpoint").is_file():
+    denied("new", os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+
+def native_step(path, call):
+    reply = call({"op": "targets"})
+    path.write_text(reply["handle"])
+    return {"saved": True}
+
+def groups(path, event):
+    denied(path, os.O_WRONLY)
+    denied("new", os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    return {"handle": path.read_text()}
+""")
+        self.desktop_limits = True
+        requests = []
+
+        def connect(token):
+            self.assertEqual(token, "reviewed")
+            return lambda req: requests.append(req) or {"handle": "synthetic"}
+
+        with patch.dict(os.environ, HOME=str(self.root), HOST_PRIVATE="yes"), \
+                patch.object(self, "connect", connect, create=True):
+            with closing(self.worker(program, desktop=False)) as child:
+                self.assertEqual(child.step(self, [], native=True), {"saved": True})
+            with closing(self.worker(program, desktop=False, read_only=True)) as child:
+                self.assertEqual(child.invoke(self, "groups", {}), {"handle": "synthetic"})
+        self.assertEqual(requests, [{"op": "targets"}])
+        self.assertEqual(list(self.state.iterdir()), [self.state / "checkpoint"])
+        self.assertEqual((self.state / "checkpoint").read_text(), "synthetic")
+
+    @unittest.skipUnless(MAC, "opt-in macOS sandbox")
+    def test_wrong_state_profile_refuses_group_import(self):
+        self.desktop_limits = True
+        program = self.root / "probe.py"
+        program.write_text("from pathlib import Path\nPath('loaded').touch()\n")
+        with patch.object(mac_worker, "READ_ONLY_PROFILE", mac_worker.PROFILE), \
+                closing(self.worker(program, desktop=False, read_only=True)) as child, \
+                self.assertRaises((EOFError, OSError)):
+            child.invoke(self, "groups", {})
+        self.assertEqual(list(self.state.iterdir()), [])
 
     @unittest.skipUnless(MAC or LINUX, "opt-in isolated desktop workers")
     def test_only_display_methods_on_both_ends(self):
@@ -181,9 +247,11 @@ def view(path, event):
         with socket.socket() as listener, patch.dict(os.environ, HOME=str(home), HOST_PRIVATE="yes"):
             listener.bind(("127.0.0.1", 0))
             listener.listen(1)
-            with closing(self.worker(program)) as child:
-                report = child.invoke(self, "view", {"port": listener.getsockname()[1]})
-        self.assertEqual(report, {"text": "saved", "limits": [channel.DESKTOP_FILE_LIMIT] * 2})
+            self.desktop_limits = True
+            for desktop in (True, False):
+                with self.subTest(desktop=desktop), closing(self.worker(program, desktop=desktop)) as child:
+                    report = child.invoke(self, "view", {"port": listener.getsockname()[1]})
+                    self.assertEqual(report, {"text": "saved", "limits": [channel.DESKTOP_FILE_LIMIT] * 2})
         self.assertEqual((self.state / "checkpoint").read_text(), "saved")
         self.assertEqual(protected.read_text(), "synthetic")
         self.assertFalse((sibling / "new").exists())

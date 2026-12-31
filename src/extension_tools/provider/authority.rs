@@ -49,6 +49,10 @@ pub(super) struct Slot {
     pub(super) slot: u32,
     pub(super) agent: String,
     pub(super) folder: String,
+    /// Optional refusal-only constraint from a trusted native folder picker.
+    /// Omit it on the wire for older approvals and their rotation hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expected_directory: Option<(u64, u64)>,
     pub(super) account: Option<String>,
     pub(super) model: Option<String>,
 }
@@ -93,6 +97,10 @@ impl Slot {
         }
         DirectoryId::capture(path)
             .map_err(|_| "folder")?
+            .filter(|id| {
+                self.expected_directory
+                    .is_none_or(|pin| pin == (id.device, id.inode))
+            })
             .ok_or("folder")
     }
 }

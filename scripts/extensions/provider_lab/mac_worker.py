@@ -1,4 +1,4 @@
-"""macOS confinement for reviewed desktop display modules only."""
+"""macOS confinement for reviewed desktop display and session modules."""
 
 import os
 from pathlib import Path
@@ -12,18 +12,19 @@ DEVELOPERS = (Path("/Applications/Xcode.app/Contents/Developer"),
 # Pass paths as parameters. A path containing quotes must remain data.
 # The loader opens / itself, Python needs entropy and SQLite opens /dev/null.
 # No fork, external IPC, network, or access to the rest of the profile.
-PROFILE = """
+READ_ONLY_PROFILE = """
 (version 1)
 (deny default (with no-log))
 (allow process-exec (literal (param "PYTHON")))
 (allow file-read* file-map-executable (subpath (param "RUNTIME")))
 (allow file-read-data (literal "/") (literal "/dev/null"))
 (allow file-read* (literal "/dev/urandom") (subpath (param "KIT")))
-(allow file-read* file-write* (subpath (param "STATE")))
+(allow file-read* (subpath (param "STATE")))
 """
+PROFILE = READ_ONLY_PROFILE + '(allow file-write* (subpath (param "STATE")))\n'
 
 
-def command(code, state):
+def command(code, state, *, read_only=False):
     # /usr/bin/python3 selects an Apple developer framework. Execute its
     # interpreter directly so the guest needs neither xcrun nor its services.
     version = sys.version_info
@@ -37,6 +38,6 @@ def command(code, state):
         return None
     return [
         str(SANDBOX), "-D", f"PYTHON={python}", "-D", f"RUNTIME={runtime}",
-        "-D", f"KIT={code}", "-D", f"STATE={state}", "-p", PROFILE,
+        "-D", f"KIT={code}", "-D", f"STATE={state}", "-p", READ_ONLY_PROFILE if read_only else PROFILE,
         str(python), "-ISB", str(code / "channel.py"),
     ]

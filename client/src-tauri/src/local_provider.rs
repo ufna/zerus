@@ -1,5 +1,5 @@
-//! Local tools can render their own views and update their own data. Keep
-//! the developer socket, session operator and executable picker independent.
+//! A local tool needs separate native consent to supervise new sessions.
+//! Display requests never select a program, grant or working directory.
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
@@ -61,6 +61,8 @@ mod supported {
     const MAX_SOURCE: u64 = 65_536;
     const PYTHON: &str = "/usr/bin/python3";
 
+    mod sessions;
+
     fn directory(app: &AppHandle) -> PathBuf {
         crate::data_dir(app).join("local-providers-v1")
     }
@@ -79,6 +81,10 @@ mod supported {
     // Only the embedded operator is on this import path. It reads a single
     // request from stdin and stages the selected program in a separate worker.
     fn exchange(root: &Path, request: &Value) -> Result<Value> {
+        exchange_with(root, request, &zerus_client_core::default_hgs())
+    }
+
+    fn exchange_with(root: &Path, request: &Value, owner: &Path) -> Result<Value> {
         if !program_available() {
             return Err(UNAVAILABLE);
         }
@@ -98,23 +104,71 @@ mod supported {
             }
         }
         stage!("channel.py", "protocol.py", "desktop.py", "views.py");
+        stage!(
+            "session_desktop.py",
+            "session_host.py",
+            "session_update.py",
+            "session_views.py",
+            "lifecycle.py",
+            "gateway.py",
+            "lab.py"
+        );
         #[cfg(target_os = "macos")]
         stage!("mac_worker.py");
+        let args = vec![
+            "-ISB".into(),
+            "-c".into(),
+            "import sys; sys.path.insert(0,sys.argv.pop(1)); from provider_lab.session_desktop import main; main()".into(),
+            tmp.into(),
+            root.to_str().ok_or("store")?.to_owned(),
+            owner.to_str().ok_or(UNAVAILABLE)?.to_owned(),
+        ];
+        let owner_call = matches!(request["op"].as_str(), Some("enable" | "disable" | "tick"));
         let invocation = Invocation {
-            args: vec![
-                "-ISB".into(),
-                "-c".into(),
-                "import sys; sys.path.insert(0,sys.argv.pop(1)); from provider_lab.desktop import main; main()".into(),
-                tmp.into(),
-                root.to_str().ok_or("store")?.to_owned(),
-            ],
+            args,
             stdin: Some(serde_json::to_vec(request).map_err(|_| "invalid")?),
-            timeout: Duration::from_secs(14),
+            timeout: Duration::from_secs(if owner_call { 95 } else { 23 }),
             request_id: None,
         };
-        let response =
-            run_isolated_limited(Path::new(PYTHON), &invocation, &[("TMPDIR", tmp)], 131_072);
+        let mut environment = vec![("TMPDIR", tmp)];
+        // The trusted owner CLI needs its real profile and a persistent temp
+        // location. Guest processes always start with a cleared environment.
+        let parent;
+        if owner_call {
+            parent = std::env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                .filter(|(k, _)| owner_variable(k))
+                .collect::<Vec<_>>();
+            environment = parent
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+        }
+        let response = run_isolated_limited(Path::new(PYTHON), &invocation, &environment, 131_072);
         result(request, response.ok())
+    }
+
+    fn owner_variable(name: &str) -> bool {
+        name.starts_with("HGS_")
+            || name.starts_with("XDG_")
+            || name.starts_with("LC_")
+            || matches!(
+                name,
+                "HOME"
+                    | "PATH"
+                    | "USER"
+                    | "LOGNAME"
+                    | "SHELL"
+                    | "LANG"
+                    | "TERM"
+                    | "DISPLAY"
+                    | "WAYLAND_DISPLAY"
+                    | "DBUS_SESSION_BUS_ADDRESS"
+                    | "TMPDIR"
+                    | "CODEX_HOME"
+                    | "TMUX_TMPDIR"
+                    | "SSH_AUTH_SOCK"
+            )
     }
 
     fn interrupted(request: &Value) -> &'static str {
@@ -178,9 +232,6 @@ mod supported {
     }
 
     pub(super) async fn display(app: &AppHandle, request: Value) -> Result<Value> {
-        if request["op"] == "groups" {
-            return Ok(json!({"status":"unsupported"}));
-        }
         call(&directory(app), json!({"op":"display", "request":request})).await
     }
 
@@ -311,14 +362,18 @@ mod supported {
         }
         // A missing interpreter cannot prove an existing inventory is empty.
         // The empty-installation fast path in call() also works without Python.
-        let mut list = call(&root, json!({"op":"list"})).await?;
+        let mut list = if op == "disable" {
+            Value::Null
+        } else {
+            call(&root, json!({"op":"list"})).await?
+        };
         let change = match op.as_str() {
             "list" => None,
             "add" => tokio::task::spawn_blocking(move || pick(&app))
                 .await
                 .map_err(|_| UNAVAILABLE)??
-                .map(|source| json!({"op":"add", "source":source})),
-            "disable" => Some(request),
+                .map(|source| (json!({"op":"add", "source":source}), None::<fs::File>)),
+            "disable" => Some((request, None)),
             _ => {
                 let digest = pin(&list, &request)?.to_owned();
                 let id = request["id"].as_str().ok_or("invalid")?.to_owned();
@@ -326,16 +381,27 @@ mod supported {
                 if !remove {
                     request["digest"] = json!(digest);
                 }
-                tokio::task::spawn_blocking(move || confirm(&app, remove, &id, &digest))
-                    .await
-                    .map_err(|_| UNAVAILABLE)??
-                    .then_some(request)
+                let session = list["providers"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|row| row["id"] == id)?.get("session"))
+                    .cloned();
+                tokio::task::spawn_blocking(move || {
+                    if let Some(session) = session.as_ref() {
+                        return sessions::review(&app, request, &digest, session, remove);
+                    }
+                    Ok(confirm(&app, remove, &id, &digest)?.then_some((request, None)))
+                })
+                .await
+                .map_err(|_| UNAVAILABLE)??
             }
         };
-        if let Some(change) = change {
+        if let Some((change, _directory)) = change {
             list = call(&root, change).await?;
         } else if op != "list" {
             list = call(&root, json!({"op":"list"})).await?;
+        }
+        if reason.is_none() {
+            sessions::supervise(&root, &list);
         }
         list["available"] = json!(reason.is_none());
         if let Some(reason) = reason {

@@ -2775,7 +2775,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     if record["input_seen_at"] != seen_before && record["agent"] == "codex"
         && record.get("first_input_binding").is_some()
         && record["first_input_binding"]["request_id"] == record["input_pending_request"]
-        && (main_codex || external_agents::supervised_hook(&record))
+        && (main_codex || external_agents::first_codex_prompt(&record))
     {
         acknowledge_first_input(&mut record, &event, &seen_before);
     }

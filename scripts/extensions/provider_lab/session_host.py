@@ -102,7 +102,11 @@ def _scope(review):
                and isinstance(entry["slots"], list) and 1 <= len(entry["slots"]) <= 8,
                "invalid destination")
         for slot in entry["slots"]:
-            _check(set(slot) <= {"agent", "folder", "model", "account"}
+            pin = slot.get("expected_directory")
+            _check(set(slot) <= {"agent", "folder", "model", "account", "expected_directory"}
+                   and ("expected_directory" not in slot or
+                        type(pin) is list and len(pin) == 2 and
+                        all(type(n) is int and 0 <= n < 2**64 for n in pin))
                    and slot["agent"] in ("codex", "claude")
                    and isinstance(slot["folder"], str) and slot["folder"].startswith("/")
                    and not slot["folder"].startswith("//") and os.path.normpath(slot["folder"]) == slot["folder"]

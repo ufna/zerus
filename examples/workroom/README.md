@@ -1,0 +1,113 @@
+# Workroom
+
+[Workroom](workroom.py) is a single-file team provider for short assignments.
+Two ordinary agent sessions work in parallel. A third receives the original
+task text and independently checks the result. Workroom keeps its own task
+graph, order, review decisions and command receipts in private SQLite state.
+It uses only the [session operator](../../docs/provider-sessions.md) and
+[display callbacks](../../docs/provider-sdk.md#optional-methods).
+
+## Check the example offline
+
+From the repository root run `python3 -IB -m unittest discover -s examples/workroom -v`.
+The tests use temporary storage and synthetic session receipts. One child
+exits during a command transaction. Another exits after the operator has
+taken an assignment but before the provider receives its receipt. No model
+account or running Zerus instance is needed.
+
+## Run a small team
+
+On Linux or macOS with Codex configured, open **Settings → Extensions →
+My extensions → Local providers**. Choose **Add provider…** and select
+[`workroom.py`](workroom.py). Check the digest, choose **Enable…** and
+select an empty disposable folder. Review the privileges below before
+confirming. Choose **Open** to reach the board. Leave Zerus running
+while the agents work. No separate controller process or built-in Teams
+preview is required. See the [installation and stop procedure](../../docs/provider-sdk.md#install-a-session-provider).
+
+The desktop allows up to 128 operations in 24 hours. Three launches leave
+enough room for 62 tasks without corrections, or 31 if each needs one
+correction. Plan a smaller batch if work may take longer.
+
+Use a trusted operator supporting `provider.session/1`. Review the module
+and pin its SHA-256. The package ID is `example.workroom`. Grant exactly
+three distinct targets in this order.
+
+1. Worker A, one ordinary launch slot.
+2. Worker B, one ordinary launch slot.
+3. Reviewer, one ordinary launch slot.
+
+For a first run choose three sessions on one computer with access to
+the same **empty disposable folder**. Only use tasks that can safely
+run in parallel. Put tasks that touch the same files in dependency order.
+The provider receives opaque handles. It cannot check that agents have
+the same folder, enforce read-only review or restrict the agents' OS
+permissions. A working directory alone gives no confinement. Never use
+untrusted task text.
+
+Allow three starts and two sends per task. Each return needs two more
+sends. A budget of 15 operations covers three tasks with one return each.
+Keep the operator and its approval active long enough for the sessions to
+finish. Installation starts paused and needs no launches until you start
+the team.
+
+Open the page. Use **Add task** once for each line.
+
+```text
+Write the word ROSE to rose.txt
+Write the word MINT to mint.txt
+[1,2] Read rose.txt and mint.txt. Write their words in order on one line to pair.txt
+```
+
+Choose **Start or resume**. Inspect the two input files and check that
+`pair.txt` contains `ROSE MINT`. The two earlier tasks must each pass
+review before the third assignment can leave the queue. A reviewer
+reply records a decision. Verify the files independently when evidence
+of the actual change matters.
+
+## Manage work
+
+| Action | Behavior |
+| --- | --- |
+| Add task | Enter one plain-text assignment. An optional prefix like `[1,2] ` requires acceptance of those earlier tasks. A running team can start new work immediately. |
+| Edit queued task | Enter `3 [1,2] Write a summary in report.txt` to replace the entire third instruction and its dependencies. Issued instructions stay fixed. |
+| Choose newest or oldest ready task first | Switch the waiting order without changing the graph, roster or active assignments. Reviews and corrections keep priority. |
+| Give a queued task to the other worker | Open the current worker's Workroom tab from the Sessions list. A member appears after their first explicit task result. A generic tab has no assignment controls. |
+| Pause new assignments | Stop reserving work. Already reserved launches and messages can still go out. Disable the provider to end access. |
+
+Task numbers start at one. Odd tasks go to Worker A and even tasks to
+Worker B by default. Up to four distinct earlier dependencies per task
+keep the graph acyclic. The board holds 64 tasks and displays eight per
+page. Only dependencies visible on the same page draw edges. Each row
+lists all its prerequisites. A form accepts at most 96 Unicode characters
+and the task text alone must fit 120 UTF-8 bytes.
+
+## Results and recovery
+
+Workers return 1 for completion or 0 when blocked. Only a completion can
+go to review. The reviewer returns 1 for acceptance or 0 for changes.
+One return sends the task back to its original worker for correction
+and another review. A second rejection, invalid result or blocked worker
+holds the task and its dependents. Other independent tasks can continue.
+Only the numeric decision crosses the result channel. Agents need a
+shared location for evidence. Workroom has no automatic worker replacement
+or feedback text channel.
+
+Only `native_step` can request session operations. Poll `step` and `pump`
+off the UI thread, with backoff. The report includes `status`, `revision`,
+`completed`, `total`, `returns`, `pending` and `idle`. With `idle` true the
+operator can wait for a control change. The board can be `blocked` with
+a missing receipt still pending. Keep polling the original receipt.
+
+Workroom journals a request before the first receipt query. After a
+restart, even a missing receipt allows only another lookup. If the
+interrupted process never reached the operator, preserve the installation
+and inspect its audit. Never issue a replacement request on an uncertain
+outcome. An explicit operator refusal stops new dispatch.
+
+A page or member edit and its outcome commit together. The journal
+retains all its entries and refuses new edits after 16,384 commands.
+A partial loss of the database fails closed. Keep the whole installation
+together, including the initialization marker. Follow the
+[operator's retirement procedure](../../docs/provider-sessions.md#recovery-and-retirement)
+when finished. Revocation does not stop the native agents.

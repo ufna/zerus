@@ -130,15 +130,29 @@ pub(in crate::state) fn launchable(argv: &[String]) -> bool {
         .is_ok_and(|bytes| protocol::candidate(bytes.as_deref().unwrap_or_default(), model))
 }
 
+const SERVER: [&str; 3] = ["app-server", "--listen", "stdio://"];
+
+/// Check the private launch record and native arguments. The caller must
+/// separately prove ancestry and the original supervised process birth.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::state) fn owns_server(record: &Value, argv: &[String]) -> bool {
+    let owner = &record["codex_voice"];
+    record["agent"] == "codex"
+        && uuid(&owner["generation"])
+        && uuid(&owner["run"])
+        && owner["run"] == record["run_id"]
+        && argv.get(1..=3).is_some_and(|args| args == SERVER)
+}
+
 pub(in crate::state) fn run(argv: &[String], name: &str, run: &str) -> Result<i32> {
     let generation = uuid::Uuid::new_v4().to_string();
     let (listener, mut control) = transport::bind(&generation)?;
     let mut display = transport::terminal(&listener, argv)?;
     let server = [
         argv[0].clone(),
-        "app-server".into(),
-        "--listen".into(),
-        "stdio://".into(),
+        SERVER[0].into(),
+        SERVER[1].into(),
+        SERVER[2].into(),
     ];
     let mut child = supervisor::spawn_checked(&server, name, run, None, |record| {
         if record["agent"] != "codex" || !string(record, "conversation_id").is_empty() {
@@ -427,6 +441,32 @@ impl Offer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn only_the_current_direct_server_has_a_terminal() {
+        let run = uuid::Uuid::new_v4().to_string();
+        let generation = uuid::Uuid::new_v4().to_string();
+        let mut record = json!({"agent":"codex","run_id":run,
+                                "codex_voice":{"run":run,"generation":generation}});
+        let server = ["codex", "app-server", "--listen", "stdio://"].map(String::from);
+        assert!(owns_server(&record, &server));
+        for verb in ["exec", "review", "e"] {
+            let mut other = server.clone();
+            other[1] = verb.into();
+            assert!(!owns_server(&record, &other));
+        }
+        let mut socket = server.clone();
+        socket[3] = "ws://localhost".into();
+        assert!(!owns_server(&record, &socket));
+        record["run_id"] = json!(uuid::Uuid::new_v4().to_string());
+        assert!(!owns_server(&record, &server));
+        record["run_id"] = json!(run);
+        record["codex_voice"]["generation"] = Value::Null;
+        assert!(!owns_server(&record, &server));
+        record["codex_voice"] = Value::Null;
+        assert!(!owns_server(&record, &server));
+    }
+
     #[test]
     fn only_a_matching_audio_echo_and_rpc_prove_delivery() {
         let mut offer = Offer {

@@ -83,7 +83,7 @@ def _receive(pipe, deadline=None, limit=MAX_BYTES):
     return msg
 
 
-def _desktop_limits():
+def _desktop_limits(*, read_only=False):
     """Bound accidental hangs and resource use before importing a trusted guest."""
     import errno
     import resource
@@ -113,10 +113,24 @@ def _desktop_limits():
         os.close(fd)
         raise ProtocolError("writable desktop kit")
 
+    if read_only:
+        # A group projection must not run even its imports if the state
+        # write grant was accidentally left on. Never open an existing file.
+        probe = ".read-only-" + secrets.token_hex(16)
+        try:
+            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except OSError as error:
+            if error.errno not in (errno.EROFS, errno.EPERM, errno.EACCES):
+                raise
+        else:
+            os.close(fd)
+            os.unlink(probe)
+            raise ProtocolError("writable group state")
 
-def _serve(*, desktop=False):
-    if desktop:
-        _desktop_limits()
+
+def _serve(*, desktop=False, limited=False, session_preview=False, read_only=False):
+    if desktop or limited:
+        _desktop_limits(read_only=read_only)
     if os.name == "posix":
         import fcntl
         # Held until process exit, including if the supervising process dies.
@@ -132,11 +146,16 @@ def _serve(*, desktop=False):
             token = frame["step"]
             if desktop and frame.get("method") not in DESKTOP_METHODS:
                 raise ProtocolError("desktop method")
+            if read_only and frame.get("method") != "groups":
+                raise ProtocolError("group method")
             if "method" in frame:
                 # UI and lifecycle calls run without a host operation port.
                 method = frame["method"]
                 if method not in METHODS:
                     raise ProtocolError("method")
+                if session_preview and not callable(getattr(fixture, "native_step", None)):
+                    _send(pipe, {"step": token, "unsupported": method})
+                    continue
                 version = getattr(fixture, "API", {}).get(method)
                 if type(version) is not int or version != 1 or not callable(getattr(fixture, method, None)):
                     _send(pipe, {"step": token, "unsupported": method})
@@ -161,19 +180,21 @@ def _serve(*, desktop=False):
             _send(pipe, {"step": token, "done": report})
 
 
-def _command(code, state, isolate, *, read_only=False, desktop=False):
+def _command(code, state, isolate, *, read_only=False, desktop=False, limited=False):
     if desktop and (not isolate or read_only):
         raise ProtocolError("desktop requires isolated private state")
     if not isolate:
+        if limited:
+            raise ProtocolError("limited worker requires isolation")
         if read_only:
             raise ProtocolError("read-only state requires isolation")
         return [sys.executable, "-ISB", str(code / "channel.py")]
-    if desktop and sys.platform == "darwin":
+    if (desktop or limited) and sys.platform == "darwin":
         if __package__:
             from . import mac_worker
         else:
             import mac_worker
-        command = mac_worker.command(code, state)
+        command = mac_worker.command(code, state, read_only=read_only)
         if not command:
             raise ProtocolError("macOS isolation unavailable")
         return command
@@ -240,15 +261,21 @@ class Worker:
         with child:
             try:
                 code = Path(self.kit.name).resolve()
-                if desktop:
+                limited = not desktop and getattr(host, "desktop_limits", False) is True
+                if desktop or limited:
                     state = state.resolve(strict=True)
                     if code == state or state in code.parents or code in state.parents:
                         raise ProtocolError("desktop state overlaps kit")
                 (code / "fixture.py").write_bytes(program)
                 (code / "channel.py").write_bytes(Path(__file__).read_bytes())
-                command = _command(code, state, isolate, read_only=read_only, desktop=desktop)
+                command = _command(code, state, isolate, read_only=read_only, desktop=desktop,
+                                   limited=limited)
                 if desktop:
-                    command.append("--desktop")
+                    command.append("--session-preview" if getattr(host, "session_preview", False) else "--desktop")
+                elif limited:
+                    command.append("--limited")
+                    if read_only and sys.platform == "darwin":
+                        command.append("--read-only")
                 self.process = subprocess.Popen(
                     command, cwd=state, env={}, close_fds=True,
                     stdin=child, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -300,9 +327,12 @@ class Worker:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--desktop"]):
+    if sys.argv[1:] not in ([], ["--desktop"], ["--limited"], ["--limited", "--read-only"], ["--session-preview"]):
         raise SystemExit(2)
     try:
-        _serve(desktop=sys.argv[1:] == ["--desktop"])
+        preview = sys.argv[1:] == ["--session-preview"]
+        _serve(desktop=preview or sys.argv[1:] == ["--desktop"],
+               limited="--limited" in sys.argv[1:], session_preview=preview,
+               read_only="--read-only" in sys.argv[1:])
     except EOFError:
         pass

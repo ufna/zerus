@@ -128,6 +128,7 @@ class SessionViews:
 
     def __init__(self, hosts):
         self.registry = {}
+        self._installed = False
         self._unsupported_groups = set()
         for host in hosts:
             with host._lock():
@@ -136,6 +137,14 @@ class SessionViews:
                         or name in self.registry or len(self.registry) >= 4):
                     raise channel.ProtocolError("invalid display registry")
                 self.registry[name] = (host.root, host.cli, project, host.generation)
+
+    @classmethod
+    def installed(cls, host, name, project):
+        """Bind a verified registration. request() rechecks it under _access."""
+        registry = cls([])
+        registry._installed = True
+        registry.registry[name] = (host.root, host.cli, project, host.generation)
+        return registry
 
     def _projection(self, host, name, generation):
         views._check(_valid_uuid(generation))
@@ -168,6 +177,7 @@ class SessionViews:
         name = req["provider"]
         root, cli, project, generation = self.registry[name]
         with closing(Host(root, cli=cli)) as host:
+            host.desktop_limits = self._installed
             with self._access(host, req) as acquired:
                 if req["op"] == "groups" and not _Display(host).active(generation):
                     return {"status": "unavailable"}
