@@ -81,9 +81,7 @@ class WorkAreas(unittest.TestCase):
             self.area()
 
 
-@test_runner.isolated
-@unittest.skipUnless(sys.platform == "linux", "Linux Git companion")
-class Queue(unittest.TestCase):
+class IntegrationBase(unittest.TestCase):
     def setUp(self):
         f = self.fixture = test_runner.Runner()
         self.addCleanup(f.doCleanups)
@@ -118,6 +116,115 @@ class Queue(unittest.TestCase):
     def current(self):
         return land.status(self.root, self.ticket, self.repo)
 
+
+@test_runner.isolated
+@unittest.skipUnless(sys.platform == "linux", "Linux Git companion")
+class Landing(IntegrationBase):
+    def setUp(self):
+        with patch.object(test_runner.fixtures.SourceArchive, "pipeline", "publish"):
+            super().setUp()
+
+    def gate(self):
+        self.build()
+        report = self.fixture.fixture.advance("waiting")
+        self.assertEqual((report["completed"], report["gate"]), (0, "land"))
+        self.assertNotEqual(report["ticket"], self.ticket)
+        return report["ticket"]
+
+    def queue(self):
+        gate = self.gate()
+        row = land.enqueue(self.host, self.repo, self.ticket, self.ref, self.plan())
+        self.assertEqual(row["scope"]["build"]["landing"], gate)
+        return row
+
+    def deliver(self):
+        return land.deliver(self.host, self.ticket)
+
+    def test_require_committed_full_measurement_before_lead(self):
+        with self.assertRaisesRegex(ReviewError, "need_full_committed_run"):
+            self.fixture.plan()
+        with self.assertRaisesRegex(ReviewError, "need_full_committed_run"):
+            land.source.proposal(self.host, self.repo, self.fixture.head, self.ticket)
+        self.build()
+        with self.assertRaisesRegex(ReviewError, "need_landing_gate"):
+            self.plan()
+
+    def test_build_and_land_hold_the_original_version_through_the_last_receipt(self):
+        plugin = test_runner.fixtures.whitewh
+        checkpoint = self.fixture.fixture.path
+        change = {"from": 1, "to": 2}
+        with self.assertRaises(plugin.Invalid):
+            plugin.migrate(checkpoint, change)
+        row = self.queue()
+        with self.assertRaises(plugin.Invalid):
+            plugin.migrate(checkpoint, change)
+        land.cancel(self.host, self.ticket, row["scopeSha256"])
+        self.assertEqual(self.deliver()["decision"], "cancelled")
+        self.assertEqual(plugin.migrate(checkpoint, change), {"schema": 2})
+
+    def test_queue_does_not_accept_until_receipt_even_on_lost_reply(self):
+        self.queue()
+        with self.assertRaisesRegex(ReviewError, "no_landing_outcome"):
+            self.deliver()
+        self.assertEqual(self.advance()["status"], "confirmed")
+        self.assertEqual(self.fixture.fixture.advance("waiting")["completed"], 0)
+        with self.assertRaisesRegex(ReviewError, "already_reserved"):
+            land.decline(self.host, self.ticket)
+        notify = self.host.notify
+
+        def lose(request, value):
+            self.assertEqual(notify(request, value), {"status": "applied"})
+            raise TimeoutError
+
+        with patch.object(self.host, "notify", lose), self.assertRaises(TimeoutError):
+            self.deliver()
+        with patch.object(land, "_publish", side_effect=AssertionError):
+            self.assertEqual(self.deliver()["status"], "applied")
+            self.assertEqual(self.deliver()["decision"], "confirmed")
+        self.assertEqual(self.fixture.fixture.advance("done")["completed"], 1)
+
+    def test_lost_git_outcome_cannot_release_or_return_work(self):
+        row = self.queue()
+        publish = land._publish
+
+        def lose(*args):
+            publish(*args)
+            raise TimeoutError
+
+        with patch.object(land, "_publish", lose), self.assertRaises(TimeoutError):
+            self.advance()
+        self.assertEqual(self.advance()["status"], "unknown")
+        self.assertEqual(self.current()["observed"], self.fixture.head)
+        with self.assertRaisesRegex(ReviewError, "no_landing_outcome"):
+            self.deliver()
+        with self.assertRaisesRegex(ReviewError, "already_reserved"):
+            land.decline(self.host, self.ticket)
+        with self.assertRaisesRegex(ReviewError, "not_queued"):
+            land.cancel(self.host, self.ticket, row["scopeSha256"])
+        self.assertEqual(self.fixture.fixture.advance("waiting")["completed"], 0)
+
+    def test_decline_before_queue_returns_same_task_to_next_attempt(self):
+        self.gate()
+        self.assertEqual(land.decline(self.host, self.ticket)["status"], "cancelled")
+        self.assertEqual(self.deliver()["decision"], "cancelled")
+        self.assertEqual(self.fixture.fixture.advance("build")["build_attempt"], 2)
+        self.assertEqual(self.advance()["status"], "cancelled")
+        self.assertEqual(self.deliver()["status"], "applied")
+
+    def test_cancel_after_changed_tip_and_no_automatic_dispatch(self):
+        row = self.queue()
+        git(self.repo, "update-ref", self.ref, self.fixture.head)
+        with self.assertRaises(ReviewError):
+            self.advance()
+        self.assertEqual(self.current()["status"], "queued")
+        land.cancel(self.host, self.ticket, row["scopeSha256"])
+        self.assertEqual(self.deliver()["decision"], "cancelled")
+        self.assertEqual(self.fixture.fixture.advance("build")["build_attempt"], 2)
+
+
+@test_runner.isolated
+@unittest.skipUnless(sys.platform == "linux", "Linux Git companion")
+class Queue(IntegrationBase):
     def test_exact_head_lead_and_fresh_full_build(self):
         queued = self.enqueue()
         self.assertEqual(self.current(), queued)

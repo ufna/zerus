@@ -31,7 +31,8 @@ FILES = [
         "roster.md", "test_roster.py", "test_operations.py",
         "intake.py", "test_intake.py", "operator.md",
         "runner.py", "runner_sandbox.py", "runner.md", "test_runner.py",
-        "integration.py", "test_integration.py",
+        "integration.py", "test_integration.py", "publication.md",
+        "control.py", "test_control.py", "control.md",
     )),
 ]
 MODULE = "examples/whitewh/whitewh.py"

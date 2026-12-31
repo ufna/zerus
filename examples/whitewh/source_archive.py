@@ -188,8 +188,17 @@ def verify(entries, folder, artifact, pin, digest):
     _require(artifact_digest(artifact, pin) == digest, "changed_artifact")
 
 
-def gate(host, ticket):
+def gate(host, ticket, *, measured=False):
     """Inspect this exact known provider under the host lease. Never call step."""
+    return _inspect(host, ticket, measured=measured, allow_landing=False)
+
+
+def exportable(host, ticket):
+    """Keep the original Build ticket available to the operator during Land."""
+    _inspect(host, ticket, measured=True, allow_landing=True)
+
+
+def _inspect(host, ticket, *, measured, allow_landing):
     validate_ticket(ticket)
     host._current()
     active = host.active(host.generation)
@@ -205,19 +214,29 @@ def gate(host, ticket):
     with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102), "unsupported_checkpoint")
-        current = json.loads(db.execute("SELECT data FROM team").fetchone()[0])["gate"]
-        _require(current and current["kind"] == "build" and current["ticket"] == ticket, "stale_gate")
+        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202),
+                 "unsupported_checkpoint")
+        team = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+        current = team["gate"]
+        _require(current and ((current["kind"] == "build" and current["ticket"] == ticket)
+                              or (allow_landing and current["kind"] == "land")), "stale_gate")
         n, ordinal = current["task"], current["ordinal"]
         key = f"build-{n}-{ordinal}"
         run = db.execute("SELECT id,task,ordinal,kind,state FROM stage_run WHERE ticket=?", (ticket,)).fetchone()
         task = json.loads(db.execute("SELECT data FROM task WHERE number=?", (n,)).fetchone()[0])
-        _require(run == (key, n, ordinal, "build", "gate") and current["id"] == key
-                 and task["state"] == "gate" and task["ordinal"] == ordinal and task["run"] == key,
+        waiting = current["kind"] == "build"
+        _require(run == (key, n, ordinal, "build", "gate" if waiting else "passed")
+                 and current["id"] == f"{current['kind']}-{n}-{ordinal}"
+                 and task["state"] == "gate" and task["ordinal"] == ordinal and task["run"] == current["id"],
                  "changed_gate")
-    return dict(installation=install[0]["generation"], project=install[0]["project"],
-                generation=host.generation, program=active["digest"], ticket=ticket,
-                task=n, attempt=ordinal, taskSha256=_sha(canonical(task)))
+        landing = "land" in team["catalog"][task["pipeline"]]
+        _require(not landing or measured, "need_full_committed_run")
+    result = dict(installation=install[0]["generation"], project=install[0]["project"],
+                  generation=host.generation, program=active["digest"], ticket=ticket,
+                  task=n, attempt=ordinal, taskSha256=_sha(canonical(task)))
+    if landing:
+        result["requiresLanding"] = True
+    return result
 
 
 def proposal(host, repo, head, ticket):

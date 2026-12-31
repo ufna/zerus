@@ -56,20 +56,25 @@ disposable Git checkout. It makes no claim about the worker's project.
 
 Use the [scenario matrix](../examples/whitewh/compatibility.md) for
 source references and the outstanding differences. Test the programmable
-part of each scenario alongside its operator steps.
+part of each scenario alongside its operator steps. The
+[JSON control commands](../examples/whitewh/control.md) run a separate
+private installation without desktop registry access.
 
 * Prepare linked [work areas](../examples/whitewh/operator.md#separate-work-areas)
   in a private repository. Keep staged and untracked data in the
   original checkout and check it afterwards.
 * Verify a shared-folder snapshot with one overlay and an unrelated
   unfinished file. Inspect the [runner receipt](../examples/whitewh/runner.md)
-  and compare affected and full test selection.
+  and compare affected and full test selection. Verify a pinned artifact
+  hit in a second checkout and a fresh full run with all suites.
 * Assign different writers and reviewers, reassign a returned task and
   check that neither author can approve it.
 * Approve Free mode, issue a limited [intake key](../examples/whitewh/operator.md#give-a-monitor-one-urgent-action)
   and interrupt the monitor before and after the provider's commit.
-  Only the original request may settle.
-* Queue a reviewed, accepted full build for a dedicated local branch.
+  Only the original request may settle. Check the atomic five-task limit
+  and retirement of automatic approvals when the phase policy changes.
+* Require [landing before acceptance](../examples/whitewh/publication.md)
+  on a dedicated local branch. Verify that Lead alone leaves the task open.
   Test a changed tip, an unanswered Git commit and rollback of the
   provider generation. A fresh review cannot reuse an old landing ticket.
 

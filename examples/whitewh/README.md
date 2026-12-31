@@ -15,11 +15,13 @@ switching or native workflow canvas.
 
 | What you need | Start here |
 | --- | --- |
+| Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
 | More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
 | Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
 | Urgent intake from a health monitor | [Delegate one action](operator.md#give-a-monitor-one-urgent-action) |
 | Worktrees, branches and a local release queue | [Prepare working folders](operator.md#separate-work-areas) |
 | Run a real build and selected or full suites | [Review a recipe and its inputs](runner.md) |
+| Require a successful local Git update before accepting the task | [Add a Land stage](publication.md) |
 
 The [optional offline Designer](designer.md) shows a whole plan across
 pages and phases. You can edit draft tasks and review the exact changes
@@ -117,6 +119,11 @@ dependencies, pause and the remaining budget. Try `Write an outline`,
 then `[1] Edit the outline` in a new team. Each job keeps its own
 attempts and checks.
 
+You can also [delegate admission of new drafts](operator.md#auto-accept-new-drafts-in-free-mode).
+This setting starts off. It leaves existing drafts alone and ends when
+the approval policy changes. A separate [monitor key](operator.md#give-a-monitor-one-urgent-action)
+can request a fixed bundle of up to five urgent tasks.
+
 An idle open phase continues to accept work. **Phases → Close intake**
 stops additions and lets the remaining jobs finish. Close intake before
 adding another phase or downgrading the provider. Older versions can
@@ -159,6 +166,11 @@ Applying changes the default for future tasks.
 | `solo` | Verify in the same session → Decide in the UI |
 | `desktop` | Review → Manual build evidence → Lead |
 | `release` | Review → Trusted operator build evidence → Lead |
+
+For a release that requires a confirmed branch update, add the
+[local Git pipeline](publication.md) under a free name in the catalog.
+It requires a full committed build. The ticket stays with the source
+operator through the final delivery.
 
 For a **single-session workflow**, start an empty phase, open **Designer →
 Session Workflow**, choose a slot, and add steps. Each depends on the
