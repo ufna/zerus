@@ -171,6 +171,22 @@ class Designer(unittest.TestCase):
         self.assertNotIn(b"innerHTML", html)
         self.assertNotIn(b"request_id", html)
 
+    def test_bilingual_guide_is_inline_and_independent_of_task_text(self):
+        title = "Private assignment /*GUIDEBOOK_JS*/ </script>"
+        self.click("add", title)
+        html = d.render(self.fixture.export()).decode()
+        shell, data = html.split('<script type="application/json" id="data">')
+        data, script = data.split("</script>", 1)
+        self.assertEqual(json.loads(data)["tasks"][0]["title"], title)
+        self.assertIn('<dialog id="guide" aria-labelledby="guideTitle">', shell)
+        self.assertIn((d.HERE / "guidebook.css").read_text(), shell)
+        guide = (d.HERE / "guidebook.js").read_text()
+        self.assertIn(guide, script)
+        self.assertIn("Field guide", guide)
+        self.assertIn("Руководство", guide)
+        for token in ("/*GUIDEBOOK", "Private assignment", "<script src=", "<link "):
+            self.assertNotIn(token, shell + script)
+
     def test_untrusted_changes_and_bad_scope_are_rejected(self):
         self.click("add", "One")
         self.click("add", "Two")

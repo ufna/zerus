@@ -48,6 +48,27 @@ and walks the history pages. Navigation advances the provider revision,
 retires old forms and consumes entries from the provider's 16,384-decision
 limit. There is no background polling. Reserve exports for actual reviews.
 
+## Find an answer offline
+
+Open **Help** or press **?** outside an editor. The field guide opens in
+Russian for a Russian browser locale and English otherwise. Switch between
+**EN** and **RU** on the same chapter. The Russian edition keeps the
+English names of the controls you need to find. Both editions travel
+inside the exported HTML file.
+
+Search for a word or phrase such as `standby` or `unknown delivery`.
+The guide searches its own text. It never searches the plan, stores a
+preference on disk or sends a query. Use **Chapters** on a narrow screen.
+In search, press **↑** or **↓** to select a result and **Enter** to read
+it. Outside search, use **←** and **→** to turn pages and **/** to search
+again. Clear the query to restore all chapters. **Esc** closes the guide.
+
+The five recipes cover Git worktrees, a shared game folder, independent
+review of documents, Free intake and a release with a local Git update.
+Other chapters explain approvals, roles, waits, returns, uncertain delivery,
+timing and builds. Steps that mention live WhiteWh or a source operator
+take place outside this file. Reading the guide leaves local edits intact.
+
 ## Read and edit the graph
 
 - Columns show dependency waves. Each lane belongs to the task's work
@@ -138,7 +159,8 @@ verdict. The browser has no command connection and exports no session
 handles, tickets or credentials. Its renderer uses text nodes for task
 data and has a content security policy that blocks network resources.
 See [designer.html](designer.html), [designer.css](designer.css) and
-[designer.js](designer.js) for the embedded renderer.
+[designer.js](designer.js) for the embedded renderer. The guide uses
+[guidebook.js](guidebook.js) and [guidebook.css](guidebook.css).
 
 Run the suite from the repository root. The Linux opt-in exercises the
 real isolated display worker with a simulated owner grant and checks
