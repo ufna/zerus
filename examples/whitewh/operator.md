@@ -217,10 +217,11 @@ file and inspect partial state after any interruption. Never repeat an
 uncertain create. Worktree cleanup and branch retention are manual.
 
 Select sessions already running in those folders or specify the target
-folders in the source operator. A fresh desktop selection shares one
-folder per computer. Give every reviewer the exact repository and commit
-to inspect. The scheduler does not automatically change branches or
-synchronize folders across computers.
+folders in the source operator. The desktop shares one folder per computer
+by default. Use **Separate folder** to pick an existing checkout per session.
+The source operator can [switch a dedicated worker to one branch per task](branches.md).
+Give reviewers the exact repository and commit. There is no folder sync
+between computers.
 
 ## Queue a reviewed local fast-forward
 

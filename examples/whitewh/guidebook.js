@@ -36,11 +36,11 @@
       ["git", 1, "Git worktrees", "How do we build one feature on separate branches?",
         "Give each member a separate Git worktree. Agree on the exact commit that reviewers and tests should inspect.",
         [
-          "Have the source operator review the folders and branches with *checkouts.py* and assign each slot. A new desktop setup shares one folder per computer.",
+          "Use *Separate folder* for an existing checkout. On Linux, create a batch with *checkouts.py*. Before launch, use *branches.py* for one branch per task in a dedicated worker folder.",
           "Choose *code* for Review, Test and Lead. For measured tests, design a pipeline with *Build* after Test and before Lead. Set the draft’s pipeline before approval.",
           "For affected suites, review the base commit and path rules with *runner.py*. If a changed file has no match, fix the mapping or choose a full run."
         ],
-        "Test is a session’s report. A measured Build uses the reviewed source and recipe. Changing branches or copying work between folders remains a separate step."],
+        "Test is a session’s report. A measured Build uses the reviewed source and recipe. Only Work and Verify can switch automatically. Give reviewers and testers the exact commit."],
       ["shared", 1, "Shared game folder", "Can I test one change while someone else edits?",
         "Select whole tracked files for the build. The operator’s snapshot uses committed HEAD for every other path.",
         [
@@ -152,11 +152,11 @@
       ["git", 1, "Рабочие деревья Git", "Как вести разработку в отдельных ветках?",
         "Выделите каждому участнику своё рабочее дерево Git. Договоритесь, какой именно коммит должны увидеть рецензент и тесты.",
         [
-          "Попросите оператора проверить папки и ветки через *checkouts.py* и закрепить их за слотами. При обычной настройке новых сеансов на одном компьютере используется общая папка.",
+          "Для готовой рабочей копии выберите *Своя папка*. В Linux создайте рабочие копии через *checkouts.py*. Чтобы каждая задача получала свою ветку, до запуска настройте *branches.py* для отдельной папки исполнителя.",
           "Выберите *code*, чтобы после работы шли рецензия, тестирование и решение руководителя. Для измеряемой сборки создайте процесс со стадией *Build* между Test и Lead. Укажите его в черновике до одобрения.",
           "Для проверки затронутых тестов сверьте исходный коммит и правила выбора по путям в *runner.py*. Если для файла нет правила, исправьте список или выберите полный прогон."
         ],
-        "На стадии Test участник сообщает свой вывод. На стадии Build оператор проверяет выбранный код по утверждённому рецепту. Переключение веток и перенос правок между папками выполняются отдельно."],
+        "На стадии Test участник сообщает свой вывод. На стадии Build оператор проверяет выбранный код по утверждённому рецепту. Ветки переключаются автоматически только для Work и Verify. Передайте рецензенту и тестировщику точный коммит."],
       ["shared", 1, "Игра и общая папка", "Как проверить свою правку, пока коллега редактирует проект?",
         "Выберите для сборки целые файлы, которые уже отслеживает Git. Остальные файлы оператор возьмёт из коммита HEAD.",
         [

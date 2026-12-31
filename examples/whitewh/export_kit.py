@@ -53,6 +53,8 @@ FILES = [
         "subteams.md", "test_subteam.py", "outputs.md", "test_outputs.py",
         "escalation.md", "test_escalation.py", "decisions.md", "decisions.py", "test_decisions.py",
         "checkouts.py", "test_checkouts.py", "checkouts.md",
+        "branch_git.py", "branches.py", "branches.md", "test_branch_flow.py",
+        "test_branch_git.py", "test_branch_policy.py", "budget.md", "test_budget.py",
     )),
 ]
 MODULE = "examples/whitewh/whitewh.py"

@@ -1,0 +1,297 @@
+"""Approve a bounded per-task branch policy for a local WhiteWh checkout batch."""
+
+from contextlib import closing
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import branch_git
+    import control
+    from control import canonical, digest, encode, require
+    from integration import ReviewError, git, source, tracked
+finally:
+    sys.path.pop(0)
+
+
+def parse(argv):
+    parser = control.Parser(description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+    for name in ("plan", "enable", "status", "confirm"):
+        command = actions.add_parser(name, allow_abbrev=False)
+        command.add_argument("--operator", required=True)
+        if name in ("plan", "enable"):
+            command.add_argument("--batch", required=True)
+            command.add_argument("--slot", type=int, action="append", required=True)
+        if name in ("enable", "confirm"):
+            command.add_argument("--scope", required=True)
+        if name == "confirm":
+            command.add_argument("--effect", required=True)
+    return parser.parse_args(argv)
+
+
+def operator(host):
+    host._current()
+    active = host.active(host.generation)
+    require(active and not host.unsettled() and not control.session_update.pending(host), "inactive")
+    row = host.db.execute("SELECT * FROM whitewh_control WHERE generation=?", (host.generation,)).fetchone()
+    require(row and row["binding"] == control.binding(host, row["cli"], row["cli_sha"], row["scope_sha"]),
+            "changed_installation")
+    return row
+
+
+def options(policy, area):
+    home = area["home"]
+    return dict(home_ref=home, base_ref=policy["base"], base_head=policy["head"],
+                allowed=[f"{home}-task-{number}" for number in range(1, 65)])
+
+
+def proposal(host, args):
+    saved = operator(host)
+    require(not host._has("whitewh_branches") and not host._has("notifications")
+            and not host.db.execute("SELECT 1 FROM effects LIMIT 1").fetchone(),
+            "before_first_launch_only")
+    path = canonical(args.batch)
+    control.private(path.parent)
+    record = json.loads(control.read(path, control.LIMIT), object_pairs_hook=control.unique)
+    match = re.fullmatch(r"\.whitewh-([a-z][a-z0-9-]{0,23})\.batch", path.name)
+    detail = record["scope"]
+    require(match and digest(encode(detail)) == record["scopeSha256"] and detail["api"] == 1
+            and detail["root"] == str(path.parent) and detail["operator"] == str(host.root), "wrong_batch")
+    ready = json.loads(control.read(path.with_suffix(".ready"), control.LIMIT), object_pairs_hook=control.unique)
+    program, sha, expires = host.db.execute("SELECT program,digest,expires FROM installation").fetchone()
+    require(saved["scope_sha"] == ready["controlScopeSha256"] and saved["cli_sha"] == detail["cliSha256"]
+            and sha == digest(program) == detail["programSha256"] and control.recognized(program),
+            "different_approval")
+    grant = dict(api=1, operator=str(host.root), generation=host.generation, sessionScope=saved["scope_sha"],
+                 batch=record["scopeSha256"], program=sha, expires=expires, base=detail["base"],
+                 head=detail["source"]["head"], slots={})
+    targets = list(host.targets.values())
+    require(len(targets) == len(ready["pins"]) == len(detail["areas"]) and len(set(args.slot)) == len(args.slot)
+            and all(1 < seat < len(targets) for seat in args.slot), "invalid_worker")
+    for seat in sorted(args.slot):
+        area, target = detail["areas"][seat - 1], targets[seat - 1]
+        name = f"{match[1]}-slot-{seat}"
+        folder = path.parent / name
+        home = "refs/heads/whitewh/" + name
+        require(area["slot"] == seat and area.get("placement", "worktree") == "worktree"
+                and area["branch"] == home and not area.get("task") and not target.get("alias")
+                and len(target["slots"]) == 1 and not target["slots"][0].get("existing")
+                and target["slots"][0]["folder"] == str(folder), "dedicated_worker_required")
+        slot = dict(folder=str(folder), home=home, branches=f"{home}-task-1 through {home}-task-64")
+        kwargs = options(grant, slot)
+        pin = branch_git.inspect_slot(folder, **kwargs)
+        original = ready["pins"][seat - 1]
+        require(pin["directory"] == target["slots"][0]["expected_directory"] == original["directory"]
+                and pin["admin"] == original["admin"] and pin["repository"] == detail["source"]["repository"]
+                and pin["areaScopeSha256"] == area["scopeSha256"]
+                and tracked(folder, home) == grant["head"]
+                and git(folder, "symbolic-ref", "--no-recurse", "HEAD") == home.encode() + b"\n",
+                "changed_checkout")
+        # No pre-existing task ref earns the right to supply code. Check
+        # exact names again on first use, including refs outside loose storage.
+        require(not git(folder, "for-each-ref", "--count=1", "--format=%(refname)", "--",
+                        *kwargs["allowed"]), "occupied_branch")
+        slot["pin"] = pin
+        grant["slots"][str(seat)] = slot
+    require(len(encode(grant)) < control.LIMIT - 256, "oversize_policy")
+    return dict(scope=grant, scopeSha256=digest(encode(grant)))
+
+
+def enable(host, plan, expected):
+    require(plan["scopeSha256"] == expected, "different_proposal")
+    with host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        row = operator(host)
+        require(not host.db.execute("SELECT 1 FROM effects LIMIT 1").fetchone(), "before_first_launch_only")
+        host.db.execute("CREATE TABLE whitewh_branches(policy BLOB NOT NULL)")
+        host.db.execute("INSERT INTO whitewh_branches VALUES(?)", (encode(plan["scope"]),))
+        host.db.execute("""CREATE TABLE whitewh_switch(
+            seq INTEGER PRIMARY KEY, effect TEXT UNIQUE, seat TEXT, task INTEGER,
+            previous TEXT, previous_head TEXT, branch TEXT, head TEXT, stamp INTEGER, confirmed INTEGER)""")
+        new = control.binding(host, row["cli"], row["cli_sha"], row["scope_sha"])
+        host.db.execute("UPDATE whitewh_control SET binding=? WHERE generation=?", (new, host.generation))
+    return dict(status="enabled", scopeSha256=expected)
+
+
+def policy(host):
+    saved = operator(host)
+    data = host.db.execute("SELECT policy FROM whitewh_branches").fetchone()[0]
+    value = json.loads(data)
+    require(value["generation"] == host.generation and value["sessionScope"] == saved["scope_sha"],
+            "wrong_generation")
+    return value
+
+
+def history(host):
+    if not host._has("whitewh_branches"):
+        return dict(status="off")
+    raw = host.db.execute("SELECT policy FROM whitewh_branches").fetchone()[0]
+    # The session approval permits at most 128 operations in total.
+    rows = host.db.execute("SELECT * FROM whitewh_switch ORDER BY seq LIMIT 129").fetchall()
+    require(len(rows) <= 128, "invalid_history")
+    return dict(status="unknown" if any(r["confirmed"] is None for r in rows) else host._status(),
+                scopeSha256=digest(raw), switches=[dict(row) for row in rows])
+
+
+def confirm(host, args):
+    grant = policy(host)
+    require(args.scope == digest(encode(grant)), "different_proposal")
+    pending = host.db.execute("SELECT * FROM whitewh_switch WHERE effect=?", (args.effect,)).fetchone()
+    require(pending, "unknown_effect")
+    if pending["confirmed"] is None:
+        area = grant["slots"][pending["seat"]]
+        branch_git.verify_landing(Path(area["folder"]), pin=area["pin"], **options(grant, area),
+                                  target=pending["branch"], head=pending["head"])
+        with host.db:
+            host.db.execute("UPDATE whitewh_switch SET confirmed=? WHERE seq=? AND confirmed IS NULL",
+                            (int(time.time()), pending["seq"]))
+    return dict(status="confirmed", effect=args.effect)
+
+
+def execute(args):
+    require(sys.platform == "linux", "linux_required")
+    root = canonical(args.operator)
+    control.private(root.parent)
+    database = control.operator_database(root)
+    with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
+        if args.action == "status":
+            return history(host)
+        with control.coordinator(database), host._lock(seconds=1):
+            if args.action == "confirm":
+                return confirm(host, args)
+            plan = proposal(host, args)
+            return plan if args.action == "plan" else enable(host, plan, args.scope)
+
+
+def _idle(host, row, machine, slot):
+    """Check readiness before Git. The owner checks again at the actual send."""
+    start = host.db.execute("SELECT * FROM effects WHERE handle=? AND op='start' AND state='confirmed'",
+                            (row["handle"],)).fetchone()
+    require(start and start["target"] == row["target"], "wrong_worker")
+    origin = json.loads(start["origin"])
+    name = origin["name"]
+    first = origin["conversation_id"] == ""
+    flags = ["--skip-processes", "--after", str(2**63 - 1)] if first else ["--summary"]
+    snap = host._call(machine, ["inspect", name, *flags])
+    require(all(snap.get(k) == origin[k] for k in ("run_id", "session_id"))
+            and all(snap.get(field) == slot[k] for k, field in
+                    (("account", "account_id"), ("model", "model")) if k in slot), "wrong_worker")
+    if first:
+        require(snap.get("conversation_id") in ("", None) and slot["agent"] == snap.get("agent") == "codex"
+                and snap.get("cwd") == slot["folder"] and snap.get("name") == name
+                and snap.get("launch_id") == origin["launch_id"] == start["request"], "wrong_worker")
+        if snap.get("first_message_can_send") is not True:
+            return False
+        current = host._first_origin(machine, name, origin["session_id"])
+    else:
+        require(snap.get("conversation_id") == origin["conversation_id"], "wrong_worker")
+        if snap.get("activity") != "idle":
+            return False
+        current = host._origin(machine, name)
+    require(current == origin, "wrong_worker")
+    return True
+
+
+def _work(host, row, seat):
+    # The guest owns the workflow. Match its durable reservation to the
+    # operator's opaque effect instead of interpreting any task text.
+    path = host.state_dir / "checkpoint"
+    require(path.is_file() and not path.is_symlink() and path.with_name("checkpoint.initialized").is_file(),
+            "missing_checkpoint")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        db.row_factory = sqlite3.Row
+        run = db.execute("SELECT * FROM stage_run WHERE id=?", (row["id"],)).fetchone()
+        require(run and run["slot"] == int(seat) and json.loads(run["request"]) == json.loads(row["body"]),
+                "wrong_reservation")
+        if run["kind"] not in ("work", "verify"):
+            return None
+        task = run["task"]
+        saved = db.execute("SELECT data FROM task WHERE number=?", (task,)).fetchone()
+        require(saved and type(task) is int and 1 <= task <= 64, "invalid_task")
+        data = json.loads(saved[0])
+        require(data["owner"] == int(seat) and data["state"] == "running" and data["run"] == row["id"]
+                and data["ordinal"] == run["ordinal"] and data["n"] == task, "changed_assignment")
+        require("baseline" not in data, "shared_baseline_requires_fixed_branch")
+        return task
+
+
+def prepare(host, row, machine, slot):
+    """Called under both operator locks, before registering the native result ticket."""
+    require(not host.db.execute("SELECT 1 FROM whitewh_switch WHERE confirmed IS NULL LIMIT 1").fetchone(),
+            "inspect_unconfirmed_switch")
+    grant = policy(host)
+    seat = str(list(host.targets).index(row["target"]) + 1)
+    if seat not in grant["slots"]:
+        return True
+    task = _work(host, row, seat)
+    if task is None:
+        return True
+    area = grant["slots"][seat]
+    require(slot["folder"] == area["folder"] and slot["expected_directory"] == area["pin"]["directory"],
+            "changed_checkout")
+    if not _idle(host, row, machine, slot):
+        return False
+
+    folder = Path(area["folder"])
+    branch = f"{area['home']}-task-{task}"
+    kwargs = dict(options(grant, area), target=branch, pin=area["pin"])
+    try:
+        ready = branch_git.check_ready(folder, **kwargs)
+    except ReviewError as error:
+        raise control.Refused("branch_checkout_not_ready") from error
+    prior = host.db.execute("SELECT effect,branch,head FROM whitewh_switch WHERE seat=? ORDER BY seq DESC LIMIT 1",
+                            (seat,)).fetchone()
+    require(ready["current"] == (prior["branch"] if prior else area["home"]), "unexpected_branch")
+    if ready["current"] == branch:
+        # A busy owner or interruption after Git can leave this exact send
+        # reserved. Its *first* dispatch still requires the approved landing.
+        # Later verification and correction attempts may see the author's edits.
+        if prior["effect"] == row["id"]:
+            try:
+                branch_git.verify_landing(folder, **kwargs, head=prior["head"])
+            except ReviewError as error:
+                raise control.Refused("changed_landing") from error
+        return True
+    old = host.db.execute("SELECT previous_head FROM whitewh_switch WHERE previous=? ORDER BY seq DESC LIMIT 1",
+                          (branch,)).fetchone()
+    require(ready["destination"] == (old[0] if old else None), "changed_task_branch")
+    expected = ready["destination"] or grant["head"]
+    with host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        require(policy(host) == grant, "changed_policy")
+        host.db.execute("""INSERT INTO whitewh_switch(effect,seat,task,previous,previous_head,branch,head,stamp)
+                           VALUES(?,?,?,?,?,?,?,?)""",
+                        (row["id"], seat, task, ready["current"], ready["head"], branch, expected, int(time.time())))
+    # Admission is durable. Keep the directory lease, but leave the writer
+    # free for revoke to fence the pending send while Git is running.
+    try:
+        require(policy(host) == grant, "changed_policy")
+        result = branch_git.switch(folder, **kwargs, expected=ready)
+        require(result == dict(branch=branch, head=expected), "wrong_landing")
+        with host.db:
+            host.db.execute("UPDATE whitewh_switch SET confirmed=? WHERE effect=?", (int(time.time()), row["id"]))
+    except Exception as error:
+        raise control.Refused("inspect_unconfirmed_switch") from error
+    require(policy(host) == grant, "changed_policy")
+    return True
+
+
+def main(argv=None):
+    try:
+        print(encode(execute(parse(argv))).decode("ascii"))
+        return 0
+    except Exception as error:
+        code = str(error) if isinstance(error, (control.Refused, ReviewError)) else "unavailable"
+        print(json.dumps({"error": code}), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
