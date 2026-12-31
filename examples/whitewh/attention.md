@@ -1,0 +1,78 @@
+# Check several WhiteWh teams
+
+Use the read-only queue on the Linux computer that holds the
+[source operators](control.md). It checks only the folders you name. It
+does not discover desktop installations, contact owners, run an installed
+program, answer questions or change any team.
+
+## Read a page
+
+Set `DOCS` and `SHIP` to the absolute paths of two private operator folders.
+Use short, non-sensitive labels. Run from the kit root.
+
+```sh
+tool=examples/whitewh/attention.py
+python3 -IB "$tool" --operator "docs=$DOCS" --operator "ship=$SHIP"
+python3 -IB "$tool" --operator "docs=$DOCS" --operator "ship=$SHIP" --json --limit 8
+```
+
+Name 1–16 distinct operators. Labels start with a letter and use up to 32
+ASCII letters, digits, underscores or hyphens. The queue puts each team's
+uncertain outcomes first, then takes one item per team in input order,
+repeating until it fills the page. The default is 12 rows, with a maximum
+of 40. Every page includes a summary for each operator.
+
+When `nextOffset` is a number, repeat the same operator list and order
+with that offset and the page's full `queueSha256`. For example, after
+the first eight rows set `QUEUE_SHA256` to the value you just reviewed.
+
+```sh
+python3 -IB "$tool" --operator "docs=$DOCS" --operator "ship=$SHIP" \
+  --json --limit 8 --offset 8 --expect "$QUEUE_SHA256"
+```
+
+Exit 0 means every requested operator could be read. Exit 1 still returns
+the report, with an `unavailable` entry for each failed read. A busy team
+can be read again after its current operation settles. Exit 2 means invalid
+input or a changed queue. Start again at offset zero after a change.
+
+## Resolve an item
+
+Suppose a row says `ship held task=3 phase=2 attempt=2 author=2 stage=review
+outcome=failed`. Select the operator named `ship`. Compare its current
+`generation` and `scopeSha256` with that team's JSON summary.
+
+```sh
+python3 -IB examples/whitewh/control.py status --operator "$SHIP"
+python3 -IB examples/whitewh/control.py view --operator "$SHIP"
+```
+
+In the current view open task 3, confirm phase 2 and attempt 2, then read
+**Attempts and evidence**. Slot 2 is the author. Inspect the failed review
+and actual work before deciding on a correction. For any command use the
+operator's fresh offer and follow [the command procedure](control.md#draft-approve-and-run).
+The queue grants no authority.
+
+| Row | Where to check |
+| --- | --- |
+| `command`, `notification`, `delivery`, `missing`, `pending` | Look up the original private receipt. A pending reservation can be normal. Unknown delivery never authorizes replay. |
+| `owner`, `decide`, `build`, `land`, `git_unknown` | Open **Waiting for you**. Inspect the [build](runner.md) or [Git decision](publication.md) for the exact attempt. Never repeat an uncertain branch update. |
+| `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. A delayed request has waited at least 20 minutes. |
+| `parked`, `draft`, `budget` | Check the task's condition, draft phase or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
+
+## Limits
+
+The queue checks private paths, the saved coordinator binding, program
+digest and this kit's supported programs, including generated rosters.
+Each read takes a short, nonblocking shared lease and checks the active
+SQLite files for changes. A different kit, incomplete migration, active
+journal or inconsistent checkpoint can make a team unavailable. Never
+remove a sidecar to force a read.
+
+The digest covers the reported identities, revisions and ordered items.
+Teams are sampled individually. Refresh for new decisions. A clear queue
+does not prove a session is idle. Titles, messages, credentials, raw
+failure text, wait tokens and gate tickets stay out of the report.
+The [fork's owner queue](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/owner_queue.rs)
+also handles native questions. Answer those directly in the original
+session. This tool cannot observe or defer them.

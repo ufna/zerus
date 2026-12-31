@@ -123,7 +123,7 @@ def reader(path):
 
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 101, 102, 201, 202, 301, 302):
+    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
@@ -470,6 +470,8 @@ class Project:
                 continue
             if task["state"] in ("accepted", "held"):
                 continue
+            # A member allowed to wait can consume a second, distinct send.
+            outstanding += int("may_wait" in task)
             index = task["index"] + int(task["state"] == "running")
             for kind in self.stages(task)[index:]:
                 slot = executor(task, kind)
@@ -501,7 +503,11 @@ class Project:
             for other in self.tasks.values():
                 if other == task or other["output"] != task["output"] or other["state"] == "accepted":
                     continue
-                if other["state"] != "queued" or other["index"] or other["ordinal"] > 1:
+                # Waiting before the first Work reservation takes no output
+                # lock, even on failure or retry. A member who has already
+                # received work keeps theirs until acceptance.
+                if (other["state"] not in ("queued", "parked", "held") or other["index"]
+                        or self.previous_authors(other)):
                     return f"Output held by #{other['n']}"
         return ""
 
@@ -511,6 +517,8 @@ class Project:
             return "Accepted"
         if state == "held":
             return "Held"
+        if state == "parked":
+            return "Waiting / " + task["park"]["kind"]
         if state == "starting":
             return "Opening session"
         stage = self.stages(task)[task["index"]]
@@ -558,7 +566,7 @@ class Project:
 
     def alternatives(self, t, manual=False):
         owner = t["owner"]
-        if ("baseline" in t or owner not in WORKERS or owner != t.get("automatic_slot") or t["state"] != "queued" or
+        if ("baseline" in t or "may_wait" in t or owner not in WORKERS or owner != t.get("automatic_slot") or t["state"] != "queued" or
                 t["index"] or t["ordinal"] != 1 or "run" in t or self.issue(t) or
                 (not manual and (any(t["routes"]) or self.phase(t["phase"]).get("balance") is not True))):
             return []
@@ -585,6 +593,7 @@ class Project:
         m = self.meta
         completed = sum(t["state"] == "accepted" for t in self.tasks.values())
         held = [t["n"] for t in self.tasks.values() if t["state"] == "held"]
+        parked = [t for t in self.tasks.values() if t["state"] == "parked"]
         missing = [k for k, row in self.pending.items() if row["state"] == "missing"]
         active = any(not self.draft(t) and t["state"] != "accepted" for t in self.tasks.values())
         gate = m["gate"]
@@ -598,6 +607,8 @@ class Project:
             status = "active"
         elif held:
             status = "blocked"
+        elif parked:
+            status = "parked"
         elif self.intake():
             status = "open"
         elif not active and all(p["released"] for p in m["phases"]):
@@ -607,6 +618,11 @@ class Project:
         result = dict(status=status, revision=m["revision"], completed=completed, total=len(self.tasks),
                       idle=status != "active" and not self.pending,
                       returns=m["returns"], effects=m["effects"], pending=list(self.pending), held=held)
+        if parked:
+            result["parked"] = [t["n"] for t in parked]
+            alarms = [t["park"]["until"] for t in parked if t["park"]["kind"] == "time"]
+            if alarms:
+                result["wake"] = min(alarms)
         if m["error"] or missing:
             result["reason"] = m["error"] or "Missing reserved receipt for " + missing[0]
         if gate:
@@ -634,6 +650,71 @@ def validate_task(task):
     require(len(task["note"].encode()) <= 32)
 
 
+def describe_wait(rule):
+    if rule["kind"] == "task":
+        return f"acceptance of #{rule['task']}"
+    if rule["kind"] == "time":
+        return f"{rule['seconds']} seconds"
+    return rule["note"]
+
+
+def park(task, rule):
+    condition = dict(rule, at=now())
+    if rule["kind"] == "external":
+        # Private, new on each actual wait. Neither the UI nor the member
+        # chooses the observer or supplies evidence.
+        condition["token"] = secrets.token_hex(16)
+    if rule["kind"] == "time":
+        condition["until"] = condition["at"] + rule["seconds"]
+    task.update(state="parked", park=condition)
+
+
+def wait_for(p, task, value, member):
+    mode, _, arg = value.partition(" ")
+    if mode == "after":
+        require(re.fullmatch("[1-9][0-9]{0,5}", arg) and int(arg) <= 604800)
+        rule = dict(kind="time", seconds=int(arg))
+    elif mode == "task":
+        # Edges only point backward within released phases. Never introduce
+        # a dependency from a participant who could hold an output lock.
+        other = p.tasks[positive(arg, task["n"] - 1)]
+        require(not task["output"] and not p.draft(other) and other["state"] != "accepted"
+                and other["phase"] <= task["phase"])
+        rule = dict(kind="task", task=other["n"])
+    else:
+        require(mode == "external" and plain(arg) and len(arg.encode()) <= 60)
+        rule = dict(kind=mode, note=arg)
+    if member:
+        task["may_wait"] = rule
+        require(p.estimate() + p.meta["effects"] <= EFFECTS)
+        prompt(task, p.stages(task)[task["index"]])
+    else:
+        park(task, rule)
+    # Older schedulers must not dispatch a new stage over an active wait.
+    version = checkpoint_version(p.db)
+    if version < 400:
+        p.db.execute(f"PRAGMA user_version={400 + version % 100}")
+
+
+def release_wait(p, task, result):
+    condition = task.pop("park")
+    if result == "failed":
+        finish(p, task, "held", "Condition failed. Inspect " + describe_wait(condition))
+    else:
+        # Ordinary dispatch rechecks pause, authority, dependencies, member
+        # availability and output locks. No successful check is inferred.
+        task["state"] = "queued"
+
+
+def wake_tasks(p):
+    for task in p.tasks.values():
+        if task["state"] == "parked":
+            rule = task["park"]
+            if (rule["kind"] == "task" and p.tasks[rule["task"]]["state"] == "accepted"
+                    or rule["kind"] == "time" and now() >= rule["until"]):
+                release_wait(p, task, "met")
+
+
 def prompt(task, kind):
     criteria = " Require " + task["criteria"] + "." if task["criteria"] else ""
     note = " Fix " + task["note"] + "." if kind == "work" and task["note"] else ""
@@ -645,6 +726,10 @@ def prompt(task, kind):
             "lead": "Read only. Decide on", "verify": "Read only. Check",
         }[kind] + f" {prior['outputs']}. Prior edits at approval in {prior['prior']}. Preserve them."
     findings = "" if kind == "work" else ", 3 gaps, 4 tests, 5 scope"
+    if "may_wait" in task:
+        findings += ", 6 wait for " + describe_wait(task["may_wait"])
+    elif task.get("continuation") == kind:
+        instruction = "Resume. " + instruction
     text = (f"{kind.title()} #{task['n']} A{task['ordinal']}. {instruction} {task['text']}."
             f"{criteria}{note} Report 1 pass, 0 fail, 2 blocked{findings}.")
     require(len(text.encode()) <= 256)
@@ -658,6 +743,7 @@ def end_run(p, run, state, result, evidence=None):
 
 
 def finish(p, task, state, reason):
+    task.pop("may_wait", None)
     p.db.execute("UPDATE attempt SET state=?,ended=? WHERE task=? AND ordinal=?",
                  (state, now(), task["n"], task["ordinal"]))
     task.update(state=state, reason=reason)
@@ -666,6 +752,7 @@ def finish(p, task, state, reason):
 def retry(task, note):
     require(len(note.encode()) <= 32)
     task.pop("baseline", None)
+    task.pop("continuation", None)
     task.update(ordinal=task["ordinal"] + 1, index=0, state="queued", note=note, reason="")
 
 
@@ -733,12 +820,19 @@ def reserve(p, task, kind, slot):
                 item["state"] = "starting"
         else:
             if task:
+                continuing = task.get("continuation") == kind
+                if continuing:
+                    key += "-resume"
                 if kind == "work" and slot != task["owner"]:
                     # Same transaction as the first attempt and its exact wire.
                     task.update(moved_from=task["owner"], moved_to=slot, owner=slot)
                 text = prompt(task, kind)
                 task.update(state="running", run=key)
-                if kind == "work":
+                if continuing:
+                    updated = p.db.execute("UPDATE attempt SET state='running' WHERE task=? AND ordinal=? "
+                                           "AND state='parked'", (n, ordinal))
+                    require(updated.rowcount == 1)
+                elif kind == "work":
                     p.db.execute("INSERT INTO attempt VALUES (?,?,?,'running',?,NULL,?)",
                                  (n, ordinal, slot, now(), task["note"]))
             elif kind == "consult":
@@ -825,6 +919,22 @@ def settle(p, run, reply):
             end_run(p, run, "invalid", result, "Earlier author")
             finish(p, task, "held", f"Slot {slot} cannot check its own earlier work")
             return
+        if rule := task.get("may_wait"):
+            kind = run["kind"]
+            require(task["state"] == "running" and task["run"] == run["id"] and
+                    run["ordinal"] == task["ordinal"] and kind == p.stages(task)[task["index"]]
+                    and slot == executor(task, kind) and kind in ("work", "review")
+                    and json.loads(run["request"]) == dict(op="send", id=run["id"],
+                        session=m["sessions"][str(slot)], text=prompt(task, kind)))
+            del task["may_wait"]
+            if result == 6:
+                end_run(p, run, "parked", result, describe_wait(rule))
+                updated = p.db.execute("UPDATE attempt SET state='parked' WHERE task=? AND ordinal=? "
+                                       "AND state='running'", (task["n"], task["ordinal"]))
+                require(updated.rowcount == 1)
+                task["continuation"] = kind
+                park(task, rule)
+                return
         state = {1: "passed", 0: "failed", 2: "blocked"}.get(result, "invalid")
         finding = FINDINGS.get(result) if run["kind"] != "work" else None
         end_run(p, run, "failed" if finding else state, result, finding)
@@ -869,6 +979,7 @@ def native_step(path, call):
         for row in poll_batch(p, limit):
             settle(p, row, call(dict(op="receipt", request=json.loads(row["request"]))))
             calls += 1
+        wake_tasks(p)
         job = p.next_job() if calls <= 2 else None
         if job:
             if not p.meta["targets"]:
@@ -891,6 +1002,7 @@ def native_step(path, call):
                 if reply["status"] == "absent":
                     reply = call(request.copy())
                 settle(p, run, reply)
+        wake_tasks(p)
         p.save()
         return p.report()
 
@@ -910,7 +1022,7 @@ def baseline(p, value):
     number, attempt, scope, outputs, prior = match.groups()
     task = p.tasks.get(int(number))
     if (not task or p.draft(task) or task["state"] != "queued" or task["index"]
-            or task["ordinal"] != int(attempt) or task.get("baseline")
+            or task["ordinal"] != int(attempt) or task.get("baseline") or "may_wait" in task or "continuation" in task
             or p.meta["paused"] or p.meta["error"] or "build" not in p.stages(task)):
         return "stale"
     names = outputs.split(",") + prior.split(",")
@@ -928,6 +1040,17 @@ def baseline(p, value):
 def attest(p, event):
     value = event.get("value")
     require(isinstance(value, str))
+    if value.startswith("condition "):
+        match = re.fullmatch("condition ([0-9a-f]{32}) ([1-9][0-9]{0,11}) (met|failed)", value)
+        require(match)
+        token, until, result = match.groups()
+        if now() >= int(until):
+            return "stale"
+        for task in p.tasks.values():
+            if task["state"] == "parked" and task["park"].get("token") == token:
+                release_wait(p, task, result)
+                return "applied"
+        return "stale"
     if value.startswith("baseline "):
         return baseline(p, value)
     if value.startswith("land "):
@@ -1828,7 +1951,8 @@ def record(ui):
 
 def editable_assignment(p, task):
     return ((task["state"] == "held" or
-             ("baseline" not in task and task["state"] == "queued" and task["index"] == 0))
+             (not {"baseline", "may_wait", "continuation"}.intersection(task)
+              and task["state"] == "queued" and task["index"] == 0))
             and not any(run["task"] == task["n"] for run in p.pending.values()))
 
 
@@ -1876,7 +2000,9 @@ def full_task(ui):
                      if name and k in p.stages(t))
         if names:
             ui.row("Roles", "  →  ".join(names))
-    if "moved_from" in t:
+    # Keep one of the twelve rows for the current wait, including when
+    # routing also needs repair on a returned urgent assignment.
+    if "moved_from" in t and state != "parked" and "may_wait" not in t:
         ui.row("Worker choice", f"First assignment moved from slot {t['moved_from']} to slot {t['moved_to']}")
     elif options := p.alternatives(t):
         ui.row("Worker choice", f"First assignment can go to slots {slot_list([t['owner'], *options])}. "
@@ -1922,6 +2048,19 @@ def full_task(ui):
         ui.action("retry", "Authorize a new attempt", restart, "Correction for the worker, up to 32 UTF-8 bytes")
     if state == "gate":
         ui.action("waiting", "Review gate")
+    if state == "parked":
+        ui.row("Waiting for", describe_wait(t["park"]))
+        ui.action("unpark", "Resume now without waiting", lambda: release_wait(p, t, "manual"))
+    elif "may_wait" in t:
+        ui.row("Member can wait for", describe_wait(t["may_wait"]))
+        if state == "queued":
+            ui.action("disarm", "Remove wait option", lambda: t.pop("may_wait"))
+    elif (not draft and state == "queued" and "baseline" not in t and "continuation" not in t
+          and not issue and not m["error"] and t["index"] <= 1
+          and p.stages(t)[t["index"]] in ("work", "review")):
+        example = "after SECONDS, task NUMBER, or external LABEL"
+        ui.action("park", "Wait before dispatch", lambda value: wait_for(p, t, value, False), example)
+        ui.action("defer", "Let the member wait once", lambda value: wait_for(p, t, value, True), example)
     if draft:
         def preview():
             m["preview"] = dict(index=0, ordinal=1, state="ready")
@@ -2439,7 +2578,7 @@ def board(ui):
     ui.summary()
     depth, _, _ = waves(p)
     layers = m["screen"] == "layers"
-    order = ("held", "gate", "running", "starting", "queued", "accepted")
+    order = ("held", "gate", "running", "starting", "parked", "queued", "accepted")
     rows = [t for t in p.tasks.values() if not m.get("hide_finished") or t["state"] != "accepted"]
     rows.sort(key=lambda t: (depth[t["n"]] if layers else order.index(t["state"]), not t.get("urgent")))
     ui.row("Layers" if layers else "Board", ("All phases by dependency wave" if layers else "All phases by status")
@@ -2504,7 +2643,7 @@ def member(p, event):
     ui = Page(p, "WhiteWh Teams / " + p.role(slot))
     ui.summary()
     ui.row(f"Slot {slot}", m["name"] + "  /  " + ROLES[slot - 1])
-    order = ("running", "starting", "gate", "held", "queued", "accepted")
+    order = ("running", "starting", "gate", "held", "parked", "queued", "accepted")
     tasks = [t for t in p.tasks.values() if any(executor(t, k) == slot for k in p.stages(t))]
     tasks.sort(key=lambda t: (order.index(t["state"]), -t["n"] if t["state"] == "accepted" else t["n"]))
     ui.task_rows(tasks[:6])

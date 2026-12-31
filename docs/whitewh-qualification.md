@@ -80,6 +80,12 @@ scripted session responses, isolated compiler and Git state changes.
   identity separately for a cross-computer trial.
 * Assign different writers and reviewers, reassign a returned task and
   check that neither author can approve it.
+* [Defer an assignment](../examples/whitewh/README.md#let-a-member-work-on-something-else)
+  to a version check. Run another job on the same slot. Check the
+  [owner queue](../examples/whitewh/attention.md), then admit the expected
+  build through the [observer](../examples/whitewh/conditions.md). Verify
+  the resumed message has a new request ID, the same member and attempt,
+  and a receipt of its own. Reject a result for a superseded wait.
 * Approve Free mode, issue a limited [intake key](../examples/whitewh/operator.md#give-a-monitor-one-urgent-action)
   and interrupt the monitor before and after the provider's commit.
   Only the original request may settle. Check the atomic five-task limit
