@@ -10,6 +10,10 @@ A reviewed [asset pack](assets.md) can supply up to 512 MiB of extra data
 under `/assets`. Pass the same `--assets` directory to `plan` and `run`.
 Its manifest digest is part of the approval, cache key and measured pass.
 
+A separate [worker](offload.md) can measure an uncached full run on a
+committed snapshot. It needs no local session or account. The controller
+can hand off the job without a local compiler.
+
 Use Linux with Python 3.11+, Git, Bubblewrap at `/usr/bin/bwrap` and working
 unprivileged user namespaces. Keep the operator directory private. Review
 the local kit, source, recipe, system tools and OS libraries before use.

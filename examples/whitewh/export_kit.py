@@ -38,6 +38,10 @@ FILES = [
         "control.py", "test_control.py", "control.md",
         "selection.py", "test_selection.py", "selection.md",
         "auto.py", "test_auto.py", "auto.md",
+        "guide.md", "test_guide.py",
+        "offload.py", "test_offload.py", "offload.md",
+        "worker.py", "test_worker.py", "worker.md",
+        "checkouts.py", "test_checkouts.py", "checkouts.md",
     )),
 ]
 MODULE = "examples/whitewh/whitewh.py"

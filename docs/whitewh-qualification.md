@@ -58,15 +58,26 @@ Use the [scenario matrix](../examples/whitewh/compatibility.md) for
 source references and the outstanding differences. Test the programmable
 part of each scenario alongside its operator steps. The
 [JSON control commands](../examples/whitewh/control.md) run a separate
-private installation without desktop registry access.
+private installation without desktop registry access. Run the
+[five guide exercises](../examples/whitewh/guide.md) first to check the
+scripted session responses, isolated compiler and Git state changes.
 
 * Prepare linked [work areas](../examples/whitewh/operator.md#separate-work-areas)
   in a private repository. Keep staged and untracked data in the
-  original checkout and check it afterwards.
+  original checkout and check it afterwards. With a [batch of linked
+  checkouts](../examples/whitewh/checkouts.md), replace one slot before
+  installation and verify that no owner was enrolled.
 * Verify a shared-folder snapshot with one overlay and an unrelated
   unfinished file. Inspect the [runner receipt](../examples/whitewh/runner.md)
   and compare affected and full test selection. Verify a pinned artifact
   hit in a second checkout and a fresh full run with all suites.
+  Pin an [asset pack](../examples/whitewh/assets.md) and change a
+  resource before execution. Verify that neither the existing artifact
+  nor the pass can be reused.
+* Send a committed full suite to a [separate worker](../examples/whitewh/offload.md).
+  Check wrong-worker refusal, a lost notification and expiry at reservation.
+  A local second process tests the protocol. Record transport and machine
+  identity separately for a cross-computer trial.
 * Assign different writers and reviewers, reassign a returned task and
   check that neither author can approve it.
 * Approve Free mode, issue a limited [intake key](../examples/whitewh/operator.md#give-a-monitor-one-urgent-action)
@@ -77,6 +88,11 @@ private installation without desktop registry access.
   on a dedicated local branch. Verify that Lead alone leaves the task open.
   Test a changed tip, an unanswered Git commit and rollback of the
   provider generation. A fresh review cannot reuse an old landing ticket.
+  Advance both sides independently and measure the [exact combined
+  tree](../examples/whitewh/candidate.md) before updating the branch.
+* Compare [two closed backups](../examples/whitewh/continuity.md). Reject
+  archived tasks hiding unresolved attempts. Verify no dispatch at the
+  first open and no duplicated drafts at the second.
 * [Watch an approved attempt](../examples/whitewh/auto.md) and check that
   a pool wait allows revocation. Include a second changed file inside
   the allowed set during that wait and check there is no reservation.

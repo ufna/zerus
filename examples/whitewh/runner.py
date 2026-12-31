@@ -267,7 +267,7 @@ def _selection(job):
     return selection, edits
 
 
-def _inputs(job, root, approved_assets=None):
+def _inputs(job, root, approved_assets=None, *, remote=False):
     """Keep local paths, command arguments and source bytes out of the evidence."""
     _require(type(job.recheck) is bool and (not job.recheck or job.full is True and not job.files),
              "recheck_needs_full_commit")
@@ -289,7 +289,9 @@ def _inputs(job, root, approved_assets=None):
     if job.recheck:
         suites = [dict(s, retries=0) for s in suites]
     steps = [spec["build"], *suites]
-    platform = sandbox.toolchain(steps)
+    # A separate worker proves its own binaries and runtime. Its measurements
+    # cannot be reused by an ordinary local job.
+    platform = None if remote else sandbox.toolchain(steps)
     modules = [__file__, sandbox.__file__, source.__file__, workspace.__file__]
     if job.assets is not None:
         modules.append(assets.__file__)
@@ -314,7 +316,7 @@ def _inputs(job, root, approved_assets=None):
     return scope, (entries, edits, steps, platform)
 
 
-def _check_inputs(job, root, approved, steps):
+def _check_inputs(job, root, approved, steps, *, remote=False):
     """Recheck mutable inputs before launching any project tool or trusting a cached measurement."""
     if approved["buildCacheSeconds"]:
         _require(_store_identity(root) == approved["buildStore"], "changed_build_store")
@@ -326,7 +328,8 @@ def _check_inputs(job, root, approved, steps):
              and workspace.identity_of(job.repo, job.repo.stat()) == approved["source"]["checkout"]
              and git(job.repo, "rev-parse", "--verify", "HEAD").strip() == job.head.encode()
              and _selection(job)[0] == approved["selection"]
-             and _digest(sandbox.toolchain(steps)) == approved["platformSha256"], "changed_inputs")
+             and _digest(None if remote else sandbox.toolchain(steps)) == approved["platformSha256"],
+             "changed_inputs")
 
 
 def _cache_key(scope):
@@ -339,6 +342,8 @@ def _cache_key(scope):
         key.append(scope["suiteResets"])
     if "assets" in scope:
         key.append(["assets", scope["assets"]])
+    if "offload" in scope:
+        key.append(["offload", scope["offload"]])
     return _digest(key)
 
 
@@ -454,6 +459,33 @@ def _check_attempts(scope, record):
                      ("failed", "timeout", "crashed", "output_limit", "wrong_output"), "invalid_retry")
 
 
+def worker_request(scope, key):
+    return dict(version=1, request=key, scopeSha256=_digest(scope), snapshotSha256=scope["snapshotSha256"],
+                recipeSha256=scope["recipeSha256"], expires=scope["offload"]["expires"],
+                workerSha256=scope["offload"]["workerSha256"],
+                suites=[step["name"] for step in scope["steps"][1:]])
+
+
+def _check_worker(scope, record):
+    _require(("offload" in scope) == ("offload" in record), "missing_worker_evidence")
+    if "offload" not in scope:
+        return
+    binding = record["offload"]
+    target = scope["offload"]
+    _require(scope["full"] and not scope["selected"] and not scope["reuse"] and not scope["buildReuse"]
+             and not scope["cacheSeconds"] and not scope["buildCacheSeconds"]
+             and all(_hex(binding[k]) for k in ("workerScopeSha256", "evidenceSha256", "platformSha256"))
+             and type(binding["resourceWaitMs"]) is int and binding["resourceWaitMs"] >= 0
+             and _hex(target["workerSha256"]) and record["measuredAt"] < target["expires"], "invalid_worker")
+    # The compact stored record must still reconstruct exactly the receipt
+    # witnessed on the worker, including every attempt and queue timing.
+    original = dict(version=1, request=worker_request(scope, record["request"]),
+                    workerSha256=target["workerSha256"], workerScopeSha256=binding["workerScopeSha256"],
+                    platformSha256=binding["platformSha256"], resourceWaitMs=binding["resourceWaitMs"])
+    original.update({k: record[k] for k in ("artifactSha256", "artifactBytes", "steps", "verdict", "measuredAt")})
+    _require(_digest(original) == binding["evidenceSha256"], "changed_worker_evidence")
+
+
 def _read_result(db, ticket, *, original=False):
     row = _row(db, ticket)
     if not row:
@@ -478,6 +510,7 @@ def _read_result(db, ticket, *, original=False):
              and ("resource" in scope) == ("resourceWaitMs" in record)
              and record["verdict"] in ("pass", "fail")
              and proof["payload"] == f"{ticket} {record['verdict']} {evidence}", "changed_receipt")
+    _check_worker(scope, record)
     _check_attempts(scope, record)
     build = scope.get("buildReuse")
     if build is not None:
@@ -607,14 +640,17 @@ def _reuse(db, scope):
             return dict(ticket=row[0], evidenceSha256=prior["evidenceSha256"])
 
 
-def _prepare(host, job, stack=None):
+def _prepare(host, job, stack=None, *, remote=False):
     _require(sys.platform == "linux", "unsupported_host")
     with host._lock(seconds=1):
         gate = source.gate(host, job.ticket, measured=True)
     if gate.get("requiresLanding"):
         _require(job.full is True and not job.files, "need_full_committed_run")
-    inputs, data = _inputs(job, host.root)
-    _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
+    if remote:
+        inputs, data = _inputs(job, host.root, remote=True)
+    else:
+        inputs, data = _inputs(job, host.root)
+        _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
     handles = {}
     if job.assets is not None:
         inputs["assets"], handles = assets.review(job, host.root, stack)
@@ -657,6 +693,9 @@ def _reserve(host, scope, expected, gate):
         host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_receipts(
             ticket TEXT PRIMARY KEY, receipt BLOB NOT NULL, payload TEXT NOT NULL)""")
         _require(not _row(host.db, scope["ticket"]) and not source._row(host.db, scope["ticket"]), "already_reserved")
+        if "offload" in scope:
+            _require(time.time() < scope["offload"]["expires"] and time.monotonic() < host._until,
+                     "invalid_expiry")
         host.db.execute("INSERT INTO whitewh_runs VALUES(?,?,?,?,?,?)",
                         (scope["ticket"], request, canonical(scope), expected, _cache_key(scope), not scope["reuse"]))
         if not offer and _cache_build(scope) and _exists(host.db, "whitewh_builds"):
