@@ -544,16 +544,18 @@
       if (measured) {
         el(list, "li", t("The release pipeline requires a measured Build. Run this whole plan with the private source operator in the kit. See examples/whitewh/control.md.",
           "Для release требуется проверенная сборка. Запустите весь план через оператора из комплекта. Инструкция в examples/whitewh/control.md."), "warn");
+        el(list, "li", t("Verify the Python file. Keep it in a private folder with file permissions 0600. Review and approve the operator scope and each phase.",
+          "Сверьте файл Python и сохраните его в закрытой папке с правами 0600 на файл. Проверьте и одобрите доступ оператора, затем каждый этап."));
         el(list, "li", t("To run from the desktop instead, change each release task to desktop and review its build manually. Install only once.",
           "Для запуска из приложения замените release на desktop в каждой такой задаче и проверьте сборку вручную. Установите план только один раз."));
       } else {
         el(list, "li", t("Open Settings → Extensions → My extensions → Local providers. Choose Add provider and select the downloaded Python file.",
           "Откройте Настройки → Расширения → Мои расширения → Локальные модули. Нажмите «Добавить модуль» и выберите скачанный файл Python."));
+        el(list, "li", t("Verify the file, permissions, accounts and folders. Enable only if you trust this kit.",
+          "Сверьте файл, права, аккаунты и папки участников. Включайте расширение, только если доверяете комплекту."));
+        el(list, "li", t("Open WhiteWh, check the draft and approve each phase when ready.",
+          "Откройте WhiteWh, проверьте черновик и одобрите каждый этап отдельно, когда будете готовы."));
       }
-      el(list, "li", t("Verify the file, permissions, accounts and folders. Enable only if you trust this kit.",
-        "Сверьте файл, права, аккаунты и папки участников. Включайте расширение, только если доверяете комплекту."));
-      el(list, "li", t("Open WhiteWh, check the draft and approve each phase when ready.",
-        "Откройте WhiteWh, проверьте черновик и одобрите каждый этап отдельно, когда будете готовы."));
     }
     el(side, "p", t("Downloading starts no sessions. Save the JSON privately to edit the plan later.",
       "Скачивание не запускает сессии. Сохраните JSON в закрытой папке, чтобы позже изменить план."), "callout");

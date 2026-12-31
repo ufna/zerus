@@ -85,8 +85,9 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    generated Python program together. Do not mix a new plan with an older
    team's history or use a plan as an update to an existing installation.
 3. If any task uses `release`, run the whole plan with the private Linux
-   [source operator](control.md). The measured Build must belong to that
-   same installation. For a manual build decision in the [desktop](README.md),
+   [source operator](control.md). Keep the file in a private directory
+   with file mode 0600. The CLI writes that mode by default. The measured
+   Build must belong to that same installation. For a manual build decision in the [desktop](README.md),
    change each such task to `desktop` before generating the program.
    Map slots in order to the approved
    accounts, sessions and folders. Verify the digest and limits. Avoid

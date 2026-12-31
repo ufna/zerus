@@ -17,7 +17,7 @@ class PlanLineage(unittest.TestCase):
         app = test_whitewh.WhiteWh()
         app.setUp()
         self.addCleanup(app.doCleanups)
-        root = app.path.parent
+        root = app.path.parent.resolve()
         task = test_new_team.task("Package examples", pipeline="release")
         plan = dict(test_new_team.plan(), members=["Lead", "Writer", "Editor", "Reviewer"],
                     phases=[dict(name="Publish", barrier=True, tasks=[task])])
