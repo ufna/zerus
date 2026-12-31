@@ -1,5 +1,6 @@
 import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { TextInput } from "../lib/TextField";
+import { ProviderGraph } from "./ProviderGraph";
 import { inputLimit, orderedNodes, validInput, validView, type View } from "./view";
 import "../styles/provider-views.css";
 
@@ -10,6 +11,8 @@ type Props = {
   view: View;
   command: (id: string, value?: string) => void;
   article?: (element: HTMLElement) => void;
+  initialNode?: string;
+  onInspect?: (id: string) => void;
   busy?: boolean;
 };
 
@@ -69,6 +72,8 @@ export function ProviderView(props: Props) {
     onCleanup(() => { active = false; });
     const revision = view.revision;
     const command = props.command;
+    const [editing, setEditing] = createSignal(false);
+    const actions = view.actions.filter(action => action.id !== view.graphEdit?.action);
     const current = () => active && !props.busy && props.view === view && view.revision === revision;
     return <article ref={element => props.article?.(element)}
       class="provider-view" aria-labelledby={heading} aria-busy={!!props.busy}>
@@ -80,14 +85,23 @@ export function ProviderView(props: Props) {
           }</For>
         </dl>
       </Show>
-      <Show when={view.graph}>{graph => <Dependencies tr={props.tr} graph={graph()} />}</Show>
-      <Show when={view.actions.length}>
+      <Show when={view.graph}>{graph =>
+        <Show when={view.graphEdit} keyed fallback={<Dependencies tr={props.tr} graph={graph()} />}>{edit =>
+          <ProviderGraph tr={props.tr} nodes={graph()} edit={edit} busy={props.busy}
+            initialNode={props.initialNode} onInspect={props.onInspect}
+            action={view.actions.find(action => action.id === edit.action)}
+            editing={editing()} setEditing={setEditing} confirm={value => {
+              if (edit.action && current() && editing()) command(edit.action, value);
+            }} />
+        }</Show>
+      }</Show>
+      <Show when={actions.length}>
         <div class="provider-actions">
-          <For each={view.actions}>{action => action.input
-            ? <Entry tr={props.tr} input={action.input} label={action.label} busy={props.busy}
-                submit={value => { if (current()) command(action.id, value); }} />
-            : <button class="btn" type="button" disabled={props.busy}
-                onClick={() => { if (current()) command(action.id); }}><bdi>{action.label}</bdi></button>
+          <For each={actions}>{action => action.input
+            ? <Entry tr={props.tr} input={action.input} label={action.label} busy={props.busy || editing()}
+                submit={value => { if (current() && !editing()) command(action.id, value); }} />
+            : <button class="btn" type="button" disabled={props.busy || editing()}
+                onClick={() => { if (current() && !editing()) command(action.id); }}><bdi>{action.label}</bdi></button>
           }</For>
         </div>
       </Show>

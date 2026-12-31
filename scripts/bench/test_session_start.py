@@ -6,13 +6,36 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 
 bench = runpy.run_path(str(Path(__file__).with_name("session-start.py")))
 
 
 class SessionStart(unittest.TestCase):
+    def test_existing_turn_waits_for_both_commits_on_the_original_run(self):
+        turn = bench["background_turn"]
+        fixture = Mock()
+        fixture.binding.return_value = {"run_id": "old"}
+        history = []
+        fixture.t.side_effect = lambda *args: history.append(args[-2])
+
+        def row(activity, run="old"):
+            return (1, json.dumps(dict(name="codex/p/anchor", run_id=run, activity=activity)), 1)
+
+        def observe(db, key):
+            self.assertEqual(key, "run:old")
+            history.append("read")
+            return next(states)
+
+        states = iter([row("idle"), row("idle"), row("busy"), row("busy"), row("idle")])
+        with patch.dict(turn.__globals__, catalog_row=observe):
+            turn(fixture, None, [])
+            self.assertEqual(history, ["read", "busy", "read", "read", "idle", "read", "read"])
+            states = iter([row("idle"), row("busy", run="different")])
+            with self.assertRaisesRegex(RuntimeError, "identity"):
+                turn(fixture, None, [])
+
     def test_only_absent_timing_is_optional(self):
         observe = bench["service_observation"]
         reports = Mock()

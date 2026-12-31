@@ -302,7 +302,7 @@ def wait_cycle(wake, seconds):
         wake.poll(math.ceil(seconds * 1000))
 
 
-def watch(host, end, until_done):
+def watch(host, end, until_done, before_pump=None):
     report, cursor, steps, delay = {"status": "stopped"}, None, 0, 1
 
     def finish(reason):
@@ -328,6 +328,8 @@ def watch(host, end, until_done):
                         require(not host.unsettled() and not session_update.pending(host), "unresolved_input")
                         code, approved = host.db.execute("SELECT program,digest FROM installation").fetchone()
                         require(approved == host.program_pin == digest(code), "changed_installation")
+                    if before_pump:
+                        before_pump(host)
                     remaining = end - time.monotonic()
                     if stopped or remaining <= 0:
                         continue
@@ -367,7 +369,7 @@ def audit(host, args):
                 after=rows[-1]["seq"] if rows else args.after)
 
 
-def execute(args):
+def execute(args, *, before_pump=None):
     require(sys.platform == "linux", "linux_required")
     action = args.action
     if action == "watch":
@@ -434,7 +436,7 @@ def execute(args):
             return run(host, args.steps)
         if action == "watch":
             host.store_pin, host.program_pin = pin, row[1]
-            return watch(host, end, args.until_done)
+            return watch(host, end, args.until_done, before_pump)
         return display(host, args)
 
 

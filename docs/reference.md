@@ -12888,9 +12888,14 @@ sequential page and still reconciles the complete baseline and journal
 before declaring the source current. See the
 [catalog window measurements](benchmarks/2026-12-18-catalog-windows.md).
 
-During the initial local walk, the first revision advance before the last
-page permits one independent change read. If an already listed run or a
-multi-row revision ends that page, a strictly newer revision permits one
+During the initial local walk, a revision advance before the last page
+permits one independent change read. The service can return
+`no_appends: true` when every remaining row is within the original ID
+fence. The client saves both reads for later pages in that case. The
+service uses the generation and ID index at most once per observed
+revision until it finds an appended row. Older services omit this hint.
+If an already listed run or a multi-row revision ends the change page,
+a strictly newer revision permits one
 retry. At most one unseen live run can reach the window early. It must be
 the only upsert in the final revision of a complete, ordered page of run
 upserts. Earlier entries must have other keys and names, or describe the
@@ -12903,8 +12908,9 @@ prefix (at most 128 entries) before completing membership. A mismatch or
 short replay restarts the walk. While loading, a requested reveal follows
 the selected card across late rank corrections on growing pages until the
 user scrolls, changes selection or switches filters. See the
-[local launch measurements](benchmarks/2026-12-30-catalog-walk.md) and
-[journal and viewport checks](benchmarks/2026-12-30-launch-journal.md).
+[local launch measurements](benchmarks/2026-12-30-catalog-walk.md),
+[journal and viewport checks](benchmarks/2026-12-30-launch-journal.md)
+and [background activity during launch](benchmarks/2026-12-31-window-arrival.md).
 
 For an early launch the renderer queue retains up to 24 preceding page
 keys even if the walk advances before the next pull. When the saved

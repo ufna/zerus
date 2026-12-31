@@ -24,12 +24,12 @@ import urllib.request
 PACKAGE = '@deepseek-ai/dsh'
 SECURITY_OVERRIDES = {
     '@modelcontextprotocol/client': '2.3.0', '@modelcontextprotocol/server': '2.3.0',
-    'fflate': '0.8.3', 'tar': '8.1.8',
+    'fflate': '0.8.3', 'js-yaml': '4.3.3', 'tar': '8.1.8', 'ws': '8.23.4',
     'undici': '8.12.4', 'zod': '4.6.7',
 }
 SECURITY_MINIMUMS = {
     '@modelcontextprotocol/client': (2, 3, 0), '@modelcontextprotocol/server': (2, 3, 0),
-    'fflate': (0, 8, 3), 'tar': (8, 0, 2),
+    'fflate': (0, 8, 3), 'js-yaml': (4, 3, 3), 'tar': (8, 0, 2), 'ws': (8, 23, 4),
     'undici': (8, 12, 2), 'zod': (4, 6, 6),
 }
 REGISTRY = 'https://registry.npmjs.org'

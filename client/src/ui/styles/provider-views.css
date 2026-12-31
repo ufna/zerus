@@ -49,6 +49,67 @@
     color: var(--z-color-text-2); font-size: var(--fs-xs);
   }
   .provider-edge { border: 1px solid var(--z-color-border); border-radius: var(--z-radius-sm); padding: 2px 5px; }
+  .provider-graph { container-type: inline-size; }
+  .provider-graph-body {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: 12px; align-items: start; padding: 10px; margin-top: 8px;
+    background: var(--z-color-tile); border-radius: var(--z-radius-md); font-variant-numeric: tabular-nums;
+  }
+  .provider-map, .provider-options, .provider-related {
+    overflow-y: auto; overscroll-behavior: contain; min-width: 0;
+  }
+  .provider-map { max-height: clamp(12rem, 40vh, 22rem); padding: 3px; }
+  .provider-map-track { position: relative; padding-left: 42px; }
+  .provider-map-track svg {
+    position: absolute; top: 0; left: 0; width: 42px; height: 100%; pointer-events: none;
+    fill: none; stroke: var(--z-color-muted); stroke-width: 1.5; stroke-linejoin: round;
+  }
+  .provider-map-track path:not(.active) { opacity: .42; }
+  .provider-map-track path.active { stroke: var(--z-color-accent); stroke-width: 2; }
+  .provider-map-track button {
+    display: flex; width: 100%; align-items: center; gap: 8px; padding: 0 6px;
+    height: max(34px, calc(var(--control-h) + 10px)); border-radius: var(--z-radius-md); text-align: left;
+  }
+  .provider-map-track button:enabled:hover, .provider-options label:hover { background: var(--z-color-hover); }
+  .provider-map-track button[aria-pressed="true"] { background: var(--z-color-surface); font-weight: 600; }
+  .provider-map-track button:disabled { cursor: default; }
+  .provider-map-track bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .provider-map-track button span, .provider-inspect strong span {
+    flex: none; min-width: 22px; line-height: 22px; text-align: center; border-radius: 50%;
+    background: var(--z-color-surface); color: var(--z-color-text-2); font-size: var(--fs-xs);
+  }
+  .provider-map-track .related span { color: var(--z-color-accent); box-shadow: inset 0 0 0 1px currentColor; }
+  .provider-map-track [aria-pressed="true"] span, .provider-inspect strong span {
+    color: var(--z-color-accent-text); background: var(--z-color-accent);
+  }
+  .provider-inspect, .provider-picker-body { display: grid; gap: 10px; min-width: 0; }
+  .provider-inspect { padding: 10px; border-radius: var(--z-radius-md); background: var(--z-color-surface); }
+  .provider-inspect > strong { display: flex; align-items: baseline; gap: 8px; }
+  .provider-inspect > span, .provider-related > span, .provider-inspect [role="status"] {
+    color: var(--z-color-text-2); font-size: var(--fs-xs);
+  }
+  .provider-related { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; max-height: 8rem; }
+  .provider-related button {
+    display: flex; align-items: baseline; text-align: left; gap: 6px;
+    width: 100%; padding: 3px 4px; border-radius: var(--z-radius-sm);
+  }
+  .provider-related button:enabled:hover { background: var(--z-color-tile); }
+  .provider-related button span, .provider-options label span {
+    flex: none; white-space: nowrap; color: var(--z-color-accent);
+  }
+  .provider-inspect fieldset { min-width: 0; margin: 0; border: 0; padding: 0; }
+  .provider-inspect legend { padding: 0; max-width: 100%; }
+  .provider-options { margin-top: 6px; max-height: clamp(8rem, 26vh, 16rem); }
+  @container (min-width: 35rem) {
+    .provider-map { max-height: clamp(14rem, 62vh, 36rem); }
+    .provider-options { max-height: clamp(10rem, 36vh, 20rem); }
+  }
+  .provider-options .check { display: flex; padding: 6px 4px; border-radius: var(--z-radius-sm); }
+  .provider-options input { flex: none; }
+  .provider-options input:disabled ~ * { opacity: .65; }
+  .provider-edit-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+  .provider-inspect .btn { height: auto; min-height: var(--control-h); white-space: normal; max-width: 100%; }
+  .provider-inspect bdi { min-width: 0; overflow-wrap: anywhere; }
   .provider-actions, .provider-actions form { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
   .provider-actions form { flex: 1 1 100%; }
   .provider-actions label { display: grid; gap: 4px; min-width: 0; flex: 1 1 12em; }

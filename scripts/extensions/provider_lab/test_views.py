@@ -50,6 +50,64 @@ class ViewTests(unittest.TestCase):
                     self.ui.request(bad)
             invoke.assert_not_called()
 
+    def test_graph_edit_is_an_offered_input_on_a_fresh_view(self):
+        program = self.root / "press.py"
+        program.write_text("""
+API = {"view": 1, "command": 1, "graph.edit": 1}
+def view(path, event):
+    assert event["features"] == ["graph.edit/1"]
+    return dict(revision=1, title="Publish", rows=[],
+        graph=[dict(id=k, label=k, after=[]) for k in ("copy", "art", "print", "bind", "ship")],
+        graphEdit=dict(action="wait", max=2, editable=["ship", "bind"],
+            allowed=[dict(id="ship", choices=["bind", "print", "art"]),
+                     dict(id="bind", choices=["print"])]),
+        actions=[dict(id="wait", label="Save", input="Prerequisites")])
+def command(path, event):
+    assert event["features"] == ["graph.edit/1"]
+    assert event["value"] in ("ship print bind", "bind")
+    return {"status": "applied"}
+""")
+        name = "press.editions"
+        review = lab.Review(name, sha256(program.read_bytes()).hexdigest(),
+                            "demo", (("one", "a"), ("two", "b")), (), 1, 1)
+        self.sdk.install(review, program)
+        viewer = views.Views(self.sdk, "demo", [name])
+        page = dict(self.page, provider=name)
+        token = viewer.request(dict(page, op="view"))["token"]
+        event = dict(page, op="command", token=token, id="wait")
+        for value in ("copy", "ship copy", "ship bind print", "ship print print", "bind ship",
+                      "ship  bind", "ship art print bind", "ship ship", "bind art", "ship bad"):
+            with self.subTest(value=value), self.assertRaises(views.ProtocolError):
+                viewer.request(dict(event, value=value))
+        self.assertEqual(viewer.request(dict(event, value="ship print bind")), {"status": "applied"})
+        self.assertEqual(viewer.request(dict(event, value="bind")), {"status": "stale"})
+        event["token"] = viewer.request(dict(page, op="view"))["token"]
+        self.assertEqual(viewer.request(dict(event, value="bind")), {"status": "applied"})
+
+    def test_graph_edit_descriptor_is_bounded_and_unambiguous(self):
+        nodes = [dict(id=str(n), label="Part", after=[]) for n in range(64)]
+        nodes[2]["after"] = ["0"]
+        action = dict(id="save", label="Save", input="Wait for")
+        edit = dict(action="save", max=8, editable=["2"])
+        view = dict(revision=1, title="Parts", rows=[], graph=nodes, actions=[action], graphEdit=edit)
+        views.validate(view)
+        readonly = dict(max=8, editable=[])
+        views.validate(dict(view, actions=[], graphEdit=readonly))
+        with self.assertRaises(views.ProtocolError):
+            views.validate(dict(view, graphEdit=dict(readonly, allowed=[])))
+        for changes in (dict(graph=nodes + [dict(nodes[0], id="64")]), dict(graph=nodes[::-1]),
+                        dict(graph=[*nodes[:-1], dict(nodes[-1], id="123456789")]),
+                        dict(actions=[dict(id="save", label="Save")])):
+            with self.assertRaises(views.ProtocolError):
+                views.validate(dict(view, **changes))
+        for patch_fields in (dict(max=True), dict(max=9), dict(editable=["2", "2"]),
+                             dict(editable=[]), dict(editable=["x"]), dict(action="missing"),
+                             dict(allowed=[]), dict(allowed=[dict(id="3", choices=["0"])]),
+                             *(dict(allowed=[dict(id="2", choices=c)]) for c in
+                               ([], ["0", "0"], ["1"], ["0", "3"], ["0", "x"]))):
+            with self.assertRaises(views.ProtocolError):
+                views.validate(dict(view, graphEdit=dict(edit, **patch_fields)))
+
     def test_simulator_never_accepts_member_selections(self):
         context = dict(self.tab, selection="member." + "a"*32)
         with patch.object(self.sdk, "invoke") as invoke:
