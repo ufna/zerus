@@ -2228,7 +2228,17 @@ def history(ui):
     p, m = ui.p, ui.m
     n = m["focus"]
     ui.row(f"Task #{n}", p.tasks[n]["text"])
-    ui.row("Evidence", "Numeric reports come from the assigned session. Manual and broker results show the supplied digest.")
+    elapsed = p.db.execute("""SELECT kind,ordinal,max(0,ended-started) FROM stage_run
+                              WHERE task=? AND kind!='start' AND ended IS NOT NULL LIMIT 71""",
+                           (n,)).fetchall()
+    task = p.tasks[n]
+    finished = [seconds for kind, _, seconds in elapsed if kind == "work"]
+    work = f"{sum(finished)}s" if finished else "No completed work"
+    prior = sum(seconds for kind, attempt, seconds in elapsed if kind == "work" and attempt < task["ordinal"])
+    checks = sum(seconds for kind, _, seconds in elapsed if kind != "work" and kind not in GATES)
+    gates = sum(seconds for kind, _, seconds in elapsed if kind in GATES)
+    ui.row("Elapsed time", f"{work} against {task['minutes']} min planned. Earlier attempts account for {prior}s of work. "
+           f"Checks {checks}s, gates {gates}s. Finished stages only, including waits.")
     rows = p.db.execute("""SELECT * FROM stage_run WHERE task=? AND kind!='start'
                            ORDER BY rowid LIMIT 8 OFFSET ?""", (n, m["page"] * PAGE)).fetchall()
     for r in rows[:PAGE]:

@@ -34,6 +34,13 @@ installations have their own approval and registry. Use the built-in
    at the top. You can resume the operator now. If the plan advances you
    will need a fresh export before submitting edits.
 
+For the **Builds** tab, add `--measurements` to the export command. This
+includes the latest 64 measured requests, their activation IDs, run modes
+and bounded suite results, budgets, durations and attempts. Commands and
+logs stay out of the export. Earlier activations are labelled separately
+and have no link to the current plan. The flag is optional for timing,
+draft editing and review.
+
 **Export changes the navigation state.** The public display API provides
 one page at a time. The companion follows the same navigation controls as
 the operator. It visits each task by number, reads its direct prerequisites
@@ -65,6 +72,26 @@ limit. There is no background polling. Reserve exports for actual reviews.
   saves a proposal. Closing the page discards the in-memory edits and
   leaves the original HTML unchanged. A proposal can contain instructions
   that an agent would receive later. Review every field before import.
+
+## Find where time went
+
+Turn on **Heat** in **Graph**. Cards show elapsed Work across attempts.
+The scale runs from zero to the longest Work total in the whole snapshot.
+Warmer cards took longer. Dots still show task state and the critical
+path still uses estimates.
+
+Open **Time** to rank tasks by Work, time over estimate, checks, gates,
+rework or longest single stage. Search by title or number to narrow the
+rows and totals. An amber bar means Work exceeded its estimate. Rework is
+the Work from earlier attempts on a retried task and is already included
+in Work. Select a row to compare each stage with the longest stage on
+that task and see its attempt, role and outcome.
+
+Elapsed times include waits. Only finished spans contribute to the sums.
+Pending stages appear separately. A dash means no measurement applies or
+was recorded. A measured zero appears as **0s**. Tasks can overlap, so
+their totals can exceed the time since the phase started. These figures
+do not estimate token use.
 
 ## Review and apply
 
@@ -102,9 +129,11 @@ changes. Never replay a proposal to settle uncertainty.
 ## Implementation and checks
 
 The trusted companion opens the existing operator with `Host`, checks its
-public installation metadata and uses only `SessionViews.request` for
-views, navigation, draft edits and outcome lookup. It never reads the
-provider database, pumps effects, approves a phase or supplies a build
+public installation metadata and uses `SessionViews.request` for views,
+navigation, draft edits and outcome lookup. During export it reads stage
+timings from the provider checkpoint in a read-only transaction under
+the operator lease. The revision and task identities must match the plan.
+The companion never pumps effects, approves a phase or supplies a build
 verdict. The browser has no command connection and exports no session
 handles, tickets or credentials. Its renderer uses text nodes for task
 data and has a content security policy that blocks network resources.

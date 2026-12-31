@@ -12,6 +12,8 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
+import stat
 import sys
 import uuid
 
@@ -289,11 +291,54 @@ def apply_edits(pages, scope, patch, approval):
         pages.select(original)
 
 
+def include_timing(snapshot, checkpoint):
+    """Read structured fields at the exported revision. Never parse display labels or load messages."""
+    check(checkpoint == checkpoint.resolve(strict=True) and checkpoint.is_file()
+          and checkpoint.with_name("checkpoint.initialized").is_file(), "Missing plan checkpoint")
+    info = checkpoint.lstat()
+    check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid())
+    tasks = snapshot["tasks"]
+    results = [dict(work=0, checks=0, gates=0, rework=0, pending=0, spans=[]) for _ in tasks]
+    with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        revision = json.loads(db.execute("SELECT data FROM team").fetchone()[0])["revision"]
+        check(revision == snapshot["revision"], "Team changed. Export again")
+        ids = db.execute("SELECT number, data FROM task ORDER BY number LIMIT 65").fetchall()
+        check(len(ids) == len(tasks) <= LIMIT)
+        for task, (n, record) in zip(tasks, ids):
+            data = json.loads(record)
+            check(n == task["id"] == data["n"] and task["title"] == data["text"]
+                  and task["attempt"] == data["ordinal"] and task["phase"] == data["phase"])
+        # A single bounded scan covers every stage in this installation.
+        rows = db.execute("""SELECT task,ordinal,kind,slot,state,started,ended FROM stage_run
+                             WHERE task>0 AND kind!='start' ORDER BY rowid LIMIT 1025""")
+        for i, (n, attempt, kind, slot, state, started, ended) in enumerate(rows):
+            check(i < 1024 and 1 <= n <= len(tasks) and 1 <= attempt <= tasks[n - 1]["attempt"])
+            check(kind in ("work", "verify", "review", "test", "lead", "owner", "decide", "build", "land"))
+            check(0 <= slot <= len(snapshot["roles"]) and (slot == 0) == (kind in ("owner", "decide", "build", "land")))
+            check(re.fullmatch("[a-z]{1,16}", state) and type(started) is int)
+            check(ended is None or type(ended) is int)
+            item = results[n - 1]
+            seconds = None if ended is None else max(0, ended - started)
+            item["spans"].append(dict(kind=kind, attempt=attempt, slot=slot, seconds=seconds, state=state))
+            if seconds is None:
+                item["pending"] += 1
+            else:
+                item["work" if kind == "work" else "checks" if slot else "gates"] += seconds
+                if kind == "work" and attempt < tasks[n - 1]["attempt"]:
+                    item["rework"] += seconds
+    for task, timing in zip(tasks, results):
+        task["timing"] = timing
+
+
 def render(snapshot):
     # No provider-controlled value enters the HTML parser as markup.
     html = (HERE / "designer.html").read_text()
-    html = html.replace("/*STYLE*/", (HERE / "designer.css").read_text())
-    html = html.replace("/*SCRIPT*/", (HERE / "designer.js").read_text())
+    css = (HERE / "designer.css").read_text().replace("/*CHECKS_CSS*/", (HERE / "checks.css").read_text())
+    js = (HERE / "designer.js").read_text().replace("/*CHECKS_JS*/", (HERE / "checks.js").read_text())
+    html = html.replace("/*STYLE*/", css)
+    html = html.replace("/*SCRIPT*/", js)
     return html.replace("/*PLAN*/", canonical(snapshot).replace("<", r"\u003c")).encode()
 
 
@@ -331,7 +376,18 @@ def run(args):
             print("Applied draft changes", len(patch["changes"]), "at revision", pages.revision)
             return
         check(args.output.suffix == ".html" and not args.output.exists(), "Choose a new .html file")
-        document = render(pages.snapshot(scope))
+        snapshot = pages.snapshot(scope)
+        with host._lock(seconds=1):
+            check(identity(host, scope["program"]) == scope, "Installation changed. Export again")
+            include_timing(snapshot, host.state_dir / "checkpoint")
+            if args.measurements:
+                sys.path.insert(0, str(HERE))
+                try:
+                    import measurements
+                    snapshot["measurements"] = measurements.inspect(host)
+                finally:
+                    sys.path.pop(0)
+        document = render(snapshot)
         with os.fdopen(os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as file:
             file.write(document)
         print("Exported revision", pages.revision)
@@ -346,6 +402,7 @@ def main():
             cmd.add_argument("--operator", type=Path, required=True)
         if name == "export":
             cmd.add_argument("--output", type=Path, required=True)
+            cmd.add_argument("--measurements", action="store_true", help="Include the latest 64 measured builds")
         else:
             cmd.add_argument("--changes", type=Path, required=True)
         if name == "apply":

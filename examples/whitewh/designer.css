@@ -65,7 +65,8 @@ nav button[aria-pressed=true] { color: var(--text); background: #293445 }
 #critical[aria-pressed=true] { background: #33291e; border-color: #634d32; color: var(--amber) }
 #critical::before { content: ''; display: inline-block; vertical-align: middle; width: 14px; margin-right: 7px; border-top: 2px solid }
 #search { width: clamp(125px,12vw,210px); font-size: 12px }
-#viewport, #workload, aside { overflow: auto; scrollbar-color: #414f60 transparent; scrollbar-width: thin }
+#viewport, #workload, #profile, #builds, aside { overflow: auto; scrollbar-color: #414f60 transparent; scrollbar-width: thin }
+#profile, #builds { flex: 1 }
 #viewport { flex: 1; background: radial-gradient(#25303e 1px, transparent 1px) 0 0 / 19px 19px, #101620 }
 #scene { position: relative; min-width: 100%; min-height: 100%; isolation: isolate }
 #edges, #nodes { position: absolute; inset: 0; width: 100%; height: 100% }
@@ -146,3 +147,89 @@ dialog pre { font-size: 12px; color: #c3cfda; white-space: pre-wrap; overflow-wr
 .changes del { font-size: 13px; color: var(--muted) }
 .changes p { color: var(--mint) }
 dialog summary { cursor: pointer; color: var(--muted); font-size: 13px }
+
+/* Work heat keeps status independent of the tint. */
+#heat[aria-pressed=true] { color: #ffb59d; background: #42292c; border-color: #82504d }
+#heat::before, #heatScale i {
+  content: ''; display: inline-block; height: 7px; border-radius: 6px;
+  background: linear-gradient(90deg, #73c5ee, #77dace, #f3d683, #ffa570, #ff796d);
+}
+#heat::before { width: 18px; margin-right: 6px; vertical-align: 1px }
+#heatScale { color: var(--text); white-space: pre }
+#heatScale i { width: 64px; margin: 0 8px; vertical-align: 1px }
+.heat-0 { --wash: #193449; --heat: #8ed3ff }
+.heat-1 { --wash: #173c3f; --heat: #91e6de }
+.heat-2 { --wash: #403925; --heat: #f7db90 }
+.heat-3 { --wash: #492f26; --heat: #ffb584 }
+.heat-4 { --wash: #502930; --heat: #ffa299 }
+.card[class*="heat-"] {
+  background: linear-gradient(120deg, var(--wash) 32%, #1c2532);
+  box-shadow: inset 0 -3px var(--heat), 0 5px 10px #080c1326;
+}
+.card .heat-value { color: var(--heat,var(--muted)); font-weight: 680 }
+
+/* Time uses a fixed set of columns on wide canvases and labelled cells on narrow ones. */
+#profile { padding: 18px 22px; container-type: inline-size; font-variant-numeric: tabular-nums }
+.time-head, .time-totals, .time-totals span { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+.time-head { justify-content: space-between; margin-bottom: 6px }
+.time-head h2 { margin: 0 }
+.time-head label, #profile p { color: var(--muted); font-size: 13px }
+.time-head select { padding: 7px 8px; margin-left: 6px; color: var(--text) }
+#times > p { padding-bottom: 14px }
+.time-totals { margin: 18px 0; gap: 8px 26px; font-size: 13px; color: var(--muted) }
+.time-totals strong { font-weight: 600; color: var(--text) }
+.time-totals span:not(.pending)::before { content: ''; width: 9px; height: 9px; border-radius: 3px; background: var(--accent) }
+.work { --accent: var(--mint) }
+.checks { --accent: var(--blue) }
+.gates { --accent: #c1a8ff }
+.pending, .over { color: var(--amber) }
+.time-grid {
+  display: grid; align-items: center; gap: 12px; text-align: left;
+  grid-template-columns: minmax(0,2.4fr) minmax(105px,1.35fr) repeat(4,minmax(68px,1fr));
+  width: 100%; padding: 12px;
+}
+.time-labels {
+  position: sticky; top: -18px; background: #101720; color: var(--muted);
+  padding-block: 9px; font-size: 12px; font-weight: 550; border-radius: 7px;
+}
+.time-row {
+  background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
+  font-weight: 520; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+.time-row[aria-pressed=true] { background: #1b3234; box-shadow: inset 3px 0 var(--mint) }
+.time-task, .time-cell { display: grid; gap: 3px }
+.time-task strong { font-weight: 590; line-height: 1.35 }
+.time-row small { font-weight: 430 }
+.time-label { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+.time-cell .track { margin-top: 2px; height: 4px }
+.time-cell.over i { background: var(--amber) }
+.spans { background: #10161e; padding: 11px 12px; border-radius: 8px; margin-top: 14px; font-size: 12px }
+.spans summary { color: #ced7e5; cursor: pointer }
+.spans > div { margin-top: 12px }
+.spans .row span { color: var(--accent); font-variant-numeric: tabular-nums }
+.spans .track { height: 3px; margin-top: 4px }
+.spans .track i { background: var(--accent) }
+@container (max-width: 700px) {
+  .time-labels { display: none }
+  .time-label { position: static; clip-path: none; width: auto; height: auto }
+  .time-row { grid-template-columns: repeat(4, minmax(0,1fr)); align-items: start; padding-inline: 9px }
+  .time-task { grid-column: span 3 }
+}
+@container (max-width: 470px) {
+  .time-row { grid-template-columns: repeat(2, minmax(0,1fr)) }
+  .time-task { grid-column: span 1 }
+}
+@media(max-width:540px) {
+  header { gap: 6px; font-size: 13px }
+  header .brand { width: 24px }
+  header strong { font-size: 14px }
+  header .snapshot { margin-left: auto }
+  header button { padding: 7px 9px }
+  header .grow, nav .grow { display: none }
+  nav, footer { padding-inline: 9px; gap: 6px }
+  nav button { padding-inline: 7px }
+  #profile { padding-inline: 12px }
+  #search { flex: 1; min-width: 98px }
+  .switch { flex-wrap: wrap }
+}
+/*CHECKS_CSS*/
