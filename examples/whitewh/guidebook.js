@@ -40,7 +40,7 @@
           "Choose *code* for Review, Test and Lead. For measured tests, design a pipeline with *Build* after Test and before Lead. Set the draft’s pipeline before approval.",
           "For affected suites, review the base commit and path rules with *runner.py*. If a changed file has no match, fix the mapping or choose a full run."
         ],
-        "Test is a session’s report. A measured Build uses the reviewed source and recipe. Only Work and Verify can switch automatically. Give reviewers and testers the exact commit."],
+        "Test is a session’s report. Build runs the approved recipe. For a committed change use *--pin-reviews* in both branch commands. Ask the author to commit. Each check then gets the same Git range."],
       ["shared", 1, "Shared game folder", "Can I test one change while someone else edits?",
         "Select whole tracked files for the build. The operator’s snapshot uses committed HEAD for every other path.",
         [
@@ -156,7 +156,7 @@
           "Выберите *code*, чтобы после работы шли рецензия, тестирование и решение руководителя. Для измеряемой сборки создайте процесс со стадией *Build* между Test и Lead. Укажите его в черновике до одобрения.",
           "Для проверки затронутых тестов сверьте исходный коммит и правила выбора по путям в *runner.py*. Если для файла нет правила, исправьте список или выберите полный прогон."
         ],
-        "На стадии Test участник сообщает свой вывод. На стадии Build оператор проверяет выбранный код по утверждённому рецепту. Ветки переключаются автоматически только для Work и Verify. Передайте рецензенту и тестировщику точный коммит."],
+        "На стадии Test участник сообщает свой вывод. На стадии Build оператор проверяет код по утверждённому рецепту. Добавьте *--pin-reviews* в обе команды для веток и попросите автора сделать коммит. Все участники проверки получат один и тот же диапазон Git."],
       ["shared", 1, "Игра и общая папка", "Как проверить свою правку, пока коллега редактирует проект?",
         "Выберите для сборки целые файлы, которые уже отслеживает Git. Остальные файлы оператор возьмёт из коммита HEAD.",
         [

@@ -651,6 +651,7 @@ def _prepare(host, job, stack=None, *, remote=False):
     else:
         inputs, data = _inputs(job, host.root)
         _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
+    source.check_commit(gate.get("reviewCommit"), inputs["source"], edits=job.files, base=job.base)
     handles = {}
     if job.assets is not None:
         inputs["assets"], handles = assets.review(job, host.root, stack)

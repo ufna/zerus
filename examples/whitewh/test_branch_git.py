@@ -47,6 +47,14 @@ class BranchGit(unittest.TestCase):
     def verify(self, target, head):
         return branches.verify_landing(self.folder, pin=self.pin, target=target, head=head, **self.options)
 
+    def review(self, target):
+        return branches.review_commit(self.folder, pin=self.pin, target=target, **self.options)
+
+    def commit(self, text):
+        self.file.write_text(text)
+        git(self.folder, "commit", "-am", text)
+        return git(self.folder, "rev-parse", "--verify", "HEAD").decode().strip()
+
     def snapshot(self):
         return ((self.admin / "HEAD").read_bytes(), (self.admin / "index").read_bytes(),
                 git(self.folder, "for-each-ref", "--format=%(refname) %(objectname) %(symref)"))
@@ -59,6 +67,103 @@ class BranchGit(unittest.TestCase):
         with self.assertRaises(ReviewError):
             self.switch(target)
         self.assertEqual(self.snapshot(), original)
+
+    def test_review_pins_the_latest_correction_without_refresh_or_switch(self):
+        self.switch(self.a)
+        first = self.commit("First task commit")
+        self.assertEqual(self.review(self.a), first)
+        self.switch(self.b)
+        self.commit("Independent task")
+        self.switch(self.a)
+        correction = self.commit("Correct the original work")
+        self.assertNotEqual(correction, first)
+        files = [self.admin / "HEAD", self.admin / "index", self.file]
+        before = self.snapshot(), [p.stat().st_ctime_ns for p in files]
+        self.assertEqual(self.review(self.a), correction)
+        self.assertEqual((self.snapshot(), [p.stat().st_ctime_ns for p in files]), before)
+
+    def test_review_requires_the_selected_task_pin_and_a_new_commit(self):
+        self.commit("Commit on home")
+        with self.assertRaisesRegex(ReviewError, "wrong_task_branch"):
+            self.review(self.home)
+        self.switch(self.a)
+        with self.assertRaisesRegex(ReviewError, "missing_task_commit"):
+            self.review(self.a)
+        self.commit("Task commit")
+        with self.assertRaisesRegex(ReviewError, "wrong_task_branch"):
+            self.review(self.b)
+        with self.assertRaisesRegex(ReviewError, "changed_slot"):
+            branches.review_commit(self.folder, **self.options, pin=dict(self.pin, admin="wrong"), target=self.a)
+        git(self.repo, "update-ref", self.base, self.other, self.head)
+        with self.assertRaisesRegex(ReviewError, "changed_base"):
+            self.review(self.a)
+
+    def test_review_rejects_unrelated_history_even_with_matching_tree_or_fabricated_ancestry(self):
+        self.switch(self.a)
+        tree = git(self.repo, "rev-parse", self.head + "^{tree}").decode().strip()
+        orphan = git(self.repo, "commit-tree", tree, "-m", "Unrelated root").decode().strip()
+        git(self.repo, "update-ref", self.a, orphan, self.head)
+        with self.assertRaisesRegex(ReviewError, "unverified_task_ancestry"):
+            self.review(self.a)
+        grafts = self.common / "info" / "grafts"
+        grafts.parent.mkdir(exist_ok=True)
+        grafts.write_text(f"{orphan} {self.head}\n")
+        with self.assertRaisesRegex(ReviewError, "unsupported_repository"):
+            self.review(self.a)
+        grafts.unlink()
+        git(self.repo, "update-ref", "refs/replace/" + orphan, self.other)
+        with self.assertRaisesRegex(ReviewError, "replacement_objects"):
+            self.review(self.a)
+
+    def test_review_needs_real_parent_objects_even_when_a_commit_graph_is_cached(self):
+        self.switch(self.a)
+        parent = self.commit("Intermediate commit")
+        self.commit("Task tip")
+        git(self.folder, "commit-graph", "write", "--reachable")
+        (self.common / "objects" / parent[:2] / parent[2:]).rename(self.root / "missing")
+        with self.assertRaisesRegex(ReviewError, "unverified_task_ancestry"):
+            self.review(self.a)
+
+    def test_review_preserves_and_refuses_working_staged_ignored_and_unsupported_inputs(self):
+        self.switch(self.a)
+        tip = self.commit("Reviewed version")
+        self.file.write_text("Personal changes")
+        with self.assertRaises(ReviewError):
+            self.review(self.a)
+        git(self.folder, "add", "sum.c")
+        self.file.write_text("Reviewed version")
+        before = self.snapshot()
+        with self.assertRaisesRegex(ReviewError, "changed_index"):
+            self.review(self.a)
+        self.assertEqual(self.snapshot(), before)
+        git(self.folder, "add", "sum.c")
+        exclude = self.common / "info" / "exclude"
+        exclude.parent.mkdir(exist_ok=True)
+        exclude.write_text("ignored\n")
+        ignored = self.folder / "ignored"
+        ignored.write_text("keep this file")
+        with self.assertRaisesRegex(ReviewError, "unexpected_file"):
+            self.review(self.a)
+        self.assertEqual(ignored.read_text(), "keep this file")
+        ignored.rename(self.root / "retained")
+        self.assertEqual(self.review(self.a), tip)
+        (self.common / "info" / "attributes").write_text("sum.c text\n")
+        with self.assertRaisesRegex(ReviewError, "unsupported_attributes"):
+            self.review(self.a)
+
+    def test_review_rechecks_the_head_after_the_ancestry_query(self):
+        self.switch(self.a)
+        tip = self.commit("First tip")
+
+        def move_after_check(folder, *args, **kwargs):
+            reply = git(folder, *args, **kwargs)
+            if "merge-base" in args:
+                git(self.repo, "update-ref", self.a, self.head, tip)
+            return reply
+
+        with patch.object(branches, "git", move_after_check):
+            with self.assertRaisesRegex(ReviewError, "changed_task_commit"):
+                self.review(self.a)
 
     def test_create_from_base_after_other_commits_then_revisit_both_tips(self):
         initial = self.snapshot()

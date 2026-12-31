@@ -1,4 +1,5 @@
 """WhiteWh graph projection and draft-only import through the display protocol."""
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -14,7 +15,7 @@ import uuid
 import designer as d
 import whitewh
 from test_whitewh import Operator
-from scripts.extensions.provider_lab import session_host, session_views, views
+from scripts.extensions.provider_lab import lab, session_host, session_views, views
 
 
 PROGRAM = sha256(d.PROGRAM.read_bytes()).hexdigest()
@@ -107,6 +108,41 @@ class Designer(unittest.TestCase):
                 self.assertIn(assignment["details"], text)
                 self.assertIn("Report 1 pass", text)
                 self.click("pass")
+
+    def test_pinned_dependent_brief_and_timings_survive_index_upgrade(self):
+        import configure
+        import test_brief
+        row = test_brief.task(deps=[1], details="X" * 479 + "!", criteria="Preserve cents")
+        plan = test_brief.plan(test_brief.task(text="Prepare", pipeline="none"), row)
+        program = configure.render(4, plan=plan)
+        provider = test_brief.Brief().provider(program)
+        f = self.fixture
+        f.scope["program"] = sha256(program).hexdigest()
+        validate = partial(lab.valid_request, text_bytes=provider.MESSAGE_BYTES)
+        with patch.dict(globals(), whitewh=provider), patch.object(lab, "valid_request", validate):
+            self.click("approve")
+            for _ in range(10):
+                f.owner.reset()
+                if "work-2-1" in provider.native_step(f.path, f.owner)["pending"]:
+                    break
+            self.assertEqual(f.owner.replies["work-2-1"]["result"], 1)
+            notice = dict(request=uuid.uuid4().hex, value=f"commit work-2-1 {'a'*64} {'b'*64}")
+            self.assertEqual(provider.notify(f.path, notice), {"status": "applied"})
+            f.until("done")
+            for version in (801, 802):
+                if version == 802:
+                    provider.migrate(f.path, {"from": 1, "to": 2})
+                with provider.reader(f.path) as db:
+                    self.assertEqual(provider.checkpoint_version(db), version)
+                snapshot = f.export()
+                d.include_timing(snapshot, f.path, program)
+                card = snapshot["tasks"][1]
+                self.assertEqual((card["deps"], card["details"], card["acceptance"]),
+                                 ([1], row["details"], row["criteria"]))
+                self.assertEqual([span["kind"] for span in card["timing"]["spans"]],
+                                 ["work", "review", "test", "lead"])
+                with self.assertRaisesRegex(d.Refused, "draft"):
+                    f.apply(changes(snapshot, edit(card, title="Replace")))
 
     def test_completed_work_retries_and_waiting_for_evidence_are_distinct(self):
         f = self.fixture

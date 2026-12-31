@@ -70,6 +70,10 @@ scripted session responses, isolated compiler and Git state changes.
   [per-task branches](../examples/whitewh/branches.md) with one worker
   and two assignments. Verify that dirt blocks switching, the second
   branch starts at the approved base and a lost outcome never replays.
+  Repeat with [commit handoff](../examples/whitewh/branches.md#pin-the-commit-for-review).
+  Check that Review, Test and Lead still get the first range after
+  the worker moves on. Return a change and check the new attempt.
+  Refuse an unchanged tree, modified build head and working-file overlay.
   Check one [automatic budget notice](../examples/whitewh/budget.md)
   across a restart and an index rollback.
 * Verify a shared-folder snapshot with one overlay and an unrelated

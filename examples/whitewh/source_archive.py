@@ -205,6 +205,34 @@ def checked_team(db, program, *, minimum=1):
         raise ReviewError("unsupported_checkpoint") from None
 
 
+def commit_requirement(host, task):
+    """Keep the Work receipt, downstream checks and build on the same Git objects."""
+    commit = task.get("commit")
+    if not host._has("whitewh_commits"):
+        _require(not commit, "missing_commit_journal")
+        return None
+    policy = json.loads(host.db.execute("SELECT policy FROM whitewh_branches").fetchone()[0])
+    _require(policy.get("pinReviews") and policy["generation"] == host.generation, "changed_branch_policy")
+    area = policy["slots"].get(str(task["owner"]))
+    if not area:
+        _require(not commit, "unexpected_commit")
+        return None
+    row = host.db.execute("""SELECT c.work,c.base,c.head FROM whitewh_commits c
+                             JOIN effects e ON c.work=e.id AND e.generation=?
+                             WHERE c.slot=? AND c.task=? AND c.attempt=? AND c.applied=1
+                             AND e.state='confirmed' AND e.result=1""",
+                          (host.generation, task["owner"], task["n"], task["ordinal"])).fetchone()
+    _require(row and row[2] and row[1] == policy["head"]
+             and commit == dict(work=row[0], base=row[1], head=row[2]), "unverified_commit")
+    return dict(commit, repository=area["pin"]["repository"])
+
+
+def check_commit(commit, source, *, edits=False, base=None):
+    if commit:
+        _require(not edits and (base is None or base == commit["base"])
+                 and all(source[k] == commit[k] for k in ("head", "repository")), "different_review_commit")
+
+
 def _inspect(host, ticket, *, measured, allow_landing):
     validate_ticket(ticket)
     host._current()
@@ -239,6 +267,8 @@ def _inspect(host, ticket, *, measured, allow_landing):
     result = dict(installation=install[0]["generation"], project=install[0]["project"],
                   generation=host.generation, program=active["digest"], ticket=ticket,
                   task=n, attempt=ordinal, taskSha256=_sha(canonical(task)))
+    if commit := commit_requirement(host, task):
+        result["reviewCommit"] = commit
     if landing:
         result["requiresLanding"] = True
     return result
@@ -249,6 +279,7 @@ def proposal(host, repo, head, ticket):
     source, entries = manifest(repo, head)
     with host._lock(seconds=1):
         scope = dict(gate(host, ticket), source=source, recipe=RECIPE)
+        check_commit(scope.get("reviewCommit"), source)
     return dict(scope=scope, scopeSha256=_sha(canonical(scope))), entries
 
 

@@ -55,6 +55,7 @@ FILES = [
         "checkouts.py", "test_checkouts.py", "checkouts.md",
         "branch_git.py", "branches.py", "branches.md", "test_branch_flow.py",
         "test_branch_git.py", "test_branch_policy.py", "budget.md", "test_budget.py",
+        "test_commit_evidence.py", "test_commit_flow.py", "test_commit_build.py",
     )),
 ]
 MODULE = "examples/whitewh/whitewh.py"

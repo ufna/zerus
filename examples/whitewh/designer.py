@@ -106,7 +106,7 @@ class Pages:
         node = view["graph"][-1]
         check(node["id"] == f"t{number}")
         deps = [int(match(r"t(\d+)", n)[0]) for n in node["after"]]
-        check(data["Depends on"] == (", ".join(f"#{n}" for n in deps) or "None"))
+        check(data.get("Depends on") == (", ".join(f"#{n}" for n in deps) or "None"))
         route = re.sub(r"^Sub-team (?:lead|for #[1-9][0-9]?)  /  ", "", data["Assignment"])
         owners = [role for role in roles if route == "Work / " + role or
                   route.startswith("Work / " + role + "  →  ")]

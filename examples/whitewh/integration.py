@@ -132,6 +132,7 @@ def _cleared(host, ticket):
         _require((current.get("n"), current.get("ordinal")) == key
                  and stage == ("build", "passed", "1", verified["evidenceSha256"]),
                  "need_accepted_attempt")
+        source.check_commit(source.commit_requirement(host, current), verified)
         runs = _release_runs(db, key, current)
         pipeline = team["catalog"][current["pipeline"]]
         if "land" in pipeline:
