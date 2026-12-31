@@ -362,6 +362,43 @@ Neither a real roster migration, external acceptance of native tasks,
 an automatic change of scheduler nor transfer of running attempts is
 established by this test.
 
+## An existing queue on the unmodified Workroom module
+
+The [owner's controller](../examples/team-handover/workroom.md) uses
+the public Teams preview commands and the existing Workroom page and
+session ports. Test from the repository root on Linux with Bubblewrap
+and tmux. Point `HGS_TEST_BIN` at the ordinary CLI.
+
+```bash
+set -euo pipefail
+export ZERUS_LAB_BWRAP=1 ZERUS_TEST_BWRAP=1
+python3 -IB -m unittest discover -s examples/team-handover -v
+messages=$(mktemp)
+trap 'rm -- "$messages"' EXIT
+cargo test --locked --bin hgs --no-run --message-format=json > "$messages"
+runner=$(python3 -B scripts/ci/check-no-person-fixture.py --cargo-messages "$messages" --print-unit-tests)
+python3 -B tests/workroom_handover_fixture.py --test "$runner"
+```
+
+The test binary models the owner in a private native store. The reader
+consumes native status, queue, journal and task history views from this
+store. It must keep an earlier Done intake, preserve its report and
+exclude an unrelated project task. Send three of five pending tasks
+to a fresh Workroom installation. Verify the second task is returned
+once and corrected. Record both positive predecessor approvals before
+dispatching the dependent. Require three final reviews, 14 distinct
+operations, confirmed revocation, removal and three matching receipts
+under native holds. Repeat with a task edit after reservation. Expect
+no further admissions and an empty return. Check native restart and
+replay, the waiting fourth item and exactly one reservation for the fifth.
+
+The scripted terminals exercise request and response handling. In a live
+trial share a disposable folder across both computers, damage one output
+before review and independently compare all final files. A successful
+trial covers new sessions on an unchanged provider. Transferring existing
+members, copying running attempts and replacing the built-in service
+remain separate tests.
+
 ## Replacing a worker on a running task
 
 The [replacement exercise](../examples/team-handover/replacement.md) starts

@@ -139,6 +139,14 @@ No plugin can infer delivery or acceptance from that receipt. The general
 session host has no team, node, pipeline or handout operations. A separate
 team product owns its own roster and records from the start.
 
+[Workroom handover](../examples/team-handover/workroom.md) lets a team
+owner lend selected pending work to an independent product. The adapter
+lives beside the examples. It understands both products and translates
+their node IDs, instructions and receipts. Only the trusted controller
+sees the source history. The Workroom module, session host and desktop
+use their existing contracts. The original team keeps its members and
+holds returned work for the owner.
+
 ## Ownership today
 
 | Owner | Production code and limits |

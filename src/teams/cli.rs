@@ -150,6 +150,18 @@ pub(crate) fn fixture_lead_cards(
     run(config, &actor::Caller::Session(lead), &args, None)
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn fixture_team_read(config: &Config, args: &[&str]) -> Value {
+    assert!(matches!(args, ["status" | "queue" | "journal", ..]));
+    let words = args
+        .iter()
+        .map(|word| (*word).to_owned())
+        .collect::<Vec<_>>();
+    let (page, exit) = run(config, &actor::Caller::Person, &words, None);
+    assert_eq!(exit, 0, "{page}");
+    page
+}
+
 fn execute(
     config: &Config,
     caller: &actor::Caller,
