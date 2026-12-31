@@ -10,7 +10,7 @@ Start in an empty folder.
   hgs extension schema --draft
 
 API v1. Check sdk.starters, limits, queries, coverage and dataUse.
-Overview spans computers. Background follows Sessions filters. Inspector uses
+Overview spans all computers. Background follows Sessions filters. Inspector uses
 one session. Teams needs a live preview phase. Dev simulates data. Validate
 lists grants, slot APIs and digest.
 
