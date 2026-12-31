@@ -9,6 +9,7 @@ type Props = {
   tr: Translate;
   view: View;
   command: (id: string, value?: string) => void;
+  article?: (element: HTMLElement) => void;
   busy?: boolean;
 };
 
@@ -69,7 +70,8 @@ export function ProviderView(props: Props) {
     const revision = view.revision;
     const command = props.command;
     const current = () => active && !props.busy && props.view === view && view.revision === revision;
-    return <article class="provider-view" aria-labelledby={heading} aria-busy={!!props.busy}>
+    return <article ref={element => props.article?.(element)}
+      class="provider-view" aria-labelledby={heading} aria-busy={!!props.busy}>
       <h3 id={heading}><bdi>{view.title}</bdi></h3>
       <Show when={view.rows.length}>
         <dl>

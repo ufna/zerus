@@ -101,6 +101,10 @@ prefixes `studio`, `zerus` and `review` are reserved.
    combined over 24 hours. An enabled module can start work immediately.
    Native agent prompts still require attention. Reopening the desktop
    discovers active installations and resumes polling their journals.
+   A visible session page or member tab requests a fresh view every
+   five seconds. Updates wait while a control has focus, a field has
+   text, a read is running or an action needs attention. Keep `view`
+   cheap and safe to call again. Close the page to stop these reads.
    Pausing the display for diagnostics leaves session authority in effect.
 4. Choose **Disable** to end access. Retry a pending closure until it
    finishes. Existing agents and already admitted work may continue.
