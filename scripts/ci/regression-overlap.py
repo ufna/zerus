@@ -46,6 +46,7 @@ QUICK_STEPS = (
     'Provider examples (offline)',
     'Install private bus and provider test dependencies',
     'Check unprivileged Bubblewrap support',
+    'WhiteWh provider and operator contracts',
     'Isolated provider upgrades, views and scripted session workflows',
     'Freedesktop notification wire crate (format, lints, private bus tests)',
     'Rust license notices',
