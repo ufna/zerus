@@ -245,6 +245,12 @@ The same original build ticket is needed for that update. At Land you can
 recover it from **Workflow → Waiting for you** with the same command and
 a new private filename. Do not log the ticket or reuse it on a later attempt.
 
+## An assignment has no reply
+
+For a confirmed Work delivery, [review the original request](recovery.md).
+An explicit decision can close one ticket and hold the task without
+closing unrelated sessions. Assign a successor only after inspection.
+
 ## Stop and remove
 
 To pause an active phase, use a current page offering `pause`. This is a

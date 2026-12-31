@@ -24,6 +24,7 @@ switching or native workflow canvas.
 | Let the Lead request a correction after the attempt limit | [Choose a retry policy](escalation.md) |
 | Resolve one held task or proposal from the owner queue | [Review a decision](decisions.md) |
 | More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
+| A worker received an assignment but can no longer reply | [Inspect the original and choose a successor](recovery.md) |
 | Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
 | Start a fresh draft from pending work | [Compare two quiet backups](continuity.md) |
 | Integrate a feature after the target branch moved | [Prepare and measure the combined commit](candidate.md) |

@@ -148,6 +148,20 @@ class CommitFlow(unittest.TestCase):
         self.install(skip="Work #1 A1")
         self.missing(1)
 
+    def test_pinned_work_retry_on_shared_slot_is_refused_before_a_new_ticket(self):
+        self.install(pipeline="docs", skip="Work #1 A1")
+        self.missing(1)
+        tickets = self.team.tickets.copy()
+        self.team.click("assign", "3")
+        self.team.click("retry", "Commit the fix")
+        self.assertEqual(self.finish("blocked")["held"], [1])
+        refused, = [r for r in self.team.control("audit")["rows"] if r["id"] == "work-1-2"]
+        self.assertEqual((refused["state"], refused["problem"]), ("refused", "branch_pin_required"))
+        self.assertNotIn(refused["request"], self.team.tickets)
+        self.assertEqual(self.team.tickets, tickets)
+        self.assertEqual(self.team.messages, [(2, "Work #1 A1")])
+        self.assertNotIn("Work #1 A2", self.prompts)
+
     def test_oversized_review_holds_only_that_task_before_any_work_ticket_or_checkout(self):
         long_title = "Commit a fix for adding and subtracting temperatures near freezing on sensor channel 1"
         self.install(count=2, first_title=long_title)

@@ -41,6 +41,7 @@ FILES = [
         "candidate.py", "candidate.md", "test_candidate.py",
         "continuity.py", "continuity.md", "test_continuity.py", "test_seed.py",
         "control.py", "test_control.py", "control.md",
+        "recovery.py", "recovery.md", "test_recovery_flow.py", "test_reassign.py",
         "test_park.py", "conditions.py", "test_conditions.py", "conditions.md",
         "attention.py", "test_attention.py", "attention.md",
         "selection.py", "test_selection.py", "selection.md",

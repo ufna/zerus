@@ -162,6 +162,17 @@ def binding(host, cli, cli_sha, scope_sha):
     return digest(encode(pins))
 
 
+def operator(host):
+    """Recheck the approval and generation under the operator directory lease."""
+    host._current()
+    active = host.active(host.generation)
+    require(active and not host.unsettled() and not session_update.pending(host), "inactive")
+    row = host.db.execute("SELECT * FROM whitewh_control WHERE generation=?", (host.generation,)).fetchone()
+    require(row and row["binding"] == binding(host, row["cli"], row["cli_sha"], row["scope_sha"]),
+            "changed_installation")
+    return row
+
+
 def install(root, scope, fingerprint):
     with closing(session_host.Host.prepare(root, scope["program"], scope["review"], cli=scope["cli"])) as host:
         with host.db:

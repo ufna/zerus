@@ -101,7 +101,7 @@ def _existing_slots(targets):
 
 def _result_origin(machine, original, proof):
     if original.get("conversation_id") != "":
-        return "origin" not in proof
+        return set(proof) == {"status", "active", "value"}
     current = proof.get("origin")
     # A rename may change the route. Only a verified first result can
     # supply a new conversation and the corresponding native fingerprint.
@@ -523,6 +523,52 @@ class Host(_OwnerCLI):
             machine = self.targets[row["target"]]["machine"]
             return self._provider(machine, "action", self._lookup(machine, row))
 
+    def abandon_result(self, effect_id, request, digest, generation):
+        """Trusted source operator only. Retire one submitted send's result inbox."""
+        _check(lab.valid_id(effect_id) and _id(request), "invalid request")
+
+        def reviewed():
+            active = self.active(generation)
+            _check(active and not session_update.pending(self) and not self.unsettled(),
+                   "inactive or unsettled installation")
+            row = self.db.execute("SELECT * FROM effects WHERE id=?", (effect_id,)).fetchone()
+            _check(row and row["op"] == "send" and row["delivery"] == "submitted"
+                   and row["generation"] == generation and row["program_digest"] == active["digest"]
+                   and row["request"] == request and _hash(row["body"]) == digest
+                   and row["wire"] and _hash(row["wire"]) == row["wire_digest"], "wrong submitted send")
+            body = json.loads(row["body"])
+            _check(body["id"] == effect_id and body["op"] == "send" and body["session"] == row["handle"],
+                   "changed send")
+            return row
+
+        with self._lock():
+            row = reviewed()
+            if row["state"] == "refused" and row["problem"] == "result_abandoned":
+                return {"status": "abandoned"}
+            _check(row["state"] == "confirmed", "unconfirmed send")
+            if row["result"] is not None:
+                return {"status": "confirmed"}
+            machine = self.targets[row["target"]]["machine"]
+            status = self._collect(row, machine, review=True)
+            if status == "waiting":
+                with self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    _check(reviewed() == row, "changed send")
+                    self._decision("abandon_result", "approved", request=request, digest=digest)
+                try:
+                    reply = self._provider(machine, "abandon", self._lookup(machine, row))
+                except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError):
+                    reply = None
+                if reply == {"status": "abandoned", "active": False} and reply["active"] is False:
+                    self._record(row, "refused", problem="result_abandoned")
+                    return {"status": "abandoned"}
+                # The answer may have won the race, or the close reply was lost.
+                # Only read the original receipt. Never issue a second command.
+                self._require()
+                status = self._collect(row, machine, review=True)
+            _check(status in ("confirmed", "abandoned"), "unverified result closure")
+            return {"status": status}
+
     def _require(self):
         _check(self.active(self.generation), "inactive installation")
 
@@ -698,6 +744,8 @@ class Host(_OwnerCLI):
                     if prior["body"] != _bytes(effect):
                         return lab.refused("conflict")
                     if prior["state"] == "refused":
+                        if prior["problem"] == "result_abandoned":
+                            return lab.refused("abandoned")
                         return lab.refused("stale")
                     if prior["state"] != "confirmed":
                         return {"status": "unknown"}
@@ -737,7 +785,7 @@ class Host(_OwnerCLI):
                 return lab.refused("text")
             launched = self.db.execute("SELECT * FROM effects WHERE handle=? AND op='start' AND state='confirmed'",
                                        (handle,)).fetchone()
-            if not launched or launched["problem"] == "first_not_offered":
+            if not launched or launched["problem"] in ("first_not_offered", "result_abandoned"):
                 return lab.refused("session")
             if self.db.execute("SELECT 1 FROM effects WHERE handle=? AND op='send' AND result IS NULL AND state!='refused'",
                                (handle,)).fetchone():
@@ -764,13 +812,18 @@ class Host(_OwnerCLI):
             changed = self.db.execute("UPDATE effects SET "+fields+" WHERE seq=? AND state=?",
                                       (state, *values.values(), row["seq"], row["state"]))
             _check(changed.rowcount == 1, "stale effect")
+            retire = "result_abandoned" if values["problem"] == "result_abandoned" else None
             if (state == "refused" and values.get("delivery") == "not_offered"
                     and json.loads(row["origin"])["conversation_id"] == ""):
                 # The owner already spent the one first-message allocation.
-                # Keep the launch receipt but reject new jobs on this handle.
-                self.db.execute("""UPDATE effects SET problem='first_not_offered'
-                                   WHERE handle=? AND op='start' AND state='confirmed'""",
-                                (row["handle"],))
+                retire = "first_not_offered"
+            if retire:
+                # Preserve the launch receipt. A submitted job whose result
+                # was abandoned may still be running on the original handle.
+                changed = self.db.execute("""UPDATE effects SET problem=?
+                                           WHERE handle=? AND op='start' AND state='confirmed'""",
+                                          (retire, row["handle"]))
+                _check(changed.rowcount == 1, "stale session")
             if promote is not None:
                 # Only the start handle advances. The first send keeps its
                 # exact original empty conversation, route and native wire.
@@ -1009,29 +1062,41 @@ class Host(_OwnerCLI):
             # the delivery evidence unknown and never reissue the input.
             self._collect(row, machine)
 
-    def _collect(self, row, machine):
+    def _collect(self, row, machine, *, review=False):
         proof = self._provider(machine, "receipt", self._lookup(machine, row))
-        if isinstance(proof, dict) and proof.get("active") is False:
+        if isinstance(proof, dict) and proof.get("status") == "abandoned":
+            # Only a submitted send can be retired this way. A late value
+            # documents an answer after closure and can never win the result.
+            if (set(proof) == {"status", "active", "late"} and proof["active"] is False
+                    and (proof["late"] is None or type(proof["late"]) is int and 0 <= proof["late"] < 2**32)):
+                if (row["state"] != "confirmed" or row["delivery"] != "submitted"
+                        or row["generation"] != self.generation):
+                    return
+                self._record(row, "refused", problem="result_abandoned")
+                return "abandoned"
+        elif isinstance(proof, dict) and proof.get("active") is False:
             # Revocation invalidates the result. It cannot prove a prior
             # uncertain message was never delivered.
-            if row["state"] != "unknown":
+            if not review and row["state"] != "unknown":
                 self._record(row, "refused")
             return
-        if proof == {"active": True, "status": "waiting"}:
-            return
+        if proof == {"active": True, "status": "waiting"} and proof["active"] is True:
+            return "waiting"
         original = json.loads(row["origin"]) if row["origin"] else {}
         if not (isinstance(proof, dict) and proof.get("active") is True
                 and proof.get("status") == "confirmed" and type(proof.get("value")) is int
                 and 0 <= proof["value"] < 2**32 and _result_origin(machine, original, proof)):
             # Missing registration or damaged owner evidence proves neither
             # success nor refusal. Retain the pending row for read-only checks.
-            self._record(row, row["state"], problem="invalid_receipt")
+            if not review:
+                self._record(row, row["state"], problem="invalid_receipt")
             return
         # The owner authenticated the original worker at submission. A rename
         # or exit afterwards must not strand that exact accepted receipt.
         self._require()
         self._record(row, "confirmed", result=proof["value"], delivery=row["delivery"] or "unknown",
                      promote=proof.get("origin"))
+        return "confirmed"
 
     def pump(self, *, read_timeout=None, read_budget=None):
         """One external effect at most. Keep slow session IO out of the guest step."""

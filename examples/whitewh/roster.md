@@ -99,6 +99,9 @@ An uncertain delivery cannot authorize a move. Once a held attempt has a
 settled outcome, a person can select a different worker and authorize a new
 attempt.
 
+For a submitted assignment whose worker cannot report, you can
+[close the original reply and choose a successor](recovery.md).
+
 ## Choose a standby before release
 
 Open a draft task, then **Task settings → Choose members and roles → Set
