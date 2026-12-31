@@ -165,6 +165,8 @@ def store(path):
             if TRANSFER:
                 snapshot["previous_team"] = history_pin()
             db.execute("INSERT INTO team VALUES (?)", (encode(snapshot),))
+            if TRANSFER and "cutover" in TRANSFER:
+                seed_drafts(db, TRANSFER["cutover"]["commands"])
             db.commit()
             marker(path).touch(exist_ok=False)
         db.execute("BEGIN IMMEDIATE")
@@ -2564,3 +2566,20 @@ def submit(p, event):
     else:
         ui.actions[key]()
     return "applied"
+
+
+def seed_drafts(db, groups):
+    """Apply the portable draft edits once in the initial checkpoint transaction."""
+    project = Project(db)
+    require(type(groups) is list and 1 <= len(groups) <= TASKS)
+    for number, group in enumerate(groups, 1):
+        require(type(group) is list and 1 <= len(group) <= 6)
+        for edit in group:
+            require(edit["id"] in ("phases", "rename", "home", "extend", "barrier", "add"))
+            event = dict(edit, surface="page", selection=None, revision=project.meta["revision"])
+            require(submit(project, event) == "applied")
+        require(len(project.tasks) == number and project.meta["screen"] == "home")
+    require(not project.pending and not project.meta["effects"] and not project.meta["targets"]
+            and all(not item["released"] for item in project.meta["phases"]))
+    project.meta.update(selected=1, page=0, focus=0)
+    project.save(force=True)

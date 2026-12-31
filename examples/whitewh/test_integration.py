@@ -140,6 +140,99 @@ class Landing(IntegrationBase):
     def deliver(self):
         return land.deliver(self.host, self.ticket)
 
+    def divergent(self, *, extra=False):
+        # A feature head and a target head both descend from the fixture.
+        # The target adds a file that cannot come from the feature.
+        base, feature = self.fixture.fixture.head, self.fixture.head
+        git(self.repo, "switch", "--detach", base)
+        (self.repo / "release.txt").write_text("Release notes")
+        git(self.repo, "add", "release.txt")
+        git(self.repo, "commit", "-m", "Record notes")
+        old = git(self.repo, "rev-parse", "HEAD").strip().decode()
+        git(self.repo, "update-ref", self.ref, old, base)
+        git(self.repo, "merge", "--no-commit", "--no-ff", feature)
+        if extra:
+            (self.repo / "extra.txt").write_text("Not in either parent")
+            git(self.repo, "add", "extra.txt")
+        git(self.repo, "commit", "-m", "Prepare combined tree")
+        result = git(self.repo, "rev-parse", "HEAD").strip().decode()
+        self.fixture.job = replace(self.fixture.job, head=result)
+        return old, feature, result
+
+    def test_explicit_combined_build_with_two_parents(self):
+        old, feature, result = self.divergent()
+        gate = self.gate()
+        args = self.host, self.repo, self.ticket, self.ref
+        with self.assertRaisesRegex(ReviewError, "need_rebased_candidate"):
+            self.plan()
+        for wrong in (old, result, self.fixture.fixture.head, feature[:8]):
+            with self.assertRaisesRegex(ReviewError, "wrong_merge_parents"):
+                land.plan(*args, merge_from=wrong)
+        approval = land.plan(*args, merge_from=feature)
+        self.assertEqual(approval["scope"]["merge"]["tree"], approval["scope"]["build"]["tree"])
+        self.assertEqual(approval["scope"]["build"]["landing"], gate)
+        pin = approval["scopeSha256"]
+        row = land.enqueue(*args, pin, merge_from=feature)
+        with self.assertRaisesRegex(ReviewError, "different_proposal"):
+            land.enqueue(*args, pin)
+        self.assertEqual(row["scope"]["old"], old)
+        self.assertEqual(self.advance()["status"], "confirmed")
+        self.assertEqual(land.tracked(self.repo, self.ref), result)
+        self.assertEqual(self.deliver()["status"], "applied")
+        self.assertEqual(self.fixture.fixture.advance("done")["completed"], 1)
+
+    def test_approval_expires_during_the_final_tree_comparison(self):
+        old, feature, _ = self.divergent()
+        self.gate()
+        args = self.host, self.repo, self.ticket, self.ref
+        review = land.plan(*args, merge_from=feature)
+        land.enqueue(*args, review["scopeSha256"], merge_from=feature)
+        publish = land._publish
+
+        def delayed(repo, scope, verify):
+            def last_check(*args):
+                result = original(*args)
+                self.host._until = 0
+                return result
+            original = land.combined
+            with patch.object(land, "combined", last_check):
+                publish(repo, scope, verify)
+
+        with patch.object(land, "_publish", delayed), self.assertRaises(ReviewError):
+            self.advance()
+        self.assertEqual(land.tracked(self.repo, self.ref), old)
+        self.assertEqual(land.status(self.host.root, self.ticket)["status"], "unknown")
+
+    def test_green_build_cannot_add_an_unreviewed_merge_change(self):
+        old, feature, _ = self.divergent(extra=True)
+        self.gate()
+        with self.assertRaisesRegex(ReviewError, "unverified_merge_tree"):
+            land.plan(self.host, self.repo, self.ticket, self.ref, merge_from=feature)
+        self.assertEqual(land.tracked(self.repo, self.ref), old)
+        self.assertEqual(self.current()["status"], "absent")
+
+    def test_merging_after_target_moved_needs_new_evidence(self):
+        old, feature, _ = self.divergent()
+        self.gate()
+        args = self.host, self.repo, self.ticket, self.ref
+        pin = land.plan(*args, merge_from=feature)["scopeSha256"]
+        land.enqueue(*args, pin, merge_from=feature)
+        git(self.repo, "update-ref", self.ref, feature, old)
+        with self.assertRaisesRegex(ReviewError, "wrong_merge_parents"):
+            self.advance()
+        self.assertEqual(land.tracked(self.repo, self.ref), feature)
+        self.assertEqual(land.cancel(self.host, self.ticket, pin)["status"], "cancelled")
+        self.assertEqual(self.deliver()["decision"], "cancelled")
+
+    def test_failed_merged_run_leaves_the_target_untouched(self):
+        old, feature, _ = self.divergent()
+        self.fixture.spec["suites"][0]["stdoutSha256"] = "0" * 64
+        self.fixture.save()
+        self.assertEqual(self.build()["receipt"]["verdict"], "fail")
+        with self.assertRaisesRegex(ReviewError, "no_applied_pass"):
+            land.plan(self.host, self.repo, self.ticket, self.ref, merge_from=feature)
+        self.assertEqual(land.tracked(self.repo, self.ref), old)
+
     def test_require_committed_full_measurement_before_lead(self):
         with self.assertRaisesRegex(ReviewError, "need_full_committed_run"):
             self.fixture.plan()

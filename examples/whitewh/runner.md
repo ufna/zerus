@@ -6,6 +6,10 @@ the exact build ticket. The provider sees only the ticket, verdict and
 evidence digest. A pass lets the lead review the task. A failure follows
 the team's correction and attempt policy.
 
+A reviewed [asset pack](assets.md) can supply up to 512 MiB of extra data
+under `/assets`. Pass the same `--assets` directory to `plan` and `run`.
+Its manifest digest is part of the approval, cache key and measured pass.
+
 Use Linux with Python 3.11+, Git, Bubblewrap at `/usr/bin/bwrap` and working
 unprivileged user namespaces. Keep the operator directory private. Review
 the local kit, source, recipe, system tools and OS libraries before use.

@@ -71,7 +71,7 @@ def toolchain(steps):
                 kernel=os.uname().release, missing=missing)
 
 
-def _command(platform, source, artifact):
+def _command(platform, source, artifact, assets=None):
     multiarch = "usr/lib/x86_64-linux-gnu"
     lib64 = multiarch if Path("/" + multiarch, "ld-linux-x86-64.so.2").is_file() else "usr/lib"
     cmd = ["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
@@ -89,6 +89,9 @@ def _command(platform, source, artifact):
         cmd += ["--ro-bind", str(source), "/src"]
     if artifact is not None:
         cmd += ["--ro-bind", str(artifact), "/artifact"]
+    for path, fd in (assets or {}).items():
+        os.lseek(fd, 0, os.SEEK_SET)
+        cmd += ["--perms", "0400", "--ro-bind-data", str(fd), "/assets/" + path]
     return cmd + ["--ro-bind", str(Path(__file__).resolve()), "/guardian.py",
                   "--remount-ro", "/", "--chdir", "/src" if source else "/tmp",
                   "/usr/bin/python3", "-ISB", "-c",
@@ -164,7 +167,41 @@ def _inside():
     sys.stdout.buffer.write(json.dumps(summary).encode() + b"\n" + artifact)
 
 
-def execute(platform, source=None, step=None, artifact=None, *, deadline=None):
+def _with_assets(command, data, assets, limit, timeout):
+    """Only sealed assets pass through. The ordinary Git helper cannot pass file descriptors."""
+    from review_git import ReviewError
+
+    deadline = time.monotonic() + timeout
+    result = bytearray()
+    with os.fdopen(os.memfd_create("whitewh-request"), "w+b") as request:
+        request.write(data)
+        request.seek(0)
+        with subprocess.Popen(command, cwd="/", env={"LC_ALL": "C"}, stdin=request, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, pass_fds=tuple(assets.values())) as process:
+            try:
+                with selectors.DefaultSelector() as streams:
+                    streams.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not streams.select(remaining):
+                            raise ReviewError("asset_timeout")
+                        chunk = os.read(process.stdout.fileno(), min(65536, limit + 1 - len(result)))
+                        if not chunk:
+                            break
+                        result.extend(chunk)
+                        if len(result) > limit:
+                            raise ReviewError("invalid_sandbox_reply")
+                if process.wait(timeout=deadline - time.monotonic()):
+                    raise ReviewError("sandbox_unavailable")
+            except subprocess.TimeoutExpired:
+                raise ReviewError("asset_timeout") from None
+            finally:
+                if process.poll() is None:
+                    process.kill()
+    return bytes(result)
+
+
+def execute(platform, source=None, step=None, artifact=None, *, deadline=None, assets=None):
     """The host bounds all I/O and lifetime, including startup and orphaned writers."""
     from review_git import ReviewError, run_bounded
 
@@ -177,11 +214,14 @@ def execute(platform, source=None, step=None, artifact=None, *, deadline=None):
         if timeout <= 0:
             return dict(state="timeout", durationMs=0), b""
     try:
-        response = run_bounded("/", _command(platform, source, artifact), {"LC_ALL": "C"},
-                               json.dumps(step).encode(), MAX_ARTIFACT + 512,
-                               timeout)
+        command = _command(platform, source, artifact, assets)
+        data, limit = json.dumps(step).encode(), MAX_ARTIFACT + 512
+        if assets:
+            response = _with_assets(command, data, assets, limit, timeout)
+        else:
+            response = run_bounded("/", command, {"LC_ALL": "C"}, data, limit, timeout)
     except ReviewError as error:
-        if step and str(error) == "git_timeout":
+        if step and str(error) in ("git_timeout", "asset_timeout"):
             return dict(state="timeout", durationMs=int(1000 * (time.monotonic() - started))), b""
         raise ReviewError("sandbox_unavailable") from None
     if not step:
