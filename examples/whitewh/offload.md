@@ -1,5 +1,9 @@
 # Measure a full build on a second Linux worker
 
+For an automated handoff, use the [SSH worker link](link.md). The two
+routes use the same build gate. Choose the route before issuing a request.
+Manual settlement cannot complete a request assigned to the SSH link.
+
 Use [offload.py](offload.py) when the computer hosting the WhiteWh source
 operator lacks the selected compiler or needs a separate build queue. A
 trusted operator or its automation transports files and witnesses the
