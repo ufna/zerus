@@ -29,7 +29,7 @@ function providerHint() {
 function providerError(reason: ProviderIssue) {
   switch (reason) {
     case "invalid": return tr("Choose a valid Zerus provider file (.py).");
-    case "destination": return tr("Check the selected computers and folders. A computer may be offline or may have changed.");
+    case "destination": return tr("Check the selected computers, folders and sessions. Choose another session if its agent has restarted.");
     case "enrolling": return tr("Setup stopped before all computers confirmed access. Check their SSH connections and Zerus versions, then select Finish disabling.");
     case "closing": return tr("New work has stopped. Reconnect any offline computers and select Finish disabling to close access everywhere.");
     case "recovered": return tr("The change could not be confirmed directly. Check the refreshed access status before continuing.");

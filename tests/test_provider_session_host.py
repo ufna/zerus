@@ -439,7 +439,6 @@ class SessionHost(unittest.TestCase):
             self.assertEqual(changed.rowcount, 1)
         approval = json.loads(host.db.execute("SELECT approval FROM owners").fetchone()[0])
         other = dict(approval, key=native.uid(), project=native.uid(), generation=native.uid())
-        host.revoke()
         self.fixture.cli("authorize", other, error="occupied")
         return lookup, expected, other
 
@@ -447,7 +446,9 @@ class SessionHost(unittest.TestCase):
         origin = self.existing("codex")
         with closing(self.install("tally", "codex", TALLY, existing=origin)) as host:
             lookup, expected, _ = self.interrupt_settlement(host, origin)
-        self.assertEqual(self.fixture.cli("action", lookup), expected)
+            host.remove()
+            self.assertIsNone(host.db.execute("SELECT approval FROM owners").fetchone()[0])
+        # No action lookup or operator key is needed to settle a prior send.
         with self.private_inbox() as db:
             row, = db.execute("SELECT outcome FROM admissions WHERE request=?", (lookup["request"],))
             self.assertEqual(json.loads(row[0]), expected)
@@ -456,10 +457,30 @@ class SessionHost(unittest.TestCase):
         self.wait_for_result("codex")
         self.assertEqual(len(self.sends), 1)
 
+    def test_closed_owner_recovers_late_proof_before_a_fresh_claim(self):
+        origin = self.existing("codex")
+        with closing(self.install("tally", "codex", TALLY, existing=origin)) as host:
+            lookup, expected, other = self.interrupt_settlement(host, origin)
+            with self.private_inbox() as db, db:
+                # Withhold the original pin while the coordinator retires.
+                db.execute("DELETE FROM delivery_pins WHERE request=?", (lookup["request"],))
+            host.remove()
+        self.fixture.cli("authorize", other, error="occupied")
+        with self.private_inbox() as db, db:
+            db.execute("INSERT INTO delivery_pins VALUES(?,?)", (lookup["request"], expected["digest"]))
+        self.check_reattachment(origin)
+        with self.private_inbox() as db:
+            row, = db.execute("SELECT outcome FROM admissions WHERE request=?", (lookup["request"],))
+            self.assertEqual(json.loads(row[0]), expected)
+        self.assertEqual(len(self.sends), 1)
+
     def test_unknown_submission_with_wrong_or_missing_delivery_pin_keeps_claim(self):
         origin = self.existing("codex")
         with closing(self.install("tally", "codex", TALLY, existing=origin)) as host:
             lookup, expected, other = self.interrupt_settlement(host, origin)
+            with self.private_inbox() as db, db:
+                db.execute("UPDATE delivery_pins SET digest=? WHERE request=?", ("0" * 64, lookup["request"]))
+            host.revoke()
         self.assertNotEqual(expected["digest"], "0" * 64)
         for damage in ("wrong", "missing"):
             with self.subTest(damage=damage):

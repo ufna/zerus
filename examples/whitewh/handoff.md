@@ -15,10 +15,15 @@ install. Review the program and digest before enabling it. Check for
 `sessionAuthority.existingSession` with `hgs extension provider --describe`
 on each computer to reuse conversations. Choose four separate slots for
 the lead, two implementers and the reviewer, in that order. Start with
-disposable folders and sessions. Agents retain their own OS permissions.
+disposable folders and sessions. Existing agents must still be running
+their original conversation. A resumed conversation or a fork cannot
+replace that identity. Agents retain their own OS permissions.
 Arrange shared outputs separately.
 
-Follow [Run a first phase](README.md#run-a-first-phase).
+Follow [Run a first phase](README.md#run-a-first-phase). For a continuous
+queue, use [Free mode](README.md#keep-a-phase-open). The optional
+[workspace utility](examples/whitewh/workspace.md) collects selected
+changes for a shared-folder build.
 Disabling ends the grant after all owners confirm. The conversations stay
 available. Unpacking this kit grants no access. There is no catalog entry,
 publisher signature or automatic update in this kit.
@@ -35,7 +40,7 @@ sha256sum -c SHA256SUMS
 ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -v
 ```
 
-Require all 41 tests with no skips. Verify the archive's origin separately.
+Require all 69 tests with no skips. Verify the archive's origin separately.
 The manifest detects changes to a known copy. The native CLI and
 [scripted terminal tests](https://github.com/ufna/zerus/blob/ZERUS_REVISION/tests/test_whitewh_provider.py)
 require the full Zerus checkout.

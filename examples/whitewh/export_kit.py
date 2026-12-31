@@ -25,6 +25,7 @@ FILES = [
     *("examples/whitewh/" + name for name in (
         "whitewh.py", "README.md", "designer.css", "designer.html",
         "designer.js", "designer.md", "designer.py", "source_archive.py",
+        "workspace.py", "workspace.md", "test_stream.py", "test_workspace.py",
         "test_designer.py", "test_source_archive.py", "test_whitewh.py",
     )),
 ]

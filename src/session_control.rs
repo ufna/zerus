@@ -43,10 +43,12 @@ impl<'a> Admission<'a> {
             let _ = (origin, project, digest);
             // This qualification build has no controller for an existing
             // workflow store. It cannot safely assume its sessions are free.
-            if !std::fs::symlink_metadata(self.state.join("teams/teams-v1.sqlite3"))
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            {
-                return Err("occupied");
+            for file in ["teams-v1.sqlite3", "member-launch-v1.sqlite3"] {
+                if !std::fs::symlink_metadata(self.state.join("teams").join(file))
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    return Err("occupied");
+                }
             }
         }
         Ok(())

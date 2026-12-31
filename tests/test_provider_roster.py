@@ -124,6 +124,85 @@ class ProviderRoster(unittest.TestCase):
         self.assertEqual(self.cli("receipt", self.lookup(action)),
                          dict(active=True, status="confirmed", value=42))
 
+    def test_submitted_launch_is_owned_even_before_member_binding(self):
+        path = self.path.with_name("member-launch-v1.sqlite3")
+        path.touch(mode=0o600)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        schema = terminals.test_pause.REPO / "src/desktop/teams"
+        for name in ("schema.sql", "bounds.sql"):
+            db.executescript((schema / name).read_text())
+
+        def stage(status, launch):
+            data = dict(state=status, original=uid(), plan=dict(launch_id=launch))
+            with db:
+                db.execute("INSERT OR REPLACE INTO originals VALUES(?,?,0,?)",
+                           (self.team, "m1", json.dumps(data)))
+
+        for indexed in (False, True):
+            if indexed:
+                db.execute("CREATE INDEX launch_by_plan ON originals(json_extract(data,'$.plan.launch_id'))")
+            for status in ("launch_intent", "launch_unknown", "submitted"):
+                with self.subTest(state=status, indexed=indexed):
+                    stage(status, self.origin["launch_id"])
+                    self.cli("authorize", self.approval, error="occupied")
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name='launch_by_plan'").fetchone()[0],
+                             int(indexed))
+        stage("submitted", uid())
+        self.authorize()
+        stage("submitted", self.origin["launch_id"])
+        self.assertEqual(self.cli("start", self.request()), {"status": "refused"})
+        self.remove_member()
+        self.attached(self.request())
+        self.assertFalse((self.owner.root / "answers-codex").exists())
+
+    def test_many_unrelated_pending_launches_do_not_block_legacy_attachment(self):
+        path = self.path.with_name("member-launch-v1.sqlite3")
+        path.touch(mode=0o600)
+        db = sqlite3.connect(path)
+        self.addCleanup(db.close)
+        schema = terminals.test_pause.REPO / "src/desktop/teams"
+        for name in ("schema.sql", "bounds.sql"):
+            db.executescript((schema / name).read_text())
+        with db:
+            for n in range(65):
+                db.execute("INSERT INTO originals VALUES(?,?,0,?)",
+                           (self.team, str(n), json.dumps(dict(state="submitted", plan=dict(launch_id=uid())))))
+        self.authorize()
+        db.execute("PRAGMA user_version=1")
+        db.execute("DROP INDEX launch_settled")
+        self.attached(self.request())
+
+    def test_descriptor_exhaustion_refuses_before_charging_send(self):
+        self.authorize()
+        self.attached(self.request())
+        action = self.send()
+        # A private subprocess keeps the extra descriptors out of the
+        # test runner. Leave room for admission, but exceed the bounded
+        # roster if the owner attempts to prepare an inherited lock.
+        helper = """
+import os, resource, sys
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(16384, hard) if hard > 0 else 16384, hard))
+for _ in range(8192):
+    os.set_inheritable(os.open(os.devnull, os.O_RDONLY), True)
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+        if os.sysconf('SC_OPEN_MAX') < 8300:
+            import resource
+            if 0 < resource.getrlimit(resource.RLIMIT_NOFILE)[1] < 8300:
+                self.skipTest("requires a hard descriptor limit above 8300")
+        output = subprocess.check_output(
+            [sys.executable, "-IBc", helper, terminals.test_pause.HGS, "extension", "provider", "send", "--json"],
+            env=self.owner.env, cwd=self.owner.project, input=json.dumps(action).encode(), timeout=12)
+        self.assertEqual(json.loads(output), {"status": "refused"})
+        self.assertEqual(self.cli("send", action), {"status": "refused"})
+        with self.sessions.private_inbox() as db:
+            self.assertEqual(db.execute("SELECT remaining FROM delegations WHERE grant_id=?",
+                                        (self.grant["grant"],)).fetchone(), (self.approval["limit"] - 1,))
+        self.assertFalse((self.owner.root / "answers-codex").exists())
+
     def test_existing_roster_keys_and_plain_pause_block_authorization(self):
         for field in ("launch_id", "run_id", "session_id"):
             with self.subTest(field=field):

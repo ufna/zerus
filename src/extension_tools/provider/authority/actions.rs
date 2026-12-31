@@ -257,7 +257,8 @@ fn reserve(
         ("send", Some(origin), Some(wire))
             if origin.machine_id == machine
                 && eligible(db, &d, a, origin, wire)?
-                && live(&d.slot, origin) => {}
+                && live(&d.slot, origin)
+                && zerus_client_core::run::custody::InheritedLock::check_inheritance().is_ok() => {}
         _ => return refused(),
     }
     if let Some(origin) = &d.slot.existing {
@@ -504,6 +505,41 @@ fn submitted_evidence(origin: &Origin, request: &str, digest: &str) -> Value {
     json!({"status":"submitted","name":origin.name,"request_id":request,
         "conversation_id":origin.conversation_id,"run_id":origin.run_id,
         "transport":"terminal","digest":digest})
+}
+
+/// Read a bounded set of unsettled sends, then release the SQLite cursor
+/// before opening any receipt. The original slot and admission checks in
+/// claim still run under the enrollment lock even after successful repair.
+pub(super) fn recover_closed(
+    db: &Connection,
+    state: &Path,
+    machine: &str,
+    root: &str,
+    limit: usize,
+) -> Result<usize> {
+    let rows = db
+        .prepare(
+            "SELECT a.grant_id,a.request,a.input FROM admissions a
+              JOIN scopes s USING(grant_id)
+             WHERE a.root=? AND a.outcome IS NULL AND a.operation='send'
+               AND s.owner=? AND (s.revoked=1 OR s.expires<=?)
+             LIMIT ?",
+        )
+        .map_err(|_| "store")?
+        .query_map(params![root, machine, now()?, limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(|_| "store")?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| "store")?;
+    for (grant, request, input) in &rows {
+        reconcile(db, state, machine, grant, request, input);
+    }
+    Ok(rows.len())
 }
 
 /// Pre-upgrade or incomplete pins provide no evidence. Only a native terminal

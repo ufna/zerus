@@ -506,13 +506,14 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
     if matches!(op, "start" | "send" | "action") {
         return authority::dispatch(&mut db, state, machine, op, bytes);
     }
-    let mut gate = crate::session_control::Admission::new(state);
+    if op == "authorize" {
+        return authority::authorize(&mut db, state, machine, bytes);
+    }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "busy")?;
     let report = match op {
         "grant" => grant(&tx, machine, decode(bytes)?)?,
-        "authorize" => authority::authorize(&tx, machine, bytes, &mut gate)?,
         "close" => authority::close(&tx, machine, bytes)?,
         "access" => authority::access(Some(&tx), machine, bytes)?,
         "suspend" | "unblock" => authority::local(&tx, machine, op, bytes)?,
@@ -533,14 +534,15 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
         "revoke" => {
             let c: Control = decode(bytes)?;
             control(&tx, machine, &c.grant, &c.key)?;
-            tx.execute("UPDATE scopes SET revoked=1 WHERE grant_id=?", [c.grant])
+            tx.execute("UPDATE scopes SET revoked=1 WHERE grant_id=?", [&c.grant])
                 .map_err(|_| "store")?;
-            json!({"status":"revoked"})
+            tx.commit().map_err(|_| "unknown")?;
+            authority::after_revoke(&db, state, machine, &c.grant);
+            return Ok(json!({"status":"revoked"}));
         }
         _ => return Err("usage"),
     };
     tx.commit().map_err(|_| "unknown")?;
-    drop(gate);
     if report["error"] == "conflict" {
         return Err("conflict");
     }
