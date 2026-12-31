@@ -164,7 +164,7 @@ for corrections and dedicate that slot to this task.
 
 Include the branch in the instruction, for example `Fix parser. Worker commits
 on whitewh/feature-slot-2-task-1. Checks inspect that commit.` Uncommitted
-changes are visible in the same folder only. Give reviewers the
+changes stay in the folder where the worker made them. Give reviewers the
 exact commit and verify the diff from the reviewed base. The scheduler
 does not switch branches or transport changes. The owner pins the launch
 directory. Branches and contents can change after the installation check.

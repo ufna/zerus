@@ -92,6 +92,7 @@ class Checkouts(unittest.TestCase):
 
     def test_mixed_placement_review_preserves_local_data_and_installs_only_after_second_review(self):
         self.mixed()
+        self.repo.chmod(0o755)
         tracked = self.repo / "sum.c"
         tracked.write_text("staged change")
         git(self.repo, "add", "sum.c")
@@ -133,6 +134,7 @@ class Checkouts(unittest.TestCase):
         self.assertFalse(self.calls or self.operator.exists())
         self.assertEqual(self.call("install", receipt["controlScopeSha256"])["status"], "active")
         self.assertEqual(self.calls, ["version", "--describe", "authorize"])
+        self.assertEqual(self.repo.stat().st_mode & 0o777, 0o755)
         self.assertEqual([(file.read_bytes(), file.stat().st_ctime_ns) for file in files], before)
         self.assertEqual((self.repo / "link").readlink(), self.home)
 
@@ -153,6 +155,15 @@ class Checkouts(unittest.TestCase):
         git(self.repo, "update-ref", self.base, "refs/heads/candidate", self.head)
         self.assertEqual(self.call("install", digest, fail=True), "changed_base")
         self.assertFalse(self.calls or self.operator.exists())
+
+    def test_shared_branch_duplicate_refuses_install_even_if_head_is_unchanged(self):
+        self.mixed()
+        digest = self.create()
+        other = self.home / "other"
+        git(self.repo, "worktree", "add", "--detach", str(other), self.head)
+        git(other, "symbolic-ref", "HEAD", self.base)
+        self.assertEqual(self.call("install", digest, fail=True), "need_shared_base")
+        self.assertFalse(self.operator.exists() or self.calls)
 
     def test_shared_source_directory_swap_retaining_git_marker_stops_install(self):
         self.mixed()
