@@ -27,7 +27,9 @@ preview is required. See the [installation and stop procedure](../../docs/provid
 
 The desktop allows up to 128 operations in 24 hours. Three launches leave
 enough room for 62 tasks without corrections, or 31 if each needs one
-correction. Plan a smaller batch if work may take longer.
+correction. With one final check of the whole batch, plan for at most 41
+tasks without corrections or 25 with one correction each. Allow extra
+time for the final pass.
 
 Use a trusted operator supporting `provider.session/1`. Review the module
 and pin its SHA-256. The package ID is `example.workroom`. Grant exactly
@@ -38,8 +40,11 @@ three distinct targets in this order.
 3. Reviewer, one ordinary launch slot.
 
 For a first run choose three sessions on one computer with access to
-the same **empty disposable folder**. Only use tasks that can safely
-run in parallel. Put tasks that touch the same files in dependency order.
+the same **empty disposable folder**. Give each task its own output files.
+Ask later tasks to read earlier outputs and write a separate result.
+Put those tasks in dependency order. A request to leave a folder empty
+or remove other files conflicts with shared work. The module tells agents
+to preserve other tasks' files. This is guidance, without OS enforcement.
 The provider receives opaque handles. It cannot check that agents have
 the same folder, enforce read-only review or restrict the agents' OS
 permissions. A working directory alone gives no confinement. Never use
@@ -61,9 +66,10 @@ Write the word MINT to mint.txt
 
 Choose **Start or resume**. Inspect the two input files and check that
 `pair.txt` contains `ROSE MINT`. The two earlier tasks must each pass
-review before the third assignment can leave the queue. A reviewer
-reply records a decision. Verify the files independently when evidence
-of the actual change matters.
+review before the third assignment can leave the queue. Each acceptance
+records a decision at that moment. When the board is done, choose
+**Recheck all outputs** to ask the reviewer to inspect everything again.
+Verify the files independently when evidence of the actual change matters.
 
 The visible board and member tabs follow progress automatically. Finish
 editing and move focus out of the form to resume updates. If a command
@@ -78,6 +84,14 @@ has become stale, save any unsent text before choosing **Refresh**.
 | Choose newest or oldest ready task first | Switch the waiting order without changing the graph, roster or active assignments. Reviews and corrections keep priority. |
 | Give a queued task to the other worker | Open the current worker's Workroom tab from the Sessions list. A member appears after their first explicit task result. A generic tab has no assignment controls. |
 | Pause new assignments | Stop reserving work. Already reserved launches and messages can still go out. Disable the provider to end access. |
+| Recheck all outputs | After all tasks pass, request one fresh read-only review per task. Adding tasks waits until the check ends. A failed check blocks that task and its dependents. It cannot issue a correction. |
+
+The final pass is available once per completed batch size. Adding another
+task and finishing it allows a new pass over the larger batch. Workroom
+counts previously issued operations against its 128-operation check
+budget and hides the action if the whole pass would exceed that limit.
+With a custom operator, check the actual remaining grant and expiry
+separately. A smaller grant may run out sooner.
 
 Task numbers start at one. Odd tasks go to Worker A and even tasks to
 Worker B by default. Up to four distinct earlier dependencies per task
@@ -110,6 +124,9 @@ and inspect its audit. Never issue a replacement request on an uncertain
 outcome. An explicit operator refusal stops new dispatch.
 
 A page or member edit and its outcome commit together. The journal
+uses SQLite user version 2 from the first final check onward. Older
+Workroom programs refuse this state so they cannot reinterpret a
+failed check as an instruction to make further changes. The journal
 retains all its entries and refuses new edits after 16,384 commands.
 A partial loss of the database fails closed. Keep the whole installation
 together, including the initialization marker. Follow the

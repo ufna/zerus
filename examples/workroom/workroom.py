@@ -13,6 +13,7 @@ ROLES = ("Worker A", "Worker B", "Reviewer")
 PAGE = 8
 MAX_TASKS = 64
 MAX_BYTES = 120
+RECHECK_BUDGET = 128
 HANDLE = re.compile("[0-9a-f]{32}")
 
 
@@ -49,7 +50,7 @@ def _store(path):
             db.commit()
             marker.touch(exist_ok=True)
             db.execute("BEGIN IMMEDIATE")
-        elif schema != 1 or not initialized:
+        elif schema not in (1, 2) or not initialized:
             raise ValueError("Unrecognized Workroom state")
         db.execute("SELECT request FROM decisions LIMIT 0")
         yield db
@@ -108,7 +109,8 @@ def _next(board):
         if stage == "queued" and board["newest"]:
             candidates = reversed(candidates)
         for task in candidates:
-            if task["state"] != stage or not _ready(board, task):
+            final = stage == "review" and board.get("check_size") == len(board["tasks"])
+            if task["state"] != stage or not (final or _ready(board, task)):
                 continue
             review = stage == "review"
             role = 2 if review else task["worker"]
@@ -117,17 +119,19 @@ def _next(board):
             n = task["number"]
             text = task["text"]
             if review:
-                prompt = (f"Review #{n} in this folder, read only. Independently verify the request "
-                          f"“{text}”. Report 1 if satisfied, 0 if changes or evidence needed.")
-                key = "review"
+                when = " again now" if final else ""
+                prompt = (f"Review #{n}{when} read only. “{text}”. Shared folder. Check its current outputs. "
+                          "Other files belong here. Report 1 pass, 0 fail.")
+                key = "verify" if final else "review"
             else:
-                intro = "Returned by review. Correct" if stage == "returned" else "Do"
-                prompt = (f"{intro} task #{n} in this folder. “{text}”. Leave evidence here for review. "
-                          "Report 1 if complete, 0 if blocked.")
+                intro = "Correct" if stage == "returned" else "Do"
+                prompt = (f"{intro} task #{n}. “{text}”. Shared folder. Only edit this task's outputs. "
+                          "Never delete files. Report 1 done, 0 blocked.")
                 key = "work"
-            request = dict(op="send", id=f"{key}-{n}-{task['round']}",
+            attempt = board["check_size"] if final else task["round"]
+            request = dict(op="send", id=f"{key}-{n}-{attempt}",
                            session=board["crew"][role], text=prompt)
-            return dict(role=role, task=n, request=request)
+            return dict(role=role, task=n, request=request, final=final)
     return None
 
 
@@ -168,7 +172,16 @@ def _settle(board, effect, reply):
         task.update(state="blocked", reason="Unexpected result")
         return
     effect["outcome"] = vote
-    if role != 2:
+    if effect.get("final"):
+        # A previous acceptance is historical. A failed check must never
+        # give a worker another opportunity to write to the shared folder.
+        if vote and _ready(board, task):
+            task.update(state="accepted", verified=True)
+        elif vote:
+            task.update(state="blocked", reason="Prerequisite failed final check")
+        else:
+            task.update(state="blocked", reason="Final check failed")
+    elif role != 2:
         if vote:
             task["state"] = "review"
         else:
@@ -273,13 +286,20 @@ def groups(path, event):
 def _actions(board):
     actions = []
     if not _reason(board):
-        if len(board["tasks"]) < MAX_TASKS:
+        size = len(board["tasks"])
+        verification = board.get("check_size") == size
+        checking = verification and any(t["state"] in ("review", "checking") for t in board["tasks"])
+        if size < MAX_TASKS and not checking:
             actions.append(dict(id="add", label="Add task", input="Task or [1,2] dependent task"))
+        if (not verification and _summary(board)["status"] == "done"
+                and len(board["effects"]) + size <= RECHECK_BUDGET):
+            actions.append(dict(id="verify", label=f"Recheck all outputs ({size} messages)"))
         if any(t["state"] == "queued" for t in board["tasks"]):
             actions.append(dict(id="edit", label="Edit queued task",
                                 input="Task number and replacement, e.g. 3 [1,2] Check files"))
-        first = "oldest" if board["newest"] else "newest"
-        actions.append(dict(id="order", label=f"Choose {first} ready task first"))
+        if not checking:
+            first = "oldest" if board["newest"] else "newest"
+            actions.append(dict(id="order", label=f"Choose {first} ready task first"))
     if board["tasks"] and _summary(board)["status"] != "done":
         if board["running"]:
             actions.append(dict(id="pause", label="Pause new assignments"))
@@ -320,6 +340,11 @@ def _label(board, task):
         return "Ready" if _ready(board, task) else "Waiting"
     if task["state"] == "blocked":
         return task["reason"]
+    if board.get("check_size") == len(board["tasks"]):
+        if task["state"] == "review":
+            return "Waiting for final check"
+        if task.get("verified"):
+            return "Rechecked"
     return {
         "working": "Correcting" if task["round"] == 2 else "Working",
         "review": "Ready for review",
@@ -342,6 +367,9 @@ def view(path, event):
     if page:
         result["actions"] = _actions(board)
         rows.append(dict(label="Ready tasks", value="Newest first" if board["newest"] else "Oldest first"))
+        if (summary["status"] == "done" and board.get("check_size") != summary["total"]
+                and len(board["effects"]) + summary["total"] > RECHECK_BUDGET):
+            rows.append(dict(label="Final check", value="Not enough operations left to recheck every output."))
         start = board["page"] * PAGE
         tasks = board["tasks"][start:start + PAGE]
         if not tasks:
@@ -395,6 +423,12 @@ def _change(board, event):
             board["running"] = False
         tasks.append(task)
         board["page"] = (len(tasks) - 1) // PAGE
+    elif key == "verify":
+        # No worker can be running or queued when this offer is issued.
+        # Each batch size has exactly one set of distinct reviewer tickets.
+        board.update(check_size=len(tasks), running=True)
+        for task in tasks:
+            task.update(state="review", verified=False)
     elif key == "edit":
         value = event["value"]
         match = isinstance(value, str) and re.fullmatch(r"([1-9][0-9]?) (.+)", value)
@@ -430,6 +464,10 @@ def command(path, event):
         board = _load(db)
         status = _change(board, event)
         if status == "applied":
+            # A v1 scheduler could treat a failed final check as a request
+            # for correction. Fence it in the same commit as the decision.
+            if event["id"] == "verify":
+                db.execute("PRAGMA user_version=2")
             _save(db, board)
         db.execute("INSERT INTO decisions VALUES (?,?,?)", (request, digest, status))
         return {"status": status}
