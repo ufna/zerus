@@ -99,6 +99,14 @@ of an approval remain outside the operator. [Updates](../scripts/extensions/prov
 move compatible private state and preserve the original admission and
 receipt for every outstanding operation.
 
+[Workroom](../examples/workroom/README.md) exercises the installed path.
+The desktop pins one selected folder, an exact program and a bounded
+number of fresh local launches. Its background loop calls the ordinary
+session operator. The file implements scheduling, dependency edits,
+review and correction. The same display port presents tools with no
+session access. The native Teams planner and task store are independent
+of both installations.
+
 ### Boundary check for changing schedulers
 
 The [scheduler switch](../examples/team-handover/scheduling.md) exercises

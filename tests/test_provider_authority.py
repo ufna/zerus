@@ -99,6 +99,20 @@ class OwnerAccess(unittest.TestCase):
         self.assertEqual(second["entries"][0]["grant"], later)
         self.assertIsNone(second["next"])
 
+    def test_approval_is_conditional_on_the_original_selected_directory(self):
+        approval = self.approval(self.a)
+        path = self.a.directory
+        meta = path.stat()
+        approval["slots"][0]["expected_directory"] = [meta.st_dev, meta.st_ino]
+        saved = path.rename(path.with_name("original"))
+        path.mkdir()
+        self.a.cli("authorize", approval, error="folder")
+        self.assertEqual(self.a.cli("access", {})["entries"], [])
+        path.rmdir()
+        saved.rename(path)
+        first = self.a.cli("authorize", approval)
+        self.assertEqual(first["grant"], self.a.cli("authorize", approval)["grant"])
+
     def test_cancel_before_registration_response(self):
         spec = self.approval(self.a)
         cancel = {k: spec[k] for k in ("owner", "package", "project", "generation", "key")}

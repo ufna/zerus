@@ -4,7 +4,7 @@ import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as bridge from "../../../bridge";
 import { setExtensionsPaused } from "../../../extensions/diagnostics";
-import { providerInventory, type InstalledProvider } from "../../../extensions/localProviders";
+import { providerInventory, providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
 import { providerAdapters } from "../../../extensions/providerAdapters";
 import { localProviders, providerWorkspace, publishInstalledProviders } from "../../../extensions/providerWorkspace";
 import { settingsReady } from "../../../store/settings";
@@ -29,6 +29,9 @@ vi.mock("@tauri-apps/api/core", async original => ({
 const first = { id: "org.counter", name: "<b>Counter</b>", digest: "a".repeat(64), generation: "1".repeat(32), enabled: false };
 const active = { ...first, enabled: true, generation: "2".repeat(32) };
 const second = { id: "studio.notes", name: "Notes", digest: "b".repeat(64), generation: "3".repeat(32), enabled: true };
+const ready = { ...first, session: { targets: 3, phase: "ready", expires: null } } as const;
+const running = { ...active, session: { targets: 3, phase: "active", expires: 2000000000 } } as const;
+const ended = { ...first, generation: "4".repeat(32), session: { ...running.session, phase: "ended" } } as const;
 const inventory = (...providers: InstalledProvider[]) => ({ available: true, providers });
 const pin = (op: string, item: InstalledProvider) => ({ op, id: item.id, generation: item.generation });
 const requests = () => ipc.registry.mock.calls.map(([args]) => args);
@@ -181,6 +184,149 @@ it("indexes installed IDs separately from agent adapters and keeps search, filte
   expect(ipc.views).not.toHaveBeenCalled();
 });
 
+it("keeps installed sessions behind one native approval and lets the user disable them during diagnostics", async () => {
+  const closing = { ...ended, generation: "5".repeat(32), session: { ...ended.session, phase: "closing" } } as const;
+  ipc.registry.mockResolvedValueOnce(inventory(second)).mockResolvedValueOnce(inventory(second, ready))
+    .mockResolvedValueOnce(inventory(second, running)).mockResolvedValueOnce(inventory(second, closing))
+    .mockResolvedValueOnce(inventory(second, ended)).mockResolvedValueOnce(inventory(second));
+  mount(ExtensionsSection);
+  await settle();
+  cleanup.push(createRoot(stop => { providerWorkspace.mount(); return stop; }));
+  add().click();
+  await settle();
+  expect(card(ready).textContent).toContain("Codex sessions (3)");
+  expect(card(ready).textContent).toContain("account permissions");
+  expect(card(ready).textContent).toContain("128 starts and messages");
+  expect(card(ready).textContent).not.toContain("cannot read your conversations");
+  expect(action(card(ready), "Remove…")).toBeTruthy();
+  expect(ipc.views).not.toHaveBeenCalled();
+  const retired = action(card(ready), "Enable…");
+  retired.click();
+  await settle();
+  document.body.append(retired);
+  retired.click();
+  expect(ipc.views).toHaveBeenCalledExactlyOnceWith({ request: { op: "groups", provider: running.id } });
+  search("Codex sessions");
+  expect(card(second)).toBeNull();
+  expand(running);
+  expect(card(running).textContent).toContain("Expires ");
+  expect(action(card(running), "Remove…")).toBeUndefined();
+  const entry = providerRegistry.inventory()!.providers[1];
+  expect(providerRegistry.change("remove", entry)).toBeUndefined();
+  action(card(running), "Open").click();
+  const view = mount(ProviderPage);
+  await settle();
+  expect(view.querySelector("header")?.textContent).toContain("direct Codex agents");
+  setExtensionsPaused(true);
+  expect(localProviders()).toEqual([]);
+  expect(card(running).textContent).toContain("Session access active");
+  expect(card(running).textContent).not.toContain("Paused for diagnostics");
+  expect(action(card(running), "Open")).toBeUndefined();
+  action(card(running), "Disable").click();
+  await settle();
+  expect(providerRegistry.change("disable", entry)).toBeUndefined();
+  const finish = action(card(closing), "Finish disabling");
+  expect(finish.disabled).toBe(false);
+  finish.click();
+  await settle();
+  setExtensionsPaused(false);
+  document.body.append(finish);
+  finish.click();
+  expect(localProviders()).toEqual([second.id]);
+  expand(ended);
+  expect(card(ended).textContent).toContain("Access ended");
+  expect(card(ended).textContent).toContain("add its file again");
+  expect(action(card(ended), "Enable…")).toBeUndefined();
+  expect(providerRegistry.change("enable", providerRegistry.inventory()!.providers[1])).toBeUndefined();
+  action(card(ended), "Remove…").click();
+  await settle();
+  expect(card(ended)).toBeNull();
+  expect(requests()).toEqual([
+    { op: "list" }, { op: "add" }, pin("enable", ready), pin("disable", running), pin("disable", closing), pin("remove", ended),
+  ].map(request => ({ request })));
+});
+
+it("refreshes a busy revocation without repeating the old write", async () => {
+  const closing = { ...ended, session: { ...ended.session, phase: "closing" } } as const;
+  ipc.registry.mockResolvedValueOnce(inventory(running)).mockRejectedValueOnce("busy")
+    .mockResolvedValueOnce(inventory(closing));
+  mount(ExtensionsSection);
+  await settle();
+  await providerRegistry.change("disable", providerRegistry.inventory()!.providers[0]);
+  expect(providerRegistry.inventory()?.providers).toEqual([closing]);
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("disable", running), { op: "list" }]);
+});
+
+it.each(["enrolling", "expired"] as const)("lets %s session access close even without the runtime", async phase => {
+  const item = { ...ended, session: { ...ended.session, phase } };
+  ipc.registry.mockResolvedValueOnce({ available: false, reason: "runtime", providers: [item] })
+    .mockResolvedValueOnce(inventory(ended));
+  mount(ExtensionsSection);
+  await settle();
+  expand(item);
+  expect(action(card(item), "Open")).toBeUndefined();
+  expect(action(card(item), "Remove…")).toBeUndefined();
+  expect(action(card(item), "Enable…")).toBeUndefined();
+  action(card(item), "Finish disabling").click();
+  await settle();
+  expect(action(card(item), "Remove…")).toBeTruthy();
+  expect(requests()).toEqual([{ request: { op: "list" } }, { request: pin("disable", item) }]);
+});
+
+it("rechecks the native inventory once at expiry and retires the open page without a write", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime((running.session.expires - 2) * 1000);
+    const expired = { ...ended, session: { ...ended.session, phase: "expired" } } as const;
+    ipc.registry.mockResolvedValueOnce(inventory(running)).mockResolvedValueOnce(inventory(expired));
+    mount(ExtensionsSection);
+    await settle();
+    action(card(running), "Open").click();
+    const root = mount(ProviderPage);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(root.querySelector("header")).toBeTruthy();
+    expect(ipc.registry).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(root.querySelector("header")).toBeNull();
+    expect(card(expired).textContent).toContain("Access expired");
+    expect(action(card(expired), "Finish disabling")).toBeTruthy();
+    expect(requests()).toEqual([{ request: { op: "list" } }, { request: { op: "list" } }]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("keeps an unreadable session log visible and read-only without hiding other installations", async () => {
+  const unavailable = { ...ready, session: { ...ready.session, phase: "unavailable" } } as const;
+  ipc.registry.mockResolvedValueOnce(inventory(unavailable, second));
+  mount(ExtensionsSection);
+  await settle();
+  expand(unavailable);
+  const row = card(unavailable);
+  expect(row.querySelector(".extension-status")?.textContent).toBe("Access unverified");
+  expect(row.querySelector("[role=alert]")?.textContent).toContain("may still have access");
+  expect(row.textContent).toContain("hgs extension provider access --json");
+  expect(row.textContent).toContain("hgs extension provider suspend --json");
+  expect(row.querySelectorAll("button:not(.extension-disclosure)")).toHaveLength(0);
+  const entry = providerRegistry.inventory()!.providers[0];
+  for (const op of ["enable", "disable", "remove"] as const) expect(providerRegistry.change(op, entry)).toBeUndefined();
+  expect(localProviders()).toEqual([second.id]);
+  expect(action(card(second), "Open").disabled).toBe(false);
+  expect(requests()).toEqual([{ request: { op: "list" } }]);
+  expect(providerInventory(inventory({ ...unavailable, enabled: true }))).toBeUndefined();
+  expect(providerInventory(inventory({ ...unavailable, session: { ...unavailable.session, expires: 10 } }))).toBeUndefined();
+});
+
+it("validates the session projection and refuses extra fields, contradictory state and invalid limits", () => {
+  const list = (session: unknown, enabled = true) => providerInventory({ available: true, providers: [{ ...active, enabled, session }] });
+  const previous = list(running.session)!;
+  expect(previous.providers).toEqual([running]);
+  expect(providerInventory(inventory(running), previous)?.providers[0]).toBe(previous.providers[0]);
+  for (const change of [{ phase: "ready" }, { phase: "other" }, { targets: 0 }, { targets: 5 }, { targets: 1.5 },
+    { expires: -1 }, { expires: 0 }, { expires: null }, { expires: "0" }, { expires: Infinity }, { folder: "private" }])
+    expect(list({ ...running.session, ...change })).toBeUndefined();
+  for (const value of [undefined, null, {}, [], running.session, { ...ready.session, expires: 1 }])
+    expect(list(value, false)).toBeUndefined();
+});
+
 it("pauses surfaces and enable actions while retaining choices and allowing revocation", async () => {
   ipc.registry.mockResolvedValueOnce(inventory(first, second)).mockResolvedValueOnce(inventory(first, { ...second, enabled: false }));
   mount(ExtensionsSection);
@@ -245,6 +391,7 @@ it.each([
   add().click();
   await settle();
   expect(group().querySelector("[role=alert]")?.textContent).toContain(message);
+  if (code === "store") expect(group().textContent).toContain("hgs extension provider suspend");
   expect(requests()).toEqual([{ request: { op: "list" } }, { request: { op: "add" } }]);
   expect(ipc.views).not.toHaveBeenCalled();
 });

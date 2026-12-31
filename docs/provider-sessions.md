@@ -1,8 +1,9 @@
 # Ordinary sessions for trusted process modules
 
-The source SDK offers a small experimental contract, `session/1`. Its
-[operator](../scripts/extensions/provider_lab/session_host.py) runs on Linux.
-The ordinary sessions it creates can run on Linux and macOS. A trusted
+The [operator](../scripts/extensions/provider_lab/session_host.py) exposes
+`session/1` to Python providers. The [desktop manager](provider-sdk.md#install-a-session-provider)
+runs it locally on Linux and macOS. The source SDK also supports a Linux
+operator with ordinary sessions on both systems. A trusted
 caller approves an exact program, project, computers and launch slots.
 The program owns its records, prompts, schedule and interpretation of replies.
 The operator has no dependency on the Tasks writer or the Teams roster.
@@ -14,6 +15,7 @@ model instructions with your OS and account permissions. Approving a folder
 selects a working directory. It does **not** confine the agent to that folder.
 Use disposable folders and accounts appropriate for the work. On Linux the
 package runs in a separate Bubblewrap process with its own writable state.
+On macOS the desktop uses a separate sandboxed Python worker.
 It has no SSH, CLI, account, operator database or session transcript access.
 This is a trusted-code trial. The trial does not limit all resource use,
 protect against a malicious operator, or confine the native agents.
@@ -21,7 +23,7 @@ protect against a malicious operator, or confine the native agents.
 The operator issues requests. Each executing computer admits its own starts
 and sends through `session.owner/1`. Its local approval, receipts and
 [result inbox](provider-results.md) survive a disconnected operator.
-Installation uses the source API in this checkout. A desktop
+The examples below use the source API in this checkout. A desktop
 `provider.view/1` file has no session access.
 
 The project UUID scopes the approval. Workers start locally at each owner.
@@ -346,5 +348,6 @@ provider receives its own handle. The desktop cannot pass a handle,
 session name or machine identity in a display request. An offer for a
 different member, revision or activation cannot authorize a change.
 Outcome lookup uses the original ticket even after a handover. This is
-display context only. A selection cannot target a send. The developer
-socket and Linux operator are still required.
+display context only. A selection cannot target a send. Installed
+`provider.session/1` modules use the same member binding directly.
+The developer socket is required only for a separate source operator.

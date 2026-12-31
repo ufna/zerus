@@ -30,15 +30,19 @@ def _cli(*args, request=None):
     return value
 
 
-def _snapshot(team):
+class OfferChanged(ValueError):
+    """An intervening native update requires a new read."""
+
+
+def _snapshot(team, *, batch=False):
     def status():
         return _cli("team", "status", "--team", team, "--bundle")
 
     start = status()
     queue = _cli("team", "queue", "--team", team, "--limit", "33")
-    current = lead_offer.offer(status(), queue)
-    require(current["team"] == team and current == lead_offer.offer(start, queue),
-            "The native offer changed while reading")
+    current = lead_offer.offer(status(), queue, batch=batch)
+    if current["team"] != team or current != lead_offer.offer(start, queue, batch=batch):
+        raise OfferChanged("The native offer changed while reading")
     return current
 
 

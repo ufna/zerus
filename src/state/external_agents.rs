@@ -82,6 +82,49 @@ pub(super) fn main_codex_hook(record: &Value) -> bool {
         && record["pid"].as_u64() == Some(u64::from(source.pid)))
 }
 
+// A direct-audio terminal has two processes. The launch-owned app server
+// emits its hooks. Keep the general headless classification for arbitrary
+// servers, nested CLIs, clear, resume and every other caller decision.
+pub(super) fn first_codex_prompt(record: &Value) -> bool {
+    if supervised_hook(record) {
+        return true;
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if record["codex_voice"].is_object() {
+        let Some(pin) = process_index_writer::original_pin(record) else { return false };
+        return caller(record).is_some_and(|source| {
+            source.provider == "codex" && source.headless && !source.nested
+                && source.pid == pin.child.pid && record["pid"].as_u64() == Some(u64::from(source.pid))
+                && server_hook_parent(source.pid, crate::platform::parent_process_id(),
+                    crate::platform::parent_and_argv)
+                && crate::platform::parent_and_argv(source.pid)
+                    .is_some_and(|(_, argv)| voice::direct::owns_server(record, &argv))
+                && native_launch::live_birth(&pin.child).is_some_and(|child| child.parent == pin.supervisor.pid)
+                && native_launch::live_birth(&pin.supervisor).is_some()
+                && process_alive(record)
+        });
+    }
+    false
+}
+
+// Hooks run directly or through the one shell executing the installed
+// command. In particular a code-mode tool descended from this same server
+// cannot supply an acknowledgement of its own.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn server_hook_parent(server: u32, parent: u32, read: impl FnOnce(u32) -> Option<(u32, Vec<String>)>) -> bool {
+    if parent == server { return true; }
+    let Some((pid, argv)) = read(parent) else { return false };
+    if pid != server || argv.len() < 3 || !matches!(argv[1].as_str(), "-c" | "-lc")
+        || !matches!(Path::new(&argv[0]).file_name().and_then(|v| v.to_str()),
+            Some("sh" | "bash" | "dash" | "zsh"))
+    {
+        return false;
+    }
+    let Ok(command) = shell_words::split(&argv[2..].join(" ")) else { return false };
+    command.len() == 3 && command[1..] == ["__state", "hook"]
+        && Path::new(&command[0]).file_name().is_some_and(|v| v == "hgs")
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn background_claude_hook(pid: u32) -> bool {
     ancestry(
@@ -302,6 +345,22 @@ fn route_from(record: &mut Value, event: &Value, source: impl Fn(&Value) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn only_a_direct_server_or_its_hook_shell_can_confirm_the_first_prompt() {
+        let accepts = |supervisor, executable: &str, command: &str| {
+            server_hook_parent(12, 14, |_| Some((supervisor,
+                vec![executable.into(), "-c".into(), command.into()])))
+        };
+        assert!(server_hook_parent(12, 12, |_| None));
+        assert!(accepts(12, "/bin/sh", "'/a home/hgs' __state hook"));
+        assert!(!accepts(13, "/bin/sh", "'/a home/hgs' __state hook"));
+        assert!(!accepts(12, "codex-code-mode", "hgs __state hook"));
+        assert!(!accepts(12, "bash", "hgs __state hook && echo another"));
+        assert!(!accepts(12, "sh", "hgs extension provider result --json"));
+        assert!(!server_hook_parent(12, 14, |_| None));
+    }
+
     #[test]
     fn caller_requires_ancestry_to_the_owned_parent() {
         let rows = [

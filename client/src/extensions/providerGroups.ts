@@ -72,9 +72,9 @@ export function parseProviderGroups(value: unknown): ProviderGroups | undefined 
 
 // Discovery bounds the list to four providers. A slot belongs to one visible,
 // uninterrupted activation, even if a provider is removed and re-added mid-read.
-export function trackProviderGroups(ids: () => readonly string[]): () => ReadonlyMap<string, ProviderGroups> {
+export function trackProviderGroups(ids: () => readonly string[], installation?: (id: string) => string | undefined) {
   const [groups, setGroups] = createSignal<ReadonlyMap<string, ProviderGroups>>(new Map());
-  const active = new Map<string, { pending: boolean; deferred: boolean }>();
+  const active = new Map<string, { pending: boolean; deferred: boolean; pin?: string }>();
   let reading = false;
   let timer: ReturnType<typeof setTimeout>;
 
@@ -119,16 +119,22 @@ export function trackProviderGroups(ids: () => readonly string[]): () => Readonl
   createEffect(() => {
     const providers = ids();
     const visible = providers.length > 0 && !pageHidden();
-    for (const id of active.keys()) if (!visible || !providers.includes(id)) active.delete(id);
+    // The local installation can change without a gap in discovery. Its pin
+    // is distinct from the operator's generation in a group projection.
+    for (const [id, slot] of active) {
+      if (!visible || !providers.includes(id) || slot.pin !== installation?.(id)) active.delete(id);
+    }
     setGroups(previous => {
-      const kept = visible ? [...previous].filter(([id]) => providers.includes(id)) : [];
+      const kept = [...previous].filter(([id]) => active.has(id));
       return kept.length === previous.size ? previous : new Map(kept);
     });
     if (!visible) {
       clearTimeout(timer);
       return;
     }
-    for (const id of providers) if (!active.has(id)) active.set(id, { pending: true, deferred: false });
+    for (const id of providers) {
+      if (!active.has(id)) active.set(id, { pending: true, deferred: false, pin: installation?.(id) });
+    }
     if ([...active.values()].some(slot => slot.pending)) void readPending();
   });
   onCleanup(() => {

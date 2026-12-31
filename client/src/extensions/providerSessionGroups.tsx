@@ -20,8 +20,8 @@ const empty: Snapshots = new Map();
 const [snapshots, publish] = createSignal(empty);
 const [focus, setFocus] = createSignal<Focus>();
 
-export function mountProviderGroups(ids: () => readonly string[]) {
-  const groups = trackProviderGroups(ids);
+export function mountProviderGroups(ids: () => readonly string[], installation?: (id: string) => string | undefined) {
+  const groups = trackProviderGroups(ids, installation);
   createEffect(() => publish(groups()));
   createEffect(() => {
     const active = focus();

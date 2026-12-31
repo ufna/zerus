@@ -25,9 +25,9 @@ def _index(rows, limit):
     return result
 
 
-def _members(rows, team, role):
+def _members(rows, team, role, batch):
     roster = _index(rows, 201)  # Up to 200 seats plus the lead.
-    seen, members, lead = set(), [], None
+    seen, members, eligible, lead = set(), [], [], None
     for key, row in sorted(roster.items()):
         if "session" not in row:
             continue
@@ -44,16 +44,21 @@ def _members(rows, team, role):
         if key == team["lead"]:
             _check(row["role"] == "lead")
             lead = session.copy()
-        elif row["role"] == role and type(row["open_work"]) is int and row["open_work"] == 0:
-            members.append(dict(id=key, session=session.copy()))
-    _check(lead is not None and len(members) >= 2)
-    return lead, members
+        elif row["role"] == role:
+            if batch:
+                _check(type(row["open_work"]) is int and row["open_work"] >= 0)
+            member = dict(id=key, session=session.copy())
+            eligible.append(member)
+            if type(row["open_work"]) is int and row["open_work"] == 0:
+                members.append(member)
+    _check(lead is not None and (bool(eligible) if batch else len(members) >= 2))
+    return lead, members, eligible
 
 
-def _nodes(rows, project):
+def _nodes(rows, project, minimum):
     # Native rank order matters. 'waiting' includes Backlog and unobserved
     # tasks. Only the native service can decide when to hand a task out.
-    _check(type(rows) is list and 2 <= len(rows) <= 32)
+    _check(type(rows) is list and minimum <= len(rows) <= 32)
     seen, tasks, nodes = set(), set(), []
     for row in rows:
         key = row["id"]
@@ -78,12 +83,12 @@ def _nodes(rows, project):
                 and "assignee" not in row and "implementer" not in row
                 and "stage" not in row and "stage_of" not in row):
             nodes.append(dict(id=key, task=row["task"].copy()))
-    _check(len(nodes) >= 2)
+    _check(len(nodes) >= minimum)
     return nodes
 
 
-def offer(status, queue):
-    """Read status --bundle and queue --limit 32. The caller must fence the
+def offer(status, queue, *, batch=False):
+    """Read status --bundle and queue --limit 33. The caller must fence the
     revision around both reads and recheck this offer before routing once.
     """
     try:
@@ -101,9 +106,10 @@ def offer(status, queue):
         pipeline = bundle["template"]["default_pipeline"]
         role = _index(bundle["pipelines"], 200)[pipeline]["implementer"]
         _check(role != "lead" and role in _index(bundle["roles"], 200))
-        lead, members = _members(status["members"], team, role)
+        lead, members, roster = _members(status["members"], team, role, batch)
         return dict(team=team["id"], project=team["project"], revision=team["revision"],
                     actor=actor, lead=lead, role=role, pipeline=pipeline,
-                    nodes=_nodes(queue["rows"], team["project"]), members=members)
+                    nodes=_nodes(queue["rows"], team["project"], 0 if batch else 2),
+                    members=members, **(dict(roster=roster) if batch else {}))
     except (KeyError, TypeError) as error:
         raise ValueError("Incomplete lead routing data") from error
