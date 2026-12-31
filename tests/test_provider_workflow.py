@@ -456,6 +456,17 @@ class WorkroomDesktop(unittest.TestCase):
             tab = dict(self.page, surface="tab", selection=member["selection"])
             self.assertEqual(self.display("view", **tab)["view"]["title"], "Workroom / " + member["label"])
 
+        self.click("verify")
+        self.drive(pin, lambda tick: tick["idle"])
+        self.test.wait_for_result("codex", count=6)
+        self.assertEqual([r["id"] for r in self.test.calls if r["op"] == "send"][-2:],
+                         ["verify-1-2", "verify-2-2"])
+        reviewer = members[-1]["launch"]
+        for name, request, _ in self.test.sends[-2:]:
+            self.assertEqual(self.fixture.binding(name)["launch_id"], reviewer)
+            self.assertEqual(self.fixture.cli("receipt", self.test.lookups[request]),
+                             {"active": True, "status": "confirmed", "value": 1})
+        self.assertEqual(str(self.display("view", **self.page)["view"]["rows"]).count("Rechecked"), 2)
         self.click("add", value="Hold for revocation")
         self.click("resume")
         self.drive(pin, lambda tick: (self.fixture.root / "holding").exists())
@@ -472,7 +483,7 @@ class WorkroomDesktop(unittest.TestCase):
         self.assertEqual(self.request("remove", id=package, generation=ended["generation"]), {"providers": []})
         with self.assertRaisesRegex(self.desktop.Failure, "stale"):
             self.request("tick", **pin)
-        self.assertEqual((len(self.test.admissions), len(self.test.sends)), (8, 5))
+        self.assertEqual((len(self.test.admissions), len(self.test.sends)), (10, 7))
         # Revoking access leaves the original agents with their owner. The
         # private profile has no configured account, so all use native Codex.
         for name in {name for name, _, _ in self.test.sends}:

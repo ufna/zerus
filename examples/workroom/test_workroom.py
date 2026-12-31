@@ -1,8 +1,10 @@
 """Contract tests with ordinary Python and synthetic session receipts."""
 
 import copy
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -113,6 +115,75 @@ class TestWorkroom(unittest.TestCase):
             if result["idle"]:
                 return result
         self.fail("No quiescent state")
+
+    def test_shared_folder_and_read_only_final_pass(self):
+        self.owner.votes["review-1-1"] = 0
+        self.start("Write only OAK to oak.txt, no other files",
+                   "Write only PINE to pine.txt, no other files",
+                   "[1,2] Record both words")
+        self.command(self.form("verify"), "refused")
+        self.assertEqual(self.drive()["completed"], 3)
+        for key in ["work-1-1", "work-1-2", "work-2-1"]:
+            self.assertIn("Only edit this task's outputs. Never delete files.", self.owner.requests[key]["text"])
+        self.assertIn("Other files belong here", self.owner.requests["review-1-1"]["text"])
+        # A later write removed an output. Report the failure, do not
+        # silently send the worker back to the shared folder.
+        self.owner.votes["verify-1-3"] = 0
+        before = len(self.owner.requests)
+        ticket = self.perform("verify")
+        self.command(ticket)
+        self.command(self.form("add", "Do more work"), "refused")
+        self.assertEqual(self.drive()["status"], "blocked")
+        self.assertIn("Final check failed", str(self.view()["rows"]))
+        self.assertIn("Prerequisite failed final check", str(self.view()["rows"]))
+        self.assertIn("Rechecked", str(self.view()["rows"]))
+        self.command(self.form("verify"), "refused")
+        self.assertEqual(list(self.owner.requests)[before:], [f"verify-{n}-3" for n in (1, 2, 3)])
+        for request in list(self.owner.requests.values())[before:]:
+            self.assertEqual(request["session"], self.owner.sessions[2])
+            self.assertIn("again now read only", request["text"])
+        self.perform("add", "[3] Publish both")
+        self.perform("resume")
+        self.assertEqual(self.step()["status"], "blocked")
+        self.assertNotIn("work-4-1", self.owner.requests)
+
+    def test_recheck_uses_unique_receipts_across_batches_and_lost_replies(self):
+        self.start("Write OAK")
+        self.drive()
+        self.perform("verify")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+        self.owner.fail_after = "verify-1-1"
+        with self.assertRaises(LostReply):
+            self.step()
+        self.assertEqual(self.drive()["status"], "done")
+        self.command(self.form("verify"), "refused")
+        self.perform("add", "Write PINE")
+        self.perform("resume")
+        self.drive()
+        self.perform("verify")
+        self.perform("pause")
+        self.assertEqual(self.step()["status"], "paused")
+        self.perform("resume")
+        self.assertEqual(self.drive()["status"], "done")
+        self.assertEqual([k for k in self.owner.requests if k.startswith("verify-")],
+                         ["verify-1-1", "verify-1-2", "verify-2-2"])
+
+    def test_final_pass_budget_accounts_for_starts_and_previous_messages(self):
+        self.start(*(["é" * 60] * 42))
+        self.assertEqual(self.drive()["completed"], 42)
+        self.command(self.form("verify"), "refused")
+        self.assertIn("Not enough operations", str(self.view()["rows"]))
+        self.assertEqual(self.step()["completed"], 42)
+        self.assertEqual(len(self.owner.requests), 87)
+
+    def test_final_pass_with_maximum_input_bytes_and_one_correction(self):
+        self.owner.votes["review-41-1"] = 0
+        self.start(*(["é" * 60] * 41))
+        self.assertEqual(self.drive()["completed"], 41)
+        self.perform("verify")
+        self.assertEqual(self.drive()["completed"], 41)
+        self.assertEqual(len(self.owner.requests), 128)
 
     def test_graph_review_correction_and_gate(self):
         self.owner.votes["review-1-1"] = 0
@@ -369,6 +440,8 @@ workroom.native_step(Path(sys.argv[2]), call)
         self.step()
         self.command(self.form("edit", "1 Rewrite"), "refused")
         self.assertEqual(self.drive()["completed"], 64)
+        self.assertTrue(all(len(r["text"].encode()) <= 256
+                            for r in self.owner.requests.values() if r["op"] == "send"))
         self.assertLess(sum(p.stat().st_size for p in self.path.parent.iterdir()), 16 * 1024**2)
 
 
