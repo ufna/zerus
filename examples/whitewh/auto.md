@@ -96,7 +96,11 @@ checkout and directory identity. Other assignments can use other computers.
   their ordinary file permissions. An unrelated change outside both lists
   is outside the check.
 * This attempt keeps its reviewed assignment. A return holds it for
-  inspection. To recover a lost context reply, repeat the identical
+  inspection. An authorized correction waits for a new file review.
+  Preserve prior work and review the current checkout. Prepare a clean
+  set of outputs and repeat the plan with the new attempt number and
+  `--prior` before dispatch. The old approval cannot start the correction.
+* To recover a lost context reply, repeat the identical
   `watch` command with the original approval while valid. The operator
   asks about the recorded input before considering new work. Changing the
   plan, files or deadline can stop the run. Inspect any reserved requests

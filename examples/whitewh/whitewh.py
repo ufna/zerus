@@ -123,7 +123,7 @@ def reader(path):
 
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402):
+    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
@@ -147,6 +147,13 @@ def enable_v3(db):
     version = checkpoint_version(db)
     if version < 300:
         db.execute(f"PRAGMA user_version={300 + version % 100}")
+
+
+def enable_v5(db):
+    """Keep earlier programs from ignoring delegation, output rules or correction policy."""
+    version = checkpoint_version(db)
+    if version < 500:
+        db.execute(f"PRAGMA user_version={500 + version % 100}")
 
 
 @contextmanager
@@ -222,6 +229,65 @@ def valid_targets(targets):
             all(map(valid_id, targets)) and len(set(targets)) == TARGET_COUNT)
 
 
+def advisory_path(name):
+    """Classify a declaration lexically. No access to the member's filesystem."""
+    if name.startswith("lore:"):
+        require(re.fullmatch(r"lore:[A-Za-z0-9][A-Za-z0-9_-]*", name))
+        return False
+    if name == ".":
+        return True
+    parts = name.split("/")
+    require(all(re.fullmatch(r"[A-Za-z0-9_.@+-]+", part) and not part.endswith(".")
+                and part.lower() != ".git" for part in parts))
+    if "." in parts[-1][1:]:
+        return False
+    if len(parts) == 1:
+        return name not in ("AUTHORS", "COPYING", "Containerfile", "DEV_VERSION", "Dockerfile",
+                            "LICENSE", "Makefile", "VERSION", "hgs")
+    return len(parts) == 2 and parts[0] in ("client", "crates", "mobile", "packaging", "services", "tray")
+
+
+def set_output(p, task, value):
+    if value.startswith("paths "):
+        names = value[6:].split(",")
+        require(1 <= len(names) <= 8 and len(set(names)) == len(names))
+        paths, advisory = [], []
+        for name in names:
+            (advisory if advisory_path(name) else paths).append(name)
+        enable_v5(p.db)
+        task.update(output="", paths=paths, advisory=advisory)
+    else:
+        label = "" if value == "-" else value.removeprefix("exact ")
+        require(not label or plain(label))
+        task.pop("paths", None)
+        task.pop("advisory", None)
+        task["output"] = label
+
+
+def claims(task):
+    # An existing output is always an opaque name, even if it starts with "paths ".
+    return (task["output"],) if task["output"] else task.get("paths", ())
+
+
+def overlap(first, second):
+    for a in claims(first):
+        for b in claims(second):
+            if a == b:
+                return a
+            if "paths" in first and "paths" in second:
+                parent, child = (a, b) if len(a) < len(b) else (b, a)
+                if child.startswith(parent + "/"):
+                    return parent
+    return ""
+
+
+def output_label(task):
+    if "paths" not in task:
+        return task["output"]
+    locked = "Paths " + ", ".join(task["paths"]) if task["paths"] else "None"
+    return locked + ("  /  Advisory only " + ", ".join(task["advisory"]) if task["advisory"] else "")
+
+
 class Project:
     """Load the bounded plan and at most one unresolved operation per slot."""
 
@@ -246,6 +312,14 @@ class Project:
         last = self.phase(latest_plan(self.meta))
         if "auto" in last and not self.automatic():
             del last["auto"]
+        # A pause or scope edit permanently withdraws a pending delegation.
+        # A submitted message still needs its exact receipt.
+        for item in self.meta.get("inbox", []):
+            if (item.get("escalation") and item["state"] in ("queued", "starting", "running")
+                    and not escalation_current(self, item)):
+                item["reason"] = "Delegation withdrawn. Check the task before retrying."
+                if item["state"] == "queued":
+                    item["state"] = "deferred"
         for number, task in self.tasks.items():
             value = encode(task)
             if value != self.saved.get(number):
@@ -439,11 +513,37 @@ class Project:
 
     def authors_to_exclude(self, task):
         """A reassignment must never qualify an earlier author to check the same work."""
-        return self.previous_authors(task) | {task["owner"]}
+        slots = self.previous_authors(task) | {task["owner"]}
+        for n in task.get("children", ()):
+            child = self.tasks[n]
+            slots |= self.previous_authors(child) | {child["owner"]}
+        return slots
+
+    def delegation_issue(self, task):
+        if "parent" in task:
+            parent = self.tasks[task["parent"]]
+            if task["n"] not in parent.get("children", ()) or (
+                    task["state"] != "accepted" and task["sublead"] != parent["owner"]):
+                return "Restore the sub-team lead or release the group"
+            if "lead" not in self.stages(task) or task["routes"][2] not in (0, task["sublead"]):
+                return f"Sub-team work needs a Lead stage assigned to slot {task['sublead']}"
+            if task["owner"] in {executor(parent, k) for k in self.stages(parent) if k in CHECKS}:
+                return "An author of sub-team work cannot check the parent task"
+        elif "children" in task:
+            for n in task["children"]:
+                child = self.tasks[n]
+                if (n not in task["deps"] or child.get("parent") != task["n"] or task["phase"] != child["phase"]
+                        or child["state"] != "accepted" and task["owner"] != child.get("sublead")):
+                    return f"Restore dependency #{n} and its sub-team lead or release the group"
+                if task["owner"] in self.authors_to_exclude(child):
+                    return f"Choose a sub-team lead who did not write #{n}"
+        return ""
 
     def issue(self, task):
         if task["owner"] not in SLOTS:
             return "Choose an approved author slot"
+        if problem := self.delegation_issue(task):
+            return problem
         if task.get("work_role") and task["owner"] not in self.authors(task):
             return "Choose a worker from the " + task["work_role"] + " role"
         for kind in self.stages(task):
@@ -492,6 +592,8 @@ class Project:
     def wait(self, task):
         if self.draft(task):
             return "Draft"
+        if task.get("renew_baseline"):
+            return "Review files for the new attempt"
         if self.phase(task["phase"])["barrier"]:
             for n in range(1, task["phase"]):
                 if not self.phase(n)["released"] or any(t["state"] != "accepted" for t in self.rows(n)):
@@ -499,16 +601,18 @@ class Project:
         for n in task["deps"]:
             if self.tasks[n]["state"] != "accepted":
                 return f"Wait for #{n}"
-        if task["output"]:
+        if claims(task):
             for other in self.tasks.values():
-                if other == task or other["output"] != task["output"] or other["state"] == "accepted":
+                if other["n"] == task["n"] or other["state"] == "accepted" or not claims(other):
                     continue
                 # Waiting before the first Work reservation takes no output
                 # lock, even on failure or retry. A member who has already
                 # received work keeps theirs until acceptance.
                 if (other["state"] not in ("queued", "parked", "held") or other["index"]
                         or self.previous_authors(other)):
-                    return f"Output held by #{other['n']}"
+                    if path := overlap(task, other):
+                        detail = " / " + path if "paths" in task or "paths" in other else ""
+                        return f"Output held by #{other['n']}" + detail
         return ""
 
     def label(self, task):
@@ -516,7 +620,7 @@ class Project:
         if state == "accepted":
             return "Accepted"
         if state == "held":
-            return "Held"
+            return "Awaiting Lead" if escalating(self, task) else "Held"
         if state == "parked":
             return "Waiting / " + task["park"]["kind"]
         if state == "starting":
@@ -566,6 +670,8 @@ class Project:
 
     def alternatives(self, t, manual=False):
         owner = t["owner"]
+        if "children" in t or "parent" in t:
+            return []
         if ("baseline" in t or "may_wait" in t or owner not in WORKERS or owner != t.get("automatic_slot") or t["state"] != "queued" or
                 t["index"] or t["ordinal"] != 1 or "run" in t or self.issue(t) or
                 (not manual and (any(t["routes"]) or self.phase(t["phase"]).get("balance") is not True))):
@@ -592,7 +698,8 @@ class Project:
     def report(self):
         m = self.meta
         completed = sum(t["state"] == "accepted" for t in self.tasks.values())
-        held = [t["n"] for t in self.tasks.values() if t["state"] == "held"]
+        held = [t["n"] for t in self.tasks.values() if t.get("renew_baseline") or
+                t["state"] == "held" and not escalating(self, t)]
         parked = [t for t in self.tasks.values() if t["state"] == "parked"]
         missing = [k for k, row in self.pending.items() if row["state"] == "missing"]
         active = any(not self.draft(t) and t["state"] != "accepted" for t in self.tasks.values())
@@ -636,6 +743,8 @@ def executor(task, kind, count=TARGET_COUNT):
         return 0
     if kind in ("work", "verify"):
         return task["owner"]
+    if kind == "lead" and "sublead" in task:
+        return task["sublead"]
     i = CHECKS.index(kind)
     owner = task["owner"]
     # Test on the next worker in roster order. With only one worker,
@@ -678,7 +787,7 @@ def wait_for(p, task, value, member):
         # Edges only point backward within released phases. Never introduce
         # a dependency from a participant who could hold an output lock.
         other = p.tasks[positive(arg, task["n"] - 1)]
-        require(not task["output"] and not p.draft(other) and other["state"] != "accepted"
+        require(not claims(task) and not p.draft(other) and other["state"] != "accepted"
                 and other["phase"] <= task["phase"])
         rule = dict(kind="task", task=other["n"])
     else:
@@ -725,6 +834,11 @@ def prompt(task, kind):
             "work": "Edit only", "review": "Read only. Review only", "test": "No edits. Test only",
             "lead": "Read only. Decide on", "verify": "Read only. Check",
         }[kind] + f" {prior['outputs']}. Prior edits at approval in {prior['prior']}. Preserve them."
+    if "children" in task and kind == "work":
+        group = ",".join(map(str, task["children"]))
+        instruction = f"No edits. Summarize {group}."
+    elif "parent" in task and kind == "lead" and not prior:
+        instruction = f"Read only. Decide for #{task['parent']}."
     findings = "" if kind == "work" else ", 3 gaps, 4 tests, 5 scope"
     if "may_wait" in task:
         findings += ", 6 wait for " + describe_wait(task["may_wait"])
@@ -751,7 +865,8 @@ def finish(p, task, state, reason):
 
 def retry(task, note):
     require(len(note.encode()) <= 32)
-    task.pop("baseline", None)
+    if task.pop("baseline", None):
+        task["renew_baseline"] = True
     task.pop("continuation", None)
     task.update(ordinal=task["ordinal"] + 1, index=0, state="queued", note=note, reason="")
 
@@ -776,6 +891,8 @@ def advance(p, run, result):
             retry(task, finding)
         else:
             finish(p, task, "held", finding.capitalize() + " at the attempt limit")
+            if task.get("escalate") is True and kind in ("review", "test"):
+                escalate(p, task)
     else:
         reason = {0: "Failed", 2: "Blocked"}.get(result, "Unexpected result")
         finish(p, task, "held", f"{reason} at {kind}")
@@ -794,6 +911,11 @@ def reserve(p, task, kind, slot):
         item = queued_letter(m) if kind == "consult" else m["proposal"]
         if kind == "consult":
             ordinal = item["id"]
+            if item.get("escalation"):
+                plan = correction(p, item["task"], consult=False) if escalation_current(p, item) else None
+                if not plan or item["wire"] != plan[0]:
+                    item.update(state="deferred", reason="Delegation changed or unavailable. Inspect the held task.")
+                    return
     key = f"{kind}-{n}-{ordinal}"
     request, ticket = None, None
     if kind in GATES:
@@ -941,6 +1063,8 @@ def settle(p, run, reply):
         advance(p, run, result)
     elif run["kind"] == "consult":
         answer_letter(item, value if valid else -1)
+        if item.get("escalation"):
+            settle_escalation(p, item, run)
         end_run(p, run, "confirmed" if item.get("choice") else "declined", value if valid else "invalid")
         if item.get("auto") and item["auto"] == p.automatic() and item["kind"] == "add":
             # Only this new numeric answer gets a chance to auto-accept.
@@ -1023,12 +1147,14 @@ def baseline(p, value):
     task = p.tasks.get(int(number))
     if (not task or p.draft(task) or task["state"] != "queued" or task["index"]
             or task["ordinal"] != int(attempt) or task.get("baseline") or "may_wait" in task or "continuation" in task
+            or "children" in task
             or p.meta["paused"] or p.meta["error"] or "build" not in p.stages(task)):
         return "stale"
     names = outputs.split(",") + prior.split(",")
     require(len(names) <= 16 and len(set(names)) == len(names)
             and all(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", part)
                     for name in names for part in name.split("/")))
+    task.pop("renew_baseline", None)
     task["baseline"] = dict(attempt=int(attempt), scope=scope, outputs=outputs, prior=prior)
     for kind in p.stages(task):
         if kind not in GATES:
@@ -1285,6 +1411,80 @@ def proposal_scope(p, task):
     return hashlib.sha256(encode(data).encode()).hexdigest()
 
 
+def escalating(p, task):
+    return any(item.get("escalation") and item["task"]["n"] == task["n"]
+               and item["state"] in ("queued", "starting", "running") for item in p.meta.get("inbox", []))
+
+
+def escalation_current(p, item):
+    task = item["task"]
+    return ("reason" not in item and not p.meta["paused"] and not p.meta["error"]
+            and task == p.tasks.get(task["n"]) and item["scope"] == proposal_scope(p, task))
+
+
+def correction(p, task, consult):
+    """Only a continuous series of independent returns may reach the Lead."""
+    m, n, limit = p.meta, task["n"], task["rounds"]
+    if (task.get("escalate") is not True or task["state"] != "held" or p.draft(task)
+            or not 1 <= limit <= 5 or task["ordinal"] != limit or "baseline" in task
+            or m["paused"] or m["error"] or 1 in m["unavailable"] or 1 in p.authors_to_exclude(task)
+            or executor(task, "lead") != 1 or p.issue(task)
+            or any(row["state"] == "missing" for row in p.pending.values())):
+        return
+    rows = p.db.execute("""SELECT s.id,s.ordinal,s.kind,s.slot,s.result,a.state FROM stage_run s
+                           JOIN attempt a ON (s.task=a.task AND s.ordinal=a.ordinal)
+                           WHERE s.task=? AND s.state='failed' ORDER BY s.ordinal LIMIT 6""", (n,)).fetchall()
+    if len(rows) != limit or rows[-1]["id"] != task["run"]:
+        return
+    trail = []
+    for attempt, (_, ordinal, kind, slot, result, state) in enumerate(rows, 1):
+        choice = {"0": "fail", "3": "gaps", "4": "failures", "5": "scope"}.get(result)
+        if (ordinal != attempt or kind not in ("review", "test") or not choice
+                or state != ("held" if attempt == limit else "returned")
+                or slot != executor(task, kind) or slot == 1 or slot in p.authors_to_exclude(task)):
+            return
+        trail.append(kind + " " + choice)
+    candidate = task.copy()
+    retry(candidate, kind + " " + FINDINGS.get(int(result), "declined"))
+    if m["effects"] + p.estimate([candidate], consult=consult, phase_number=task["phase"]) > EFFECTS:
+        return
+    criteria = " / " + task["criteria"] if task["criteria"] else ""
+    wire = (f"Lead #{n} A{limit}. Read only. {task['text']}{criteria}. {', '.join(trail)}. "
+            "Report 1 retry once, 0 hold.")
+    if len(wire.encode()) <= 256:
+        return wire, candidate
+
+
+def escalate(p, task):
+    # Reuse the bounded Lead inbox. The held attempt keeps its output lock
+    # and failed verdict. No task stage or gate can be satisfied by this reply.
+    inbox = p.meta.get("inbox", [])
+    if len(inbox) < INBOX_LIMIT and (plan := correction(p, task, consult=True)):
+        item = dict(id=len(inbox) + 1, kind="retry", escalation=True, task=task.copy(),
+                    scope=proposal_scope(p, task), released=True, wire=plan[0], state="queued", created=now())
+        p.meta.setdefault("inbox", []).append(item)
+
+
+def settle_escalation(p, item, run):
+    # Consume this answer once, even if the scope or available budget changed.
+    # An obsolete delegation must never turn into an ordinary ready proposal.
+    if item["state"] != "ready":
+        if item["state"] == "deferred":
+            item["choice"] = "Hold for the owner"
+        return
+    item.update(state="deferred", decision=p.meta["revision"] + 1)
+    task = item["task"]
+    if escalation_current(p, item) and (plan := correction(p, task, consult=False)):
+        wire, candidate = plan
+        key = f"consult-0-{item['id']}"
+        if (run["slot"] == 1 and run["id"] == key and item["wire"] == wire and
+                json.loads(run["request"]) == dict(op="send", id=key, session=p.meta["sessions"]["1"], text=wire)):
+            p.tasks[task["n"]] = candidate
+            item.update(state="applied", automatic=True)
+            return
+    item["reason"] = "Delegation changed or unavailable. Inspect the held task."
+
+
 def consult(p, kind, value):
     """Queue exactly one owner-requested message. Replies can only select a displayed option."""
     require(can_consult(p))
@@ -1347,7 +1547,7 @@ def answer_letter(item, result):
 
 def proposed_change(p, item):
     """Rebuild the exact proposed change both for display and on explicit approval."""
-    if item["state"] != "ready":
+    if item["state"] != "ready" or item.get("escalation"):
         return
     task = item["task"]
     m, number, kind = p.meta, task["n"], item["kind"]
@@ -1385,6 +1585,8 @@ def proposed_change(p, item):
 def allow_change(p, item):
     candidate = proposed_change(p, item)
     require(candidate)
+    if candidate.get("renew_baseline"):
+        enable_v5(p.db)
     if item["kind"] == "add":
         candidate["created"] = p.meta["revision"] + 1
         if item["released"]:
@@ -1502,7 +1704,7 @@ class Page:
             note = f"Wave {waves[t['n']]}  " if waves else ""
             priority = "Urgent  /  " if t.get("urgent") else ""
             self.row(f"{note}#{t['n']}  {priority}{self.p.role(t['owner'])}  {self.p.label(t)}",
-                     f"{deps}{t['text']}  /  {t['pipeline']}")
+                     f"{deps}{t['text']}  /  {t['pipeline']}" + ("  /  Lead retry" if t.get("escalate") else ""))
         if tasks:
             self.view["graph"] = graph(tasks)
 
@@ -1871,8 +2073,13 @@ def templates(ui):
             data = []
             for t in tasks:
                 item = {key: t[key] for key in ("text", "criteria", "pipeline", "owner", "routes",
-                                                "minutes", "rounds", "output", "stage_roles", "work_role")
+                                                "minutes", "rounds", "output", "paths", "advisory",
+                                                "stage_roles", "work_role", "sublead")
                         if key in t}
+                if "children" in t:
+                    item["children"] = [local[n] for n in t["children"]]
+                if "parent" in t:
+                    item["parent"] = local[t["parent"]]
                 data.append(dict(item, deps=[local[n] for n in t["deps"]]))
             library[value] = data
         ui.action("save", "Save selected phase", save, "Template name, up to 32 characters")
@@ -1885,6 +2092,16 @@ def templates(ui):
                 task = p.add(item["text"], literal=True)
                 task.update(item)
                 task["deps"] = [base + n for n in item["deps"]]
+                if "children" in item:
+                    task["children"] = [base + n for n in item["children"]]
+                if "parent" in item:
+                    task["parent"] = base + item["parent"]
+            for task in p.rows():
+                if "parent" in task:
+                    replacement = p.tasks[task["parent"]]["owner"]
+                    if task["routes"][2] == task["sublead"]:
+                        task["routes"] = [*task["routes"][:2], replacement]
+                    task["sublead"] = replacement
             p.goto("home")
         ui.action("apply", "Create phase from template", apply, "Template name")
     ui.action("designer", "Designer")
@@ -1951,8 +2168,9 @@ def record(ui):
 
 def editable_assignment(p, task):
     return ((task["state"] == "held" or
-             (not {"baseline", "may_wait", "continuation"}.intersection(task)
+             (not {"baseline", "may_wait", "continuation", "renew_baseline"}.intersection(task)
               and task["state"] == "queued" and task["index"] == 0))
+            and not escalating(p, task)
             and not any(run["task"] == task["n"] for run in p.pending.values()))
 
 
@@ -1983,10 +2201,14 @@ def full_task(ui):
         acceptance += f". Only {prior['outputs']}. Pre-existing edits in {prior['prior']}."
     ui.row("Acceptance", acceptance)
     ui.row("Depends on", numbers(t["deps"]))
-    ui.row("Pipeline", t["pipeline"] + "  /  " + flow(p.stages(t)[1:]))
-    ui.row("Assignment", "  →  ".join(route(p, t, k) for k in p.stages(t)))
+    ui.row("Pipeline", t["pipeline"] + "  /  " + flow(p.stages(t)[1:])
+           + ("  /  Lead may request one extra correction" if t.get("escalate") else ""))
+    role = ("Sub-team lead  /  " if "children" in t else
+            f"Sub-team for #{t['parent']}  /  " if "parent" in t else "")
+    ui.row("Assignment", role + "  →  ".join(route(p, t, k) for k in p.stages(t)))
+    output = output_label(t)
     ui.row("Plan", f"{t['minutes']} minutes  /  Attempt {t['ordinal']}  /  Automatic limit {t['rounds']}"
-           + ("  /  Output lock " + t["output"] if t["output"] else ""))
+           + ("  /  Output lock " + output if output else ""))
     if t.get("urgent"):
         ui.row("Priority", "Urgent. Dependencies, output locks and required checks still apply.")
     if "admitted" in t:
@@ -2041,11 +2263,14 @@ def full_task(ui):
     if editable_assignment(p, t):
         offer_assignment(ui, t)
         ui.action("settings", "Task settings")
-    if state == "held" and not issue and t["ordinal"] < 10 and not m["error"]:
+    if state == "held" and not issue and t["ordinal"] < 10 and not m["error"] and editable_assignment(p, t):
         def restart(value):
             retry(t, value)
+            if t.get("renew_baseline"):
+                enable_v5(p.db)
             p.goto("task")
-        ui.action("retry", "Authorize a new attempt", restart, "Correction for the worker, up to 32 UTF-8 bytes")
+        label = "Retry after a new file review" if "baseline" in t else "Authorize a new attempt"
+        ui.action("retry", label, restart, "Correction for the worker, up to 32 UTF-8 bytes")
     if state == "gate":
         ui.action("waiting", "Review gate")
     if state == "parked":
@@ -2056,6 +2281,7 @@ def full_task(ui):
         if state == "queued":
             ui.action("disarm", "Remove wait option", lambda: t.pop("may_wait"))
     elif (not draft and state == "queued" and "baseline" not in t and "continuation" not in t
+          and not t.get("renew_baseline")
           and not issue and not m["error"] and t["index"] <= 1
           and p.stages(t)[t["index"]] in ("work", "review")):
         example = "after SECONDS, task NUMBER, or external LABEL"
@@ -2069,34 +2295,65 @@ def full_task(ui):
     ui.home()
 
 
+def repair_route(p, t):
+    return t.get("sublead") in p.meta["unavailable"] and unstarted(t)
+
+
 def settings(ui):
     p, m = ui.p, ui.m
     t = p.tasks[m["focus"]]
     ui.row(f"Task #{t['n']}", t["text"])
     ui.row("Assigned slots", "  /  ".join(route(p, t, k) for k in p.stages(t)))
     ui.row("Review, test and lead", "Use 0 for automatic assignment. No current or earlier author can run an independent check.")
-    ui.row("Output", t["output"] or "No lock. Equal output names serialize tasks until acceptance.")
+    ui.row("Output", output_label(t) or "No lock")
+    if t.get("advisory"):
+        ui.row("Advisory only", "Whole areas never block another task. Name a file or a narrower module to protect it.")
+    if claims(t):
+        shared = [n for n, other in p.tasks.items() if n != t["n"] and other["state"] != "accepted"
+                  and overlap(t, other)]
+        if shared:
+            ui.row("Shared outputs", "First writer holds until acceptance. Add dependencies to set the order. "
+                   + numbers(shared[:8]) + (f" and {len(shared) - 8} more" if len(shared) > 8 else ""))
     ui.row("Plan", f"{t['minutes']} minutes, {t['rounds']} attempts")
     if editable_assignment(p, t):
         def editor():
             enable_extended(p.db)
             p.goto("routing")
         ui.action("routing", "Choose members and roles", editor)
-    if editable_assignment(p, t) and (p.draft(t) or t["state"] == "held"):
+    if editable_assignment(p, t) and (p.draft(t) or t["state"] == "held" or repair_route(p, t)):
         def roles(value):
             fields = value.split(" ")
             require(len(fields) == len(CHECKS))
             t["routes"] = [positive(item, TARGET_COUNT) if item != "0" else 0 for item in fields]
+            if "sublead" in t:
+                require(t["routes"][2] in (0, t["sublead"]))
             if not p.draft(t):
                 require(all(executor(t, k) not in p.authors_to_exclude(t) for k in p.stages(t) if k in CHECKS))
             t.pop("stage_roles", None)
         ui.action("routes", "Set stage slots", roles, f"Review, test and lead, e.g. {TARGET_COUNT} 0 1")
     if p.draft(t):
         ui.action("minutes", "Estimate", lambda v: t.update(minutes=positive(v, 1440)), "Minutes from 1 to 1440")
-        ui.action("rounds", "Set attempt limit", lambda v: t.update(rounds=positive(v, 5)), "Attempts, 1 to 5")
-        ui.action("output", "Set output lock", lambda v: t.update(output="" if v == "-" else v),
-                  "Exact shared resource name or - to clear")
-        if t["n"] == len(p.tasks) and t["phase"] == latest_plan(m):
+
+        def attempts(value):
+            match = re.fullmatch("([1-5])( lead)?", value)
+            require(match)
+            t["rounds"] = int(match[1])
+            if match[2]:
+                enable_v5(p.db)
+                t["escalate"] = True
+            else:
+                t.pop("escalate", None)
+
+        policy = "Slot 1 may request one extra correction" if t.get("escalate") else "Hold for you"
+        ui.row("At the review limit", policy + ". Only independent Review or Test returns qualify. "
+               "Every required stage runs again.")
+        ui.action("rounds", "Set attempt limit", attempts,
+                  "1 to 5 for a hold, or e.g. 2 lead for one extra correction at the Lead's choice")
+        ui.row("Output rules", "Use one exact name or paths with up to 8 files or modules, separated by commas. "
+               "Paths include descendants. Top-level folders are advisory.")
+        ui.action("output", "Set output lock", lambda v: set_output(p, t, v),
+                  "Exact name, paths src/api,docs/api.md or - to clear")
+        if t["n"] == len(p.tasks) and t["phase"] == latest_plan(m) and "children" not in t:
             def remove(value):
                 require(value == str(t["n"]))
                 p.db.execute("DELETE FROM task WHERE number=?", (t["n"],))
@@ -2124,10 +2381,12 @@ def routing(ui):
     for i in ui.window(SLOTS, 8):
         slot_row(ui, i)
 
+    if "parent" in task or "children" in task or (p.draft(task) and task["deps"]):
+        ui.action("subteam", "Sub-team", lambda: show_subteam(p))
     if editable_assignment(p, task):
         offer_assignment(ui, task)
-        if p.draft(task) or task["state"] == "held":
-            if m.get("pools") or task.get("work_role"):
+        if p.draft(task) or task["state"] == "held" or repair_route(p, task):
+            if (m.get("pools") or task.get("work_role")) and not repair_route(p, task):
                 ui.action("work-role", "Assign by role", lambda value: p.staff(task, value),
                           "Role with worker slots, or - to choose from all workers")
             if checks:
@@ -2144,6 +2403,8 @@ def routing(ui):
                         slot = positive(choice, TARGET_COUNT)
                     require(slot not in p.authors_to_exclude(task) and slot not in m["unavailable"])
                     index = CHECKS.index(kind)
+                    if kind == "lead" and "sublead" in task:
+                        require(slot in (0, task["sublead"]))
                     task["routes"][index] = slot
                     task.setdefault("stage_roles", ["", "", ""])[index] = name
                 ui.action("stage", "Route a check", stage,
@@ -2159,6 +2420,97 @@ def routing(ui):
                 task.pop("automatic_slot", None)
             ui.action("move", "Rebalance this task", move, "Pin a free team slot. Check account and folder access.")
     ui.action("settings", "Task settings")
+    ui.home()
+
+
+def show_subteam(p):
+    enable_v5(p.db)
+    p.goto("subteam")
+
+
+def replaceable_lead(p, parent, children):
+    group = [parent, *children]
+    return (not p.draft(parent) and parent["owner"] in p.meta["unavailable"]
+            and parent["state"] in ("held", "queued") and not parent["index"]
+            and not p.meta["error"] and not p.pending and not p.meta["gate"]
+            and all(t["state"] in ("held", "accepted") and not escalating(p, t) or
+                    t["state"] == "queued" and not {"may_wait", "baseline", "renew_baseline"}.intersection(t)
+                    for t in group))
+
+
+def replace_lead(p, parent, children, value):
+    require(replaceable_lead(p, parent, children))
+    old, new = parent["owner"], positive(value, TARGET_COUNT)
+    require(new not in p.meta["unavailable"] and len(parent.get("former_leads", ())) < TARGET_COUNT)
+    parent["owner"] = new
+    parent.setdefault("former_leads", []).append(old)
+    for t in children:
+        # A previous Lead verdict remains attributed to its original sender.
+        if t["state"] == "accepted":
+            continue
+        require(t["sublead"] == old)
+        t["sublead"] = new
+        if t["routes"][2] == old:
+            t["routes"][2] = new
+        require(not p.issue(t))
+    require(not p.issue(parent))
+
+
+def subteam(ui):
+    p = ui.p
+    focus = p.tasks[ui.m["focus"]]
+    parent = p.tasks[focus.get("parent", focus["n"])]
+    lead = parent["owner"]
+    linked = "children" in parent
+    ids = parent.get("children", parent["deps"])
+    children = [p.tasks[n] for n in ids]
+    ui.row(f"Parent #{parent['n']}", parent["text"])
+    ui.row(f"Sub-team lead / slot {lead}", "Decides the Lead stage on each child, then summarizes accepted work "
+           "in the parent session. Parent checks still apply.")
+    if linked:
+        passed = sum(t["state"] == "accepted" for t in children)
+        ui.row("Sub-team progress", f"{passed} of {len(ids)} accepted. Parent / {p.label(parent)}")
+    else:
+        ui.row("Choose child tasks", "Use direct dependencies from this draft with a Lead stage. "
+               "Keep authors separate from their lead and the parent's reviewers.")
+    ui.view["graph"] = graph(children + [parent])
+    for t in children:
+        assigned = f"  /  Lead {t['sublead']}" if "sublead" in t else ""
+        ui.row(f"#{t['n']}  /  Slot {t['owner']}  /  {t['pipeline']}" + assigned, p.label(t) + "  /  " + t["text"])
+    if linked and not p.draft(parent) and lead in ui.m["unavailable"]:
+        if replaceable_lead(p, parent, children):
+            ui.row("Lead unavailable", "Choose another approved slot for unfinished child decisions and the summary. "
+                   "Accepted decisions stay with their original lead. Retry held work separately.")
+            ui.action("replace", f"Replace unavailable lead {lead}",
+                      lambda value: replace_lead(p, parent, children, value),
+                      f"Slot 1 to {TARGET_COUNT}. Keep child authors and parent reviewers independent.")
+        else:
+            ui.row("Lead unavailable", "Inspect pending work and gates first. No in-flight request can be reassigned.")
+    elif parent.get("former_leads"):
+        ui.row("Earlier leads", slot_list(parent["former_leads"]))
+    if p.draft(parent):
+        if linked:
+            def detach():
+                for t in children:
+                    del t["parent"], t["sublead"]
+                del parent["children"]
+                p.goto("task")
+            ui.action("detach", "Restore draft routes and keep tasks", detach)
+        else:
+            def delegate(value):
+                group = p.dependencies(parent, value)
+                require(group and set(group) <= set(ids))
+                parent["children"] = group
+                for n in group:
+                    t = p.tasks[n]
+                    require(t["phase"] == parent["phase"] and "parent" not in t and "children" not in t)
+                    t.update(parent=parent["n"], sublead=lead)
+                    require(not p.issue(t))
+                require(not p.issue(parent))
+            ui.action("delegate", f"Route child decisions to slot {lead}", delegate,
+                      "Dependency numbers, e.g. 1,2. Replaces default Lead routes. Runs only after phase approval.")
+    ui.open()
+    ui.action("task", "Back to task")
     ui.home()
 
 
@@ -2250,6 +2602,8 @@ def history(ui):
         ui.action("prev", "Earlier runs", lambda: m.update(page=m["page"] - 1))
     if len(rows) > PAGE:
         ui.action("next", "Later runs", lambda: m.update(page=m["page"] + 1))
+    if "children" in task or "parent" in task:
+        ui.action("subteam", "Sub-team", lambda: show_subteam(p))
     ui.action("task", "Back to task")
     ui.home()
 
@@ -2316,6 +2670,9 @@ def inbox(ui):
     automatic = p.automatic(selected=True)
     approval = ("Auto-accept ON for new validated task additions. Other changes need your approval." if automatic
                 else "Only you can approve a proposed change. Paused teams keep new messages queued.")
+    if any(item.get("escalation") for item in items):
+        approval = "A delegated retry can start one correction. " + ("Validated additions can start immediately."
+                    if automatic else "Other proposals need your approval.")
     ui.row("Messages", "Each request goes to slot 1. The Lead replies with one number. " + approval)
     if can_consult(p):
         def ask(kind, value):
@@ -2383,7 +2740,8 @@ def letter(ui):
             elif kind == "pipeline":
                 decision = "Change draft pipeline"
             else:
-                decision = f"Authorize attempt {candidate['ordinal']}"
+                decision = (f"Queue attempt {candidate['ordinal']} for file review" if candidate.get("renew_baseline")
+                            else f"Authorize attempt {candidate['ordinal']}")
                 ui.row("Correction", candidate["note"])
             ui.row("Author", f"Slot {candidate['owner']}  /  {p.role(candidate['owner'])}")
             ui.row("Pipeline", f"{candidate['pipeline']}  /  {candidate['rounds']} automatic attempts")
@@ -2400,6 +2758,8 @@ def letter(ui):
         ui.action("ack", "Mark read", lambda: item.update(state="read", decision=m["revision"] + 1))
     elif state in ("queued", "starting", "running"):
         ui.row("Pending", "The original receipt determines the result. Unconfirmed messages are never sent again.")
+        if item.get("escalation") and "reason" not in item:
+            ui.row("Delegated correction", "A retry starts again at Work. Pause assignments to withdraw this delegation.")
         if item.get("auto") and item["auto"] == p.automatic():
             ui.row("Auto-accept ON", "A validated addition can begin on the Lead's reply. Turn off in Phases.")
     ui.action("inbox", "Lead inbox")
@@ -2520,8 +2880,9 @@ def waiting(ui):
             ui.row("Review", "Check the work and the self-check before deciding.")
             ui.action("accept", "Accept this step", lambda: resolve_gate(p, True, "Owner accepted"))
             ui.action("return", "Return for correction", lambda: resolve_gate(p, False, "Owner returned"))
-    for t in ui.window([t for t in p.tasks.values() if t["state"] == "held"], 4):
-        ui.row(f"Held #{t['n']}", t["reason"])
+    for t in ui.window([t for t in p.tasks.values() if t.get("renew_baseline") or
+                        t["state"] == "held" and not escalating(p, t)], 4):
+        ui.row(f"Held #{t['n']}", "Review new file scope with the operator" if t.get("renew_baseline") else t["reason"])
     ui.open()
     ui.action("phases", "Phases")
     ui.action("workflow", "Workflow")
@@ -2680,7 +3041,7 @@ PAGES = {
     "session": ("Session Workflow", session), "templates": ("Templates", templates),
     "prior": ("Previous team", prior), "record": ("Previous work", record),
     "task": ("Task", full_task), "settings": ("Task settings", settings), "links": ("Dependencies", links),
-    "routing": ("Member routing", routing),
+    "routing": ("Member routing", routing), "subteam": ("Sub-team", subteam),
     "preview": ("Preview", preview), "history": ("Attempts", history), "workflow": ("Workflow", workflow),
     "waiting": ("Waiting for you", waiting), "board": ("Board", board), "layers": ("Layers", board),
     "profile": ("Profile", profile), "builds": ("Tests and builds", builds),

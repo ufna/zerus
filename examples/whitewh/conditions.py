@@ -89,7 +89,7 @@ def _review(host, task, until, target):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (401, 402), "wrong_schema")
+        _require(db.execute("PRAGMA user_version").fetchone()[0] in (401, 402, 501, 502), "wrong_schema")
         row = db.execute("SELECT data FROM task WHERE number=?", (task,)).fetchone()
         _require(row, "missing_task")
         item = json.loads(row[0], object_pairs_hook=unique)

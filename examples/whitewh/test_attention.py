@@ -52,6 +52,21 @@ class Queue(unittest.TestCase):
     def kinds(self):
         return {r["kind"]: r for r in attention.report(self.inputs)["rows"]}
 
+    def test_owner_does_not_get_a_retry_action_while_a_delegated_correction_is_in_flight(self):
+        self.click("add", PRIVATE)
+        self.click("open", "1")
+        self.click("settings")
+        self.click("rounds", "1 lead")
+        self.click("home")
+        self.click("approve")
+        self.team.owner.votes["review-1-1"] = 3
+        self.team.owner.hold.add("consult-0-1")
+        self.team.until(lambda _: "consult-0-1" in self.team.owner.requests)
+        self.assertNotIn("held", self.kinds())
+        self.team.owner.replies["consult-0-1"]["result"] = 0
+        self.team.state("blocked")
+        self.assertEqual(self.kinds()["held"]["task"], 1)
+
     def test_idle_read_does_not_create_checkpoint_run_programs_or_change_evidence(self):
         identity = self.source.cli("status")
         before = (self.root / "operator.db").read_bytes()

@@ -106,8 +106,9 @@ class Pages:
         check(node["id"] == f"t{number}")
         deps = [int(match(r"t(\d+)", n)[0]) for n in node["after"]]
         check(data["Depends on"] == (", ".join(f"#{n}" for n in deps) or "None"))
-        owners = [role for role in roles if data["Assignment"] == "Work / " + role or
-                  data["Assignment"].startswith("Work / " + role + "  →  ")]
+        route = re.sub(r"^Sub-team (?:lead|for #[1-9][0-9]?)  /  ", "", data["Assignment"])
+        owners = [role for role in roles if route == "Work / " + role or
+                  route.startswith("Work / " + role + "  →  ")]
         check(len(owners) == 1, "Ambiguous role labels. Rename them in Designer")
         history = []
         budget = 0

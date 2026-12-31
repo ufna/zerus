@@ -72,6 +72,8 @@ def attempt(host, args):
             require((gate["kind"], gate["task"], gate["ordinal"]) == ("build", args.task, args.attempt),
                     "other_gate")
             gate = runner.source.gate(host, gate["ticket"], measured=True)
+        if task.pop("renew_baseline", False):
+            require(args.prior, "new_baseline_required")
         attached = task.pop("baseline", None)
         if attached:
             require(args.prior and (args.action == "plan" or attached == context(args, args.scope)),

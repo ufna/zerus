@@ -38,6 +38,7 @@ ACTIONS = {
     "error": "Inspect the operator audit and Waiting for you before continuing.",
     "exhausted": "Check the remaining grant and unfinished work before dispatch.",
     "held": "Open the task and inspect Attempts and evidence before authorizing a correction.",
+    "files": "Review clean output paths and prior changes again with the operator for this attempt.",
     "slot": "Review the unavailable member and affected assignments.",
     "parked": "Inspect the task's waiting condition before resuming.",
     "build": "Review the Build inputs with the operator for this attempt.",
@@ -113,7 +114,7 @@ def one(db, sql):
 
 def checkpoint(db, team, targets, history, now, add):
     require(db.execute("PRAGMA user_version").fetchone()[0] in
-            (1, 2, 101, 102, 201, 202, 301, 302, 401, 402), "unsupported_checkpoint")
+            (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502), "unsupported_checkpoint")
     data = json.loads(one(db, "SELECT data FROM team")[0], object_pairs_hook=control.unique)
     require(data.get("previous_team") == history, "different_history")
     team["revision"] = number(data["revision"], 2**53 - 1)
@@ -131,9 +132,12 @@ def checkpoint(db, team, targets, history, now, add):
         add("recommendation")
     inbox = data.get("inbox", [])
     require(len(inbox) <= 32)
+    delegated = set()
     for n, item in enumerate(inbox, 1):
         require(item["id"] == n)
         state = item["state"]
+        if item.get("escalation") and state in ("queued", "starting", "running"):
+            delegated.add(number(item["task"]["n"], 64))
         if state in ("ready", "answered", "failed", "deferred"):
             require(item["kind"] in ("add", "pipeline", "retry", "question", "budget"))
             add("inbox", request=n, topic=item["kind"], state=state)
@@ -183,8 +187,12 @@ def checkpoint(db, team, targets, history, now, add):
         if not phases[phase-1]["released"]:
             drafts.add(phase)
         active |= state != "accepted"
-        if state == "held":
-            add("held", **fields, **failures.get((n, attempt), {}))
+        if task.get("renew_baseline"):
+            require(state == "queued" and not task["index"])
+            add("files", **fields)
+        elif state == "held":
+            if n not in delegated:
+                add("held", **fields, **failures.get((n, attempt), {}))
         elif state == "parked":
             kind = task["park"]["kind"]
             require(kind in ("time", "external", "task"))
