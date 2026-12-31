@@ -56,7 +56,7 @@ Keep the same snapshot and slot count across compatible upgrades.
 
 ## Auto-accept new drafts in Free mode
 
-Automatic approval starts **off**. Select the last phase, choose **Phases
+Automatic approval starts **off**. Select the last regular phase, choose **Phases
 → Use Free mode**, then **Enable auto-accept drafts** and enter the displayed
 phase number. You can enable it on an empty Free draft or an already approved
 open Free phase. If the draft contains tasks, review and approve that phase
@@ -90,6 +90,31 @@ checkpoint and survives a restart. A schema migration retires it. Turn it
 off before any same-schema replacement and review the new program before
 enabling it again.
 
+## Start a separate urgent phase
+
+For an incident that can run before earlier phases finish, open **Phases**
+on a released phase with unfinished work or an open Free queue. Choose
+**Approve urgent phase**. Check the pipeline and worker slots in the
+button. Enter one task, optionally prefixed with dependencies such as
+`[1,2] Check service recovery`. Submitting approves that task immediately
+in a new parallel phase. Choose **Team operations → Add and approve
+urgent task** in an open Free phase to keep the existing barrier instead.
+
+The new phase has its own number, progress and task history. It takes
+the current default pipeline, roles and attempt limit, with the original
+phase's worker balancing choice. Urgent work has priority over ordinary
+ready assignments. It does not interrupt a turn, skip checks, bypass a
+waiting decision or release a dependency. Its priority stays urgent.
+Use **Phases → Open phase** to return to the original queue, add work
+or close it. Closing intake leaves all approved work in place. A later
+phase with a barrier waits for the urgent phase too.
+
+Every urgent phase consumes one of the eight phase slots. The limits of
+64 tasks and 128 operations still cover the whole team. Once a separate
+phase is approved, the checkpoint uses level 301 or 302 to prevent an
+older scheduler from treating that phase as the open queue. Keep a
+compatible kit when rotating the provider.
+
 ## Give a monitor one urgent action
 
 Approve an open **Free** phase first. The operator can delegate a fixed
@@ -115,6 +140,15 @@ start with a character other than `[`. The monitor cannot supply text,
 dependency lists, stage overrides, files, destinations or options.
 Worker selection and checks come from the approved Free phase.
 
+By default the tasks join the same open Free phase. To authorize a
+separate urgent phase **without a barrier**, add `--separate-phase` to
+both `plan` and `serve`. Review the version 3 scope with
+`separatePhase` set to true. Its `phase` number identifies the original
+Free queue. Each accepted signal adds one parallel phase for all its
+titles. The monitor cannot name a destination phase. The selected page,
+original queue and auto-accept setting stay in place. Closing the queue
+ends this permission. An existing inline approval cannot be converted.
+
 After reviewing this exact JSON, start a subprocess with private stdin
 and stdout pipes. Use the same arguments with `serve` in place of
 `plan` and add `--scope "$REVIEWED_SHA256"` from `scopeSha256`. Read the
@@ -137,8 +171,12 @@ hour and the existing grant deadline. The example allows up to three
 two-task bundles. Only one multi-task bundle for a given approved scope
 can remain unfinished. Wait until all of its tasks are accepted before
 signaling a new incident. The accepted bundle count persists across
-process restarts under the same scope. Single-title watches still allow
-overlapping incidents. Stop the process to retire its key. A new process
+process restarts under the same scope. Single-title inline watches allow
+overlapping incidents. Separate phases allow **one unfinished phase per
+reviewed scope** even with a single title. A held task keeps it open.
+Choose a limit that fits the remaining phase slots. Other work can use
+capacity before a signal arrives. A full plan rejects the entire request.
+Stop the process to retire its key. A new process
 needs a fresh scoped decision. Run only one server per delegation. A
 person with access to the operator itself remains trusted.
 

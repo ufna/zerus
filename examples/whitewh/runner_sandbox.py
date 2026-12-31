@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import stat
 import subprocess
 import sys
@@ -16,6 +17,8 @@ TOOLS = COMPILERS | {"python3", "rustc", "node"}
 MAX_ARTIFACT = 16 << 20
 MAX_STDOUT = 1 << 20
 LIBRARIES = Path("/usr/lib")
+CRASH_SIGNS = (b"AddressSanitizer", b"LeakSanitizer", b"UndefinedBehaviorSanitizer",
+               b"heap corruption", b"HEAP CORRUPTION", b"Segmentation fault", b"core dumped")
 
 
 def _trusted(path, directory=False):
@@ -92,6 +95,24 @@ def _command(platform, source, artifact):
                   "import runpy; runpy.run_path('/guardian.py')['_inside']()"]
 
 
+def _output(process):
+    """Drain both pipes concurrently. Nothing printed by a command crosses the sandbox."""
+    out, err = bytearray(), bytearray()
+    with selectors.DefaultSelector() as streams:
+        streams.register(process.stdout, selectors.EVENT_READ, out)
+        streams.register(process.stderr, selectors.EVENT_READ, err)
+        while streams.get_map():
+            for key, _ in streams.select():
+                data = os.read(key.fd, min(65536, MAX_STDOUT + 1 - len(key.data)))
+                if not data:
+                    streams.unregister(key.fd)
+                key.data.extend(data)
+                if len(key.data) > MAX_STDOUT:
+                    process.kill()
+                    return out, err, True
+    return out, err, False
+
+
 def _inside():
     """Invoked only by the fixed isolated interpreter. The project has no receipt channel."""
     import resource
@@ -111,13 +132,15 @@ def _inside():
                        TZ="UTC", SOURCE_DATE_EPOCH="1", PYTHONHASHSEED="0",
                        PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
     with subprocess.Popen(request["argv"], env=environment, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True) as process:
-        output = process.stdout.read(MAX_STDOUT + 1)
-        overflow = len(output) > MAX_STDOUT
-        if overflow:
-            process.kill()
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True) as process:
+        output, error, overflow = _output(process)
         code = process.wait()
-    state = "output_limit" if overflow else "crashed" if code < 0 else "failed" if code else "passed"
+    # A successful compilation may just print the sanitizers it enabled.
+    # Actual reports remain fatal even when a wrapper swallowed the exit.
+    fatal = (b"ERROR: AddressSanitizer:", b"AddressSanitizer:DEADLYSIGNAL",
+             b"ERROR: LeakSanitizer:", b"SUMMARY: UndefinedBehaviorSanitizer:")
+    crash = code < 0 or 129 <= code <= 159 or any(s in output or s in error for s in (CRASH_SIGNS if code else fatal))
+    state = "output_limit" if overflow else "crashed" if crash else "failed" if code else "passed"
     digest = hashlib.sha256(output).hexdigest()
     if state == "passed" and request.get("stdoutSha256", digest) != digest:
         state = "wrong_output"
@@ -136,21 +159,27 @@ def _inside():
         except (ValueError, OSError):
             artifact = b""
             state = "invalid_artifact"
-    summary = dict(state=state, exit=code, stdoutSha256=digest)
+    summary = dict(state=state, exit=code, stdoutSha256=digest, stdoutBytes=len(output),
+                   stderrSha256=hashlib.sha256(error).hexdigest(), stderrBytes=len(error))
     sys.stdout.buffer.write(json.dumps(summary).encode() + b"\n" + artifact)
 
 
-def execute(platform, source=None, step=None, artifact=None):
+def execute(platform, source=None, step=None, artifact=None, *, deadline=None):
     """The host bounds all I/O and lifetime, including startup and orphaned writers."""
     from review_git import ReviewError, run_bounded
 
     if sys.platform != "linux" or platform["missing"]:
         raise ReviewError("sandbox_unavailable")
     started = time.monotonic()
+    timeout = step["seconds"] if step else 5
+    if deadline is not None:
+        timeout = min(timeout, deadline - started)
+        if timeout <= 0:
+            return dict(state="timeout", durationMs=0), b""
     try:
         response = run_bounded("/", _command(platform, source, artifact), {"LC_ALL": "C"},
                                json.dumps(step).encode(), MAX_ARTIFACT + 512,
-                               step["seconds"] if step else 5)
+                               timeout)
     except ReviewError as error:
         if step and str(error) == "git_timeout":
             return dict(state="timeout", durationMs=int(1000 * (time.monotonic() - started))), b""
@@ -163,8 +192,13 @@ def execute(platform, source=None, step=None, artifact=None):
     if not separator or len(header) > 512 or len(data) > MAX_ARTIFACT:
         raise ReviewError("invalid_sandbox_reply")
     row = json.loads(header)
-    if (not isinstance(row, dict) or set(row) != {"state", "exit", "stdoutSha256"}
-            or type(row["exit"]) is not int or not re.fullmatch("[0-9a-f]{64}", row["stdoutSha256"])
+    if (not isinstance(row, dict) or set(row) != {"state", "exit", "stdoutSha256", "stderrSha256",
+                                                  "stdoutBytes", "stderrBytes"}
+            or type(row["exit"]) is not int
+            or not all(type(row[k]) is str and re.fullmatch("[0-9a-f]{64}", row[k])
+                       for k in ("stdoutSha256", "stderrSha256"))
+            or not all(type(row[k]) is int and 0 <= row[k] <= MAX_STDOUT + 1
+                       for k in ("stdoutBytes", "stderrBytes"))
             or row["state"] not in ("passed", "failed", "crashed", "output_limit", "wrong_output", "invalid_artifact")
             or (row["state"] == "passed" and (row["exit"] != 0 or bool(data) != ("output" in step)))):
         raise ReviewError("invalid_sandbox_reply")

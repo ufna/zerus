@@ -47,6 +47,8 @@ python3 -IB "$tool" plan "${args[@]}"
 * Use a repeated `--path` for several files or a directory with a trailing
   slash. The [selection rules](selection.md) reject an empty overlay or
   ambiguous inputs. Every eligible tracked path needs a test mapping.
+  A [quarantined suite](runner.md#diagnose-flaky-tests-and-release-quarantine)
+  covering any eligible path stops the plan before dispatch.
   To measure committed changes alone, use `--base "$BASE_ID"` with no
   working paths and an earlier commit.
 * Replace `--base` and all paths with `--full` for a fresh full run of
@@ -64,6 +66,43 @@ digest, eligible paths, build capacity and deadline. To proceed, set
 ```bash
 python3 -IB "$tool" watch "${args[@]}" --scope "$REVIEWED_SHA256"
 ```
+
+## Separate a shared task from pre-existing edits
+
+For example, someone else may have an unfinished change in `main.c`.
+The assignment covers only `answer.h`. Use a release task with a Build
+gate. Set `--base` to the reviewed HEAD for an overlay-only build. Before
+planning or watching, add these arguments to the same array.
+
+```bash
+args+=(--path answer.h --prior main.c)
+```
+
+Use explicit tracked files for both sets, up to 16 total. Use ASCII
+letters, digits, underscores, dots or hyphens in path components. Each
+component starts with a letter, digit or underscore. Only those names go
+into the task messages. Each complete message must fit 256 UTF-8 bytes.
+Do not include secret names. Check the baseline in the proposal before
+approving. Every recipient of this attempt must have the same local
+checkout and directory identity. Other assignments can use other computers.
+
+* The output files must initially match HEAD. Every prior file must
+  already differ from it. The operator checks both before the Work
+  submission and rechecks the prior files before later submissions and
+  build admission. The measured tree uses the committed copies of those
+  prior files. Its only working changes come from the output list.
+* Keep one coordinator. This check is a comparison at specific instants,
+  not a lock on the editor or proof of authorship. The agents still have
+  their ordinary file permissions. An unrelated change outside both lists
+  is outside the check.
+* This attempt keeps its reviewed assignment. A return holds it for
+  inspection. To recover a lost context reply, repeat the identical
+  `watch` command with the original approval while valid. The operator
+  asks about the recorded input before considering new work. Changing the
+  plan, files or deadline can stop the run. Inspect any reserved requests
+  before a manual decision. A plain `control.py watch` omits the file
+  comparisons. It must not be used to continue unattended work under
+  the old decision.
 
 ## Read the result and recover
 

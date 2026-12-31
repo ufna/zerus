@@ -163,7 +163,12 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
                 if type(version) is not int or version != 1 or not callable(getattr(fixture, method, None)):
                     _send(pipe, {"step": token, "unsupported": method})
                     continue
-                report = getattr(fixture, method)(Path("checkpoint"), frame["event"])
+                event = frame["event"]
+                if method in ("view", "command"):
+                    edit = fixture.API.get("graph.edit")
+                    if type(edit) is int and edit == 1:
+                        event = dict(event, features=["graph.edit/1"])
+                report = getattr(fixture, method)(Path("checkpoint"), event)
                 _send(pipe, {"step": token, "done": report}, VIEW_BYTES)
                 continue
 

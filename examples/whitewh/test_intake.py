@@ -53,6 +53,10 @@ class Intake(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             return [json.loads(row[0]) for row in db.execute("SELECT data FROM task ORDER BY number")]
 
+    def team(self):
+        with whitewh.store(self.path) as db:
+            return whitewh.team(db)
+
     def drain(self, owner):
         # Scripted port only. Never pump the operator's owner loop.
         for _ in range(45):
@@ -118,6 +122,131 @@ class Intake(unittest.TestCase):
             self.assertEqual(watch.submit(dict(key=watch.key, request=token())), {"status": "applied"})
         self.assertEqual([task["text"] for task in self.tasks()], [self.title, self.title])
         self.assertEqual(watch.submit(dict(key=watch.key, request=token())), {"status": "limit"})
+
+    def test_scoped_phase_cli_keeps_original_free_and_inline_approvals(self):
+        self.click("phases")
+        self.click("auto", "1")
+        self.click("home")
+        self.click("append", "Normal work")
+        original = self.team()["phases"][0]
+        normal = self.tasks()[0]
+        inline = self.watch(1)
+        args = [sys.executable, "-IB", intake.__file__, "plan", "--operator", str(self.host.root),
+                "--limit", "2", "--expires", str(self.expires), "--separate-phase"]
+        names = ["Check " + "A" * 90, "ж" * 54, "\\" * 96, '"' * 96, "Report"]
+        for title in names:
+            args.extend(["--title", title])
+        review = json.loads(subprocess.check_output(args))
+        scope = review["scope"]
+        self.assertEqual((scope["version"], scope["separatePhase"], scope["phase"]), (3, True, 1))
+        self.assertEqual(scope["policy"]["phase"], original)
+        watch = intake.Watch(self.host, review)
+        # A prefix alone must never change whether approval bypasses a barrier.
+        for old, new in ((inline, "urgent-phase"), (watch, "urgent-batch")):
+            value = new + " " + old.payload.split(" ", 1)[1]
+            self.assertEqual(whitewh.notify(self.path, dict(request=token(), value=value)), {"status": "stale"})
+        first = dict(key=watch.key, request=token())
+        self.assertEqual(watch.submit(dict(first, phase=1)), {"status": "refused"})
+        self.assertEqual(watch.submit(first), {"status": "applied"})
+        self.assertEqual(watch.submit(first), {"status": "applied"})
+        m = self.team()
+        self.assertEqual((m["selected"], m["screen"], m["phases"][0]), (1, "home", original))
+        phase = m["phases"][1]
+        self.assertEqual((phase["urgent_of"], phase["intake"]), (1, review["scopeSha256"]))
+        self.assertTrue(phase["released"] and not phase["barrier"] and not phase.get("free"))
+        first_task, *incident = self.tasks()
+        self.assertEqual(first_task, normal)
+        self.assertEqual([task["text"] for task in incident], names)
+        self.assertTrue(all(task["phase"] == 2 and task["admitted"] == phase["revision"] and task["urgent"]
+                            and task["batch"] == 5 and task["deps"] == [] for task in incident))
+        self.assertEqual([task["position"] for task in incident], [1, 2, 3, 4, 5])
+        self.click("phases")
+        self.click("select", "2")
+        self.assertEqual(inline.submit(dict(key=inline.key, request=token())), {"status": "applied"})
+        self.assertEqual(self.tasks()[-1]["phase"], 1)
+        self.assertEqual(self.team()["selected"], 2)
+        self.click("phases")
+        self.click("select", "1")
+        self.click("append", "Still open")
+        self.assertEqual(self.tasks()[-1]["phase"], 1)
+        self.click("phases")
+        self.click("close")
+        self.assertEqual(watch.submit(dict(key=watch.key, request=token())), {"status": "stale"})
+        self.assertEqual(len(self.team()["phases"]), 2)
+
+    def test_single_phase_quota_survives_rekey_and_waits_for_acceptance(self):
+        review = intake.plan(self.host, self.title, 2, self.expires, separate_phase=True)
+        watch = intake.Watch(self.host, review)
+        first = dict(key=watch.key, request=token())
+        self.assertEqual(watch.submit(first), {"status": "applied"})
+        watch = intake.Watch(self.host, review)
+        refused = dict(key=watch.key, request=token())
+        self.assertEqual(watch.submit(refused), {"status": "refused"})
+        self.assertEqual(len(self.tasks()), 1)
+        owner = Operator()
+        self.drain(owner)
+        self.assertEqual(watch.submit(refused), {"status": "refused"})
+        self.assertEqual(watch.submit(dict(key=watch.key, request=token())), {"status": "applied"})
+        self.drain(owner)
+        self.assertEqual([t["phase"] for t in self.tasks()], [2, 3])
+        with self.assertRaisesRegex(intake.ReviewError, "phase_limit"):
+            intake.Watch(self.host, review)
+        # The guest also counts admissions, independently of the companion's process key.
+        self.assertEqual(self.host.notify(token(), watch.payload), {"status": "refused"})
+        self.assertEqual(intake.recover(self.host, review, first["request"]), {"status": "applied"})
+        self.assertEqual(len(self.team()["phases"]), 3)
+
+    def test_separate_phase_rollback_includes_checkpoint_level_and_prior_releases(self):
+        self.click("append", "Already approved")
+        before, tasks = self.team(), self.tasks()
+        # Three work/review pairs and three distinct starts require nine effects.
+        for budget, expected in ((8, "refused"), (9, "applied")):
+            with self.host.db:
+                self.host.db.execute("UPDATE installation SET budget=?", (budget,))
+            review = intake.plan(self.host, ["Measure", "Fix"], 1, self.expires, separate_phase=True)
+            watch = intake.Watch(self.host, review)
+            request = token()
+            self.assertEqual(watch.submit(dict(key=watch.key, request=request)), {"status": expected})
+            self.assertEqual(intake.recover(self.host, review, request), {"status": expected})
+            with whitewh.store(self.path) as db:
+                self.assertEqual(whitewh.checkpoint_version(db), 301 if expected == "applied" else 1)
+            if expected == "refused":
+                self.assertEqual((self.team(), self.tasks()), (before, tasks))
+        self.assertEqual([t["phase"] for t in self.tasks()], [1, 2, 2])
+        self.assertEqual(self.host.db.execute("SELECT count(*) FROM effects").fetchone()[0], 0)
+
+    def test_separate_phase_lost_reply_and_capacity_refuse_partial_work(self):
+        with self.assertRaisesRegex(intake.ReviewError, "phase_limit"):
+            intake.plan(self.host, self.title, 8, self.expires, separate_phase=True)
+        review = intake.plan(self.host, self.title, 7, self.expires, separate_phase=True)
+        watch = intake.Watch(self.host, review)
+        worker = self.host._worker
+
+        @contextmanager
+        def disconnected():
+            with worker() as child:
+                yield child
+            raise intake.channel.ProtocolError("lost reply")
+
+        request = token()
+        with patch.object(self.host, "_worker", disconnected):
+            self.assertEqual(watch.submit(dict(key=watch.key, request=request)), {"status": "unknown"})
+        self.assertEqual(intake.recover(self.host, review, request), {"status": "applied"})
+        self.assertEqual(len(self.team()["phases"]), 2)
+        # Reopening with six slots left must credit the first admitted phase.
+        self.assertEqual(intake.Watch(self.host, review).payload, watch.payload)
+        owner = Operator()
+        for _ in range(6):
+            self.click("phases")
+            self.click("urgent-phase", "Owner incident")
+            self.click("phases")
+            self.click("select", "1")
+        self.drain(owner)
+        self.assertEqual(watch.submit(dict(key=watch.key, request=token())), {"status": "refused"})
+        self.assertEqual((len(self.team()["phases"]), len(self.tasks())), (8, 7))
+        self.assertEqual(intake.recover(self.host, review, request), {"status": "applied"})
+        self.click("append", "Free phase still open")
+        self.assertEqual(self.tasks()[-1]["phase"], 1)
 
     def test_one_unfinished_bundle_and_stable_decision_per_request_even_after_restart(self):
         review = intake.plan(self.host, ["Audit", "Repair"], 3, self.expires)

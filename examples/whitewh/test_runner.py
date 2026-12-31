@@ -320,6 +320,154 @@ class Runner(unittest.TestCase):
         with patch.object(sys, "platform", "unsupported"), self.assertRaisesRegex(ReviewError, "unsupported_host"):
             self.plan()
 
+    def test_explicit_retry_and_history_bounds(self):
+        for value in (True, -1, 3, 0.5):
+            self.spec["suites"][0]["retries"] = value
+            self.save()
+            with self.assertRaisesRegex(ReviewError, "invalid_retries"):
+                self.plan()
+        self.spec["suites"][0]["retries"] = 1
+        self.spec["build"]["retries"] = 1
+        self.save()
+        with self.assertRaisesRegex(ReviewError, "invalid_limits"):
+            self.plan()
+        for invalid in (dict(limit=0), dict(limit=21), dict(before=-1), dict(suite="../path")):
+            with self.assertRaisesRegex(ReviewError, "invalid_page"):
+                runner.history(self.root, **invalid)
+        self.assertEqual(runner.history(self.root), {"items": [], "nextBefore": None})
+        self.assertEqual(runner.diagnostics(self.root, self.ticket), {"status": "missing"})
+
+    @isolated
+    def test_signal_sanitizer_timeout_wrong_output_and_overflow_never_retry(self):
+        cases = [
+            ("import os; os.kill(os.getpid(), 9)", "crashed"),
+            ("import sys; sys.exit(139)", "crashed"),
+            ("import sys; print('AddressSanitizer',file=sys.stderr); sys.exit(1)", "crashed"),
+            ("print('ERROR: AddressSanitizer: buffer overflow')", "crashed"),
+            ("import sys; print('Built with AddressSanitizer',file=sys.stderr); print('checked output')", "passed"),
+            ("import time; time.sleep(2)", "timeout"),
+            ("print('wrong answer')", "wrong_output"),
+            ("import sys; sys.stderr.write('x' * 1100000)", "output_limit"),
+        ]
+        tree = self.root.parent / "empty"
+        tree.mkdir()
+        platform = runner.sandbox.toolchain(self.spec["suites"])
+        for code, state in cases:
+            step = dict(self.spec["suites"][0], retries=2, seconds=1, argv=["/usr/bin/python3", "-ISB", "-c", code])
+            with self.subTest(state=state):
+                result, _ = runner._attempts(step, lambda **kw: runner.sandbox.execute(platform, tree, step, **kw))
+                self.assertEqual(result["state"], state)
+                self.assertNotIn("attempts", result)
+
+    @isolated
+    def test_failed_suite_uses_one_deadline_redacts_both_pipes_and_does_not_quarantine(self):
+        self.spec["suites"][0].update(retries=2, argv=["/usr/bin/python3", "-ISB", "-c",
+            "import sys; print('private output'); print('private diagnostic',file=sys.stderr); sys.exit(7)"])
+        self.save()
+        with patch.object(runner.sandbox, "execute", wraps=runner.sandbox.execute) as commands:
+            result = self.execute()
+        deadlines = [call.kwargs["deadline"] for call in commands.call_args_list if call.kwargs]
+        self.assertEqual((len(deadlines), len(set(deadlines))), (3, 1))
+        self.assertEqual(result["receipt"]["verdict"], "fail")
+        report = runner.diagnostics(self.root, self.ticket)
+        self.assertEqual(report["held"], {})
+        test = report["steps"][1]
+        self.assertEqual((test["state"], test["tool"]), ("failed", "python3"))
+        self.assertEqual([attempt["exit"] for attempt in test["attempts"]], [7, 7, 7])
+        self.assertEqual(test["attempts"][0]["stderrSha256"], _sha(b"private diagnostic\n"))
+        self.assertEqual(test["attempts"][0]["stdoutBytes"], len(b"private output\n"))
+        for private in ("private output", "private diagnostic"):
+            self.assertNotIn(private, json.dumps([result, report]))
+            self.assertNotIn(private.encode(), (self.root / "operator.db").read_bytes())
+
+    @isolated
+    def test_real_flake_holds_only_this_suite_until_an_applied_clean_full_recheck(self):
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs/guide").write_text("guide")
+        self.commit()
+        self.job = replace(self.job, head=self.head)
+        suite = self.spec["suites"][0]
+        suite["retries"] = 2
+        original = suite["argv"]
+        self.spec["cacheSeconds"] = 3600
+        self.save()
+        first = self.execute()
+        self.assertEqual(first["receipt"]["verdict"], "pass")
+        failed = replace(self.job, ticket=self.next_gate(2))
+        # A transient condition clears before the first failure returns. Both
+        # attempts run the identical approved command in real, fresh sandboxes.
+        until = time.monotonic() + 3
+        script = ("import sys,time; left=" + repr(until) + "-time.monotonic(); "
+                  "time.sleep(max(0,left)); print('checked output'); sys.exit(int(left>0))")
+        suite.update(argv=["/usr/bin/python3", "-ISB", "-c", script], seconds=10)
+        self.save()
+        flaky = self.execute(failed)
+        self.assertEqual((flaky["status"], flaky["receipt"]["verdict"]), ("applied", "fail"))
+        step = flaky["receipt"]["steps"][-1]
+        self.assertEqual(step["state"], "flaky")
+        self.assertEqual([a["exit"] for a in step["attempts"]], [1, 0])
+        self.assertEqual(runner.diagnostics(self.root, failed.ticket)["steps"][-1]["state"], "not_run")
+        with self.host._lock(), self.assertRaisesRegex(ReviewError, "suite_quarantined"):
+            runner.verified(self.host, self.ticket)
+
+        suite.update(argv=original, seconds=5)
+        self.save()
+        next_job = replace(self.job, ticket=self.fixture.advance("build")["ticket"])
+        full = replace(next_job, base=None, full=True)
+        for job in (next_job, replace(next_job, fresh=True), full):
+            with self.assertRaisesRegex(ReviewError, "suite_quarantined"):
+                self.plan(job)
+        with self.assertRaisesRegex(ReviewError, "recheck_needs_full_commit"):
+            self.plan(replace(next_job, recheck=True))
+        (self.repo / "docs/guide").write_text("edited")
+        docs = replace(next_job, files=("docs/guide",), base=self.head)
+        self.assertEqual([s["name"] for s in self.plan(docs)["scope"]["steps"]], ["build", "docs"])
+        with self.assertRaisesRegex(ReviewError, "recheck_needs_full_commit"):
+            self.plan(replace(full, recheck=True, files=docs.files))
+
+        recheck = replace(full, recheck=True)
+        planned = self.plan(recheck)
+        self.assertEqual(planned["scope"]["quarantine"]["unit"]["ticket"], failed.ticket)
+        self.assertFalse(any(s["retries"] for s in planned["scope"]["steps"]))
+        invoke = self.fixture.invoke
+
+        def lose(*args):
+            invoke(*args)
+            raise fixtures.LostReply()
+
+        with patch.object(self.host, "_worker", self.fixture.worker):
+            with patch.object(self.fixture, "invoke", lose), self.assertRaises(fixtures.LostReply):
+                self.execute(recheck, planned)
+            pending = runner.diagnostics(self.root, recheck.ticket)
+            self.assertEqual(pending["status"], "unknown")
+            self.assertIn("unit", pending["held"])
+            with patch.object(runner.sandbox, "execute", side_effect=AssertionError):
+                clean = runner.recover(self.host, recheck.ticket)
+        self.assertEqual((clean["status"], clean["receipt"]["verdict"]), ("applied", "pass"))
+        self.assertEqual([s["state"] for s in clean["receipt"]["steps"]], ["passed"] * 3)
+        with self.host._lock():
+            self.assertTrue(runner.verified(self.host, recheck.ticket)["full"])
+            with self.assertRaisesRegex(ReviewError, "suite_quarantined"):
+                runner.verified(self.host, self.ticket)
+        fresh = replace(self.job, ticket=self.next_gate(3))
+        self.assertIsNone(self.plan(fresh)["scope"]["reuse"])
+        with self.assertRaisesRegex(ReviewError, "nothing_quarantined"):
+            self.plan(replace(fresh, full=True, base=None, recheck=True))
+
+        def cli(verb, *args):
+            return json.loads(subprocess.check_output([sys.executable, "-IB", runner.__file__, verb,
+                              "--operator", str(self.root), *args], timeout=10))
+
+        report = cli("diagnostics", "--ticket", failed.ticket)
+        self.assertEqual(report["clearedBy"], {"unit": recheck.ticket})
+        self.assertEqual(report["held"], {})
+        page = cli("history", "--limit", "1")
+        self.assertEqual([r["ticket"] for r in page["items"]], [recheck.ticket])
+        previous = cli("history", "--suite", "unit", "--before", str(page["nextBefore"]))
+        self.assertEqual([r["ticket"] for r in previous["items"]], [failed.ticket, self.ticket])
+        self.assertEqual(previous["items"][0]["steps"][0]["state"], "flaky")
+        self.assertIsNone(previous["nextBefore"])
+
     def test_artifact_cache_requires_private_storage_and_separate_opt_in(self):
         self.assertFalse(self.plan()["scope"]["buildCacheSeconds"])
         for value in (True, -1, 86401, 1.5, None):

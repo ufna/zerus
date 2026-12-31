@@ -17,6 +17,9 @@ export function ProviderSurface(props: {
   const [snapshot, setSnapshot] = createSignal<Awaited<ReturnType<typeof readView>>>();
   const [reading, setReading] = createSignal(false);
   let article: HTMLElement | undefined;
+  // The binding owns only the inspected ID. Every snapshot gets a fresh
+  // picker, draft and command ticket, even after a successful edit.
+  let inspected: { title: string; id: string } | undefined;
   let mounted = true;
   onCleanup(() => { mounted = false; });
   const current = () => mounted && props.current();
@@ -25,7 +28,8 @@ export function ProviderSurface(props: {
   function editing() {
     if (!article?.isConnected) return false;
     return article.contains(document.activeElement) ||
-      Array.from(article.querySelectorAll("input")).some(input => input.value !== "");
+      !!article.querySelector(".provider-graph[data-editing]") ||
+      Array.from(article.querySelectorAll<HTMLInputElement>('input[type="text"]')).some(input => input.value !== "");
   }
   async function read(background = false) {
     if (!current() || busy()) return;
@@ -44,7 +48,11 @@ export function ProviderSurface(props: {
       return;
     }
     if (result?.unresolved) operation.restore({ provider: binding.provider, ...result.unresolved });
-    if (!background || result) setSnapshot(result);
+    if (!background || result) {
+      if (inspected && (result?.view.title !== inspected.title || !result.view.graphEdit ||
+          !result.view.graph?.some(node => node.id === inspected?.id))) inspected = undefined;
+      setSnapshot(result);
+    }
     setReading(false);
   }
   onMount(() => {
@@ -81,6 +89,10 @@ export function ProviderSurface(props: {
       <p class="provider-read" role="status">{busy() ? tr("Loading…") : !warning() && tr("Could not load this provider view.")}</p>
     }>{item =>
       <ProviderView tr={tr} view={item.view} article={element => { article = element; }}
+        initialNode={inspected?.id} onInspect={id => {
+          if (current() && snapshot() === item && item.view.graphEdit)
+            inspected = { title: item.view.title, id };
+        }}
         busy={reading() || operation.blocked()} command={(id, value) => {
         if (current() && !reading() && snapshot() === item)
           operation.command({ ...binding, token: item.token }, id, value);

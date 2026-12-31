@@ -248,6 +248,36 @@ for the methods provided. Each receives `(path, event)` without a call port.
   invisible direction marks or formatting. Labels, title, input prompts
   and form submissions have 1 to 96 Unicode characters without edge spaces.
   Row values may have 0 to 256 characters.
+* For an interactive dependency map add `"graph.edit":1` to the module's
+  `API`. Only send `graphEdit` when `"graph.edit/1"` occurs in the
+  `features` array of the view or command event. An older host omits the
+  field. Keep a paged view or an ordinary form for that host. The extra
+  field works on either surface. No new effect or grant is involved.
+
+```json
+{"revision":7,"title":"Editions","rows":[],
+ "graph":[{"id":"art","label":"Layout","after":[]},{"id":"proof","label":"Proof","after":["art"]}],
+ "actions":[{"id":"save","label":"Save dependencies","input":"Prerequisites"}],
+ "graphEdit":{"action":"save","max":2,"editable":["proof"],"allowed":[{"id":"proof","choices":["art"]}]}}
+```
+
+  Supply 1 to 64 nodes with IDs of up to eight characters. Put prerequisites
+  earlier than the nodes that reference them. Each node may have up to
+  `max` prerequisites (1 to 8). The total 65,536-byte wire limit still
+  includes the envelope, labels and any choice lists. Keep space for JSON
+  encoding. Use a smaller page if necessary.
+
+  For editing, name one input action. List each editable node once.
+  Optional `allowed` contains one row per editable ID in the same order.
+  Choices must be unique earlier IDs and include the existing prerequisites.
+  By default every earlier node is eligible. For inspection alone use
+  `"graphEdit":{"max":2,"editable":[]}` without an action or choice lists.
+
+  Save replaces the entire set on one node. The ordinary input value
+  contains its ID, then the new prerequisite IDs in graph order, separated
+  by single spaces. `proof art` sets one dependency. `proof` clears it.
+  Check again against current state before changing it. The host revalidates
+  the offer, selection, activation and shape before it admits the command.
 * `command` gets the same context plus `revision`, `id`, a unique
   `request` (32 hex digits) and `value` only for an input. In one
   transaction check revision, selection and offered action, apply your

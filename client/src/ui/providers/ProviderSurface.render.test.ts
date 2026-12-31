@@ -145,3 +145,110 @@ it("leaves display tools idle and stops following a retired surface", async () =
     vi.useRealTimers();
   }
 });
+
+it("keeps the inspected ID after saving, without carrying drafts or selection across screens", async () => {
+  vi.useFakeTimers();
+  const binding = { provider: "cedar.plan", surface: "page", selection: null } as const;
+  const snapshot = (revision: number, title = "Plan", length = 64) => ({
+    token: String(revision).repeat(32),
+    view: { title, revision, rows: [], actions: [{ id: "save", label: "Save", input: "Sources" }],
+      graph: Array.from({ length }, (_, i) => ({
+        id: "n" + (i + 1), label: `Item ${i + 1} v${revision}`, after: revision > 1 && i === 63 ? ["n1"] : [],
+      })),
+      graphEdit: { action: "save", max: 2, editable: length === 64 ? ["n2", "n64"] : ["n2"] },
+    },
+  });
+  const calls = vi.fn().mockResolvedValueOnce(snapshot(1)).mockResolvedValueOnce({ status: "applied" })
+    .mockResolvedValueOnce(snapshot(2)).mockResolvedValueOnce(snapshot(3))
+    .mockResolvedValueOnce(snapshot(4, "Plan", 63)).mockResolvedValueOnce(snapshot(5))
+    .mockResolvedValueOnce(snapshot(6, "Other"));
+  mockIPC(calls);
+  const root = document.body.appendChild(document.createElement("div"));
+  const stop = render(() => createComponent(ProviderSurface, {
+    binding, current: () => true, tr: text => text,
+  }), root);
+  const selected = () => root.querySelector(".provider-inspect strong bdi")?.textContent;
+  const click = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!.click();
+  const refresh = async () => { click(".provider-refresh"); await vi.advanceTimersByTimeAsync(1); };
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    expect(selected()).toBe("Item 2 v1");
+    click(".provider-map button:last-child");
+    click(".provider-inspect > .btn");
+    root.querySelector("input")!.click();
+    click(".provider-edit-actions .primary");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.mock.calls[1][1].request.value).toBe("n64 n1");
+    expect(selected()).toBe("Item 64 v2");
+    expect(root.querySelector("fieldset")).toBeNull();
+    click(".provider-inspect > .btn");
+    expect(root.querySelector("input")!.checked).toBe(true);
+    root.querySelector("input")!.click();
+    await refresh();
+    expect(selected()).toBe("Item 64 v3");
+    expect(root.querySelector("fieldset")).toBeNull();
+    expect(root.querySelector(".provider-related button bdi")?.textContent).toBe("Item 1 v3");
+    await refresh();
+    expect(selected()).toBe("Item 2 v4");
+    await refresh();
+    expect(selected()).toBe("Item 2 v5");
+    click(".provider-map button:last-child");
+    await refresh();
+    expect(selected()).toBe("Item 2 v6");
+    expect(calls).toHaveBeenCalledTimes(7);
+  } finally {
+    stop();
+    root.remove();
+    clearMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a local graph edit across background refreshes and recovers one offered command by its original token", async () => {
+  vi.useFakeTimers();
+  const binding = { provider: "linden.audio", surface: "page", selection: null } as const;
+  const token = "5".repeat(32);
+  const snapshot = { token, view: {
+    title: "Console", revision: 1, rows: [],
+    actions: [{ id: "route", label: "Save inputs", input: "Channels" }],
+    graph: [{ id: "mic", label: "Mic", after: [] }, { id: "mix", label: "Mix", after: ["mic"] }],
+    graphEdit: { action: "route", max: 1, editable: ["mix"] },
+  } };
+  const calls = vi.fn().mockResolvedValueOnce(snapshot).mockRejectedValueOnce(new Error("lost reply"))
+    .mockResolvedValueOnce({ status: "applied" }).mockResolvedValueOnce({ ...snapshot, token: "6".repeat(32) });
+  mockIPC(calls);
+  const root = document.body.appendChild(document.createElement("div"));
+  const stop = render(() => createComponent(ProviderSurface, {
+    binding, current: () => true, follow: () => true, tr: text => text,
+  }), root);
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    root.querySelector<HTMLButtonElement>(".provider-inspect > .btn")!.click();
+    const box = root.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    box.click();
+    root.querySelector<HTMLButtonElement>(".provider-refresh")!.focus();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(calls).toHaveBeenCalledTimes(1);
+    expect(box.checked).toBe(false);
+    const save = root.querySelector<HTMLButtonElement>(".provider-edit-actions .primary")!;
+    save.click();
+    save.click();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(save.disabled).toBe(true);
+    root.querySelector<HTMLButtonElement>("[role=alert] button")!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls.mock.calls).toEqual([
+      { op: "view", ...binding },
+      { op: "command", ...binding, token, id: "route", value: "mix" },
+      { op: "outcome", ...binding, token },
+      { op: "view", ...binding },
+    ].map(request => ["provider_views", { request }]));
+    expect(root.querySelector("fieldset")).toBeNull();
+  } finally {
+    stop();
+    root.remove();
+    clearMocks();
+    vi.useRealTimers();
+  }
+});
