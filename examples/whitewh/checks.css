@@ -1,0 +1,41 @@
+#builds {
+  overflow: auto; flex: 1; background: #10161f; scrollbar-color: #414f60 transparent;
+  font-variant-numeric: tabular-nums; scrollbar-width: thin; overflow-wrap: anywhere;
+}
+.checks-list, .check-empty { padding: clamp(12px,2vw,24px); margin: 0 auto; max-width: 1030px }
+#builds h2 { font-size: 19px; margin: 0 0 5px }
+#builds p { margin: 0; color: var(--muted); line-height: 1.5 }
+.checks-tools, .checks-note, .checks-item > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+.checks-tools { flex-wrap: wrap; margin-bottom: 20px }
+.checks-item { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 12px }
+.checks-item[open] { border-color: #48566c }
+.checks-item summary { cursor: pointer; border-radius: 12px; list-style: none }
+.checks-item summary:focus-visible { outline: 2px solid var(--mint); outline-offset: -2px }
+.checks-item > summary { padding: 16px }
+.checks-item > summary:hover { background: #1b2532 }
+.checks-item > summary::before { content: "›"; color: var(--muted); font-size: 23px }
+.checks-item[open] > summary::before { transform: rotate(90deg) }
+.checks-item > summary > div:first-child { flex: 1 }
+.checks-item span { display: block; font-size: 12px; margin-top: 3px; color: var(--muted) }
+.checks-result, .step-time { text-align: right }
+.checks-result[data-tone=pass] strong { color: var(--mint) }
+.checks-result[data-tone=inspect] strong { color: var(--amber) }
+.checks-body { padding: 0 16px }
+.checks-step { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line) }
+.checks-step .step-outcome { color: var(--rose) }
+.checks-step[data-state=passed] .step-outcome { color: var(--mint) }
+.checks-step:is([data-state=reused],[data-state=skipped],[data-state=unconfirmed],[data-state=not_run]) .step-outcome { color: var(--muted) }
+.checks-step ol { grid-column: 1/-1; margin: 0; padding: 9px 28px; border-radius: 6px; background: #0e151e; color: #c4cfdd; line-height: 1.8 }
+.checks-note { flex-wrap: wrap; border-top: 1px solid var(--line); padding: 10px 0 }
+.checks-id { color: var(--muted); font-size: 12px; padding-bottom: 12px }
+.checks-id summary { color: var(--blue); padding: 4px 0 }
+.checks-caption { font-size: 12px }
+@media (max-width: 520px) {
+  .checks-item > summary { padding: 12px; gap: 7px }
+  .checks-result { max-width: 35% }
+  .checks-step { grid-template-columns: minmax(0,1fr) }
+  .step-time { text-align: left }
+  .checks-body { padding: 0 12px }
+}

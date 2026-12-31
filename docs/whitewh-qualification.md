@@ -107,6 +107,20 @@ scripted session responses, isolated compiler and Git state changes.
 These are separately exercised behaviors. They do not prove unattended
 orchestration across computers.
 
+## Inspect elapsed time and measured builds
+
+Open **History** for a task in the desktop. Compare completed work with
+the estimate, then check time spent on earlier attempts, reviews and
+gates. The [offline Designer](../examples/whitewh/designer.md) can rank
+these intervals and show each completed stage. Time includes waiting.
+An unfinished stage contributes no duration.
+
+Export with `--measurements` to distinguish a fresh run, a reused build
+with new tests and a cached verdict. Check an interrupted request and a
+failed suite too. A reservation alone cannot establish that a step ran.
+The delivery status tells you whether the plan received the result.
+Inspect acceptance on the task separately.
+
 ## Prepare a maintainer kit
 
 From a trusted Zerus checkout export an exact commit to a new file.

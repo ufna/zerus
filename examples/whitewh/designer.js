@@ -95,8 +95,9 @@ function select(n, reveal = false) {
   current = n;
   graph();
   inspect();
+  for (const row of $("times").querySelectorAll("button")) row.setAttribute("aria-pressed",String(row.id==="time-"+n));
   if (keyboard) $("task-"+n)?.focus({preventScroll:true});
-  if (reveal) $("task-"+n)?.scrollIntoView({block:"nearest",inline:"center"});
+  if (reveal) $((pressed("time")?"time-":"task-")+n)?.scrollIntoView({block:"nearest",inline:"center"});
 }
 function update(task) {
   undo.push(tasks);
@@ -106,7 +107,11 @@ function update(task) {
   current = task.id;
   saved = false;
   render();
-  $("task-"+current)?.scrollIntoView({block:"nearest",inline:"nearest"});
+  $((pressed("time")?"time-":"task-")+current)?.scrollIntoView({block:"nearest",inline:"nearest"});
+}
+function matches(t) {
+  const query=$("search").value.trim().toLowerCase();
+  return ("#"+t.id+" "+t.title).toLowerCase().includes(query);
 }
 function graph() {
   const {waves, peak, chain} = criticalPath;
@@ -144,7 +149,16 @@ function graph() {
     const p=element(nodes,"p","This plan is empty. Add a task to begin.");
     style(p,{padding:"24px"});
   }
-  const query = $("search").value.trim().toLowerCase();
+  const heat=pressed("heat"), legend=$("heatScale");
+  legend.hidden=!heat;
+  const peakWork=Math.max(-1,...measurements.map(t=>t.work ?? -1));
+  if (heat) {
+    legend.textContent=peakWork<0?"No finished Work recorded":"Elapsed Work  0s";
+    if (peakWork>0) {
+      element(legend,"i");
+      legend.append(elapsed(peakWork));
+    }
+  }
   const direct = (a,b) => tasks[b-1].deps.includes(a);
   for (const t of tasks) {
     const p = positions.get(t.id);
@@ -152,10 +166,12 @@ function graph() {
     buttonNode.id = "task-"+t.id;
     buttonNode.title = t.title + " / " + t.state + " / " + t.route;
     buttonNode.setAttribute("aria-pressed",String(t.id===current));
-    buttonNode.setAttribute("aria-label", "#"+t.id+" "+t.title+", "+t.state+", "+(t.owner ?? "Unassigned"));
+    const work=measurements[t.id-1]?.work;
+    const label=heat?"Work "+elapsed(work):t.minutes+" min";
+    if (heat && work!=null) buttonNode.classList.add("heat-"+Math.min(4,Math.floor(5*work/Math.max(1,peakWork))));
+    buttonNode.setAttribute("aria-label", "#"+t.id+" "+t.title+", "+t.state+", "+(t.owner ?? "Unassigned")+", "+label);
     buttonNode.classList.toggle("edited",changed(t));
-    buttonNode.classList.toggle("dim",t.id!==current && ((pressed("finished") && t.state==="Accepted") ||
-      (query && !("#"+t.id+" "+t.title).toLowerCase().includes(query))));
+    buttonNode.classList.toggle("dim",t.id!==current && ((pressed("finished") && t.state==="Accepted") || !matches(t)));
     style(buttonNode,{left:px(p.x),top:px(p.y),width:px(width),height:px(height)});
     const header=element(buttonNode,"span",undefined,"row");
     element(header,"span","#"+t.id);
@@ -163,9 +179,9 @@ function graph() {
     element(header,"span",t.state,"status");
     element(buttonNode,"strong",t.title);
     const line=element(buttonNode,"span",undefined,"row");
-    element(line,"span","P"+t.phase+"  /  "+t.pipeline);
+    element(line,"span","P"+t.phase+(heat?"":"  /  "+t.pipeline));
     element(line,"span",undefined,"grow");
-    element(line,"span",t.minutes+" min");
+    element(line,"span",label,heat?"heat-value":"");
     let deps=t.deps;
     const index=chain.indexOf(t.id), prev=chain[index-1];
     if (pressed("critical") && prev && !deps.includes(prev)) deps=[...deps,prev];
@@ -236,6 +252,91 @@ function load() {
   for (const n of criticalPath.chain) button(area,"#"+n+" "+tasks[n-1].title,()=>select(n));
   element(area,"p","A dashed connection marks the longest wait across a phase barrier. Output locks and resource contention are excluded.");
 }
+const elapsed = n => n==null ? "—" : [
+  n>=3600 && Math.floor(n/3600)+"h",
+  n%3600>=60 && Math.floor(n%3600/60)+"m",
+  (n%60!==0 || n===0) && n%60+"s"
+].filter(Boolean).join(" ");
+const category = span => span.slot===0 ? "gates" : span.kind==="work" ? "work" : "checks";
+const stageName = span => span.kind[0].toUpperCase()+span.kind.slice(1)+" A"+span.attempt;
+// A total of zero is meaningful only if we measured a finished stage.
+// Timings belong to the snapshot. Offline edits never create history.
+const measurements=originals.map(t=>{
+  const timing=t.timing;
+  const ended=(timing?.spans ?? []).filter(s=>Number.isSafeInteger(s.seconds) && s.seconds>=0);
+  const value=key=>ended.some(s=>category(s)===key) ? timing[key] : null;
+  const work=value("work");
+  const peak=ended.reduce((best,s)=>!best || s.seconds>best.seconds?s:best,null);
+  const retried=ended.some(s=>s.kind==="work" && s.attempt<t.attempt);
+  return {work,checks:value("checks"),gates:value("gates"),peak,longest:peak?.seconds,
+    over:work==null?null:work-t.minutes*60,rework:retried?timing.rework:null};
+});
+function profile() {
+  const area=$("times"), key=$("rank").value;
+  const rows=tasks.filter(matches).map(t=>({t,...measurements[t.id-1]}));
+  rows.sort((a,b)=>(b[key] ?? -Infinity)-(a[key] ?? -Infinity) || a.t.id-b.t.id);
+  area.replaceChildren();
+  if (!rows.length) {
+    element(area,"p",tasks.length?"No matching tasks. Try a different title or number.":"This plan has no tasks yet.");
+    return;
+  }
+  const totals=element(area,"div",undefined,"time-totals");
+  for (const [field,label] of [["work","Work"],["checks","Checks"],["gates","Gates"]]) {
+    const values=rows.map(row=>row[field]).filter(n=>n!=null);
+    const item=element(totals,"span",label,field);
+    element(item,"strong",elapsed(values.length?values.reduce((a,b)=>a+b):null));
+  }
+  const pending=rows.reduce((n,row)=>n+(row.t.timing?.pending ?? 0),0);
+  if (pending) element(totals,"span",pending+" pending","pending");
+  if (!rows.some(row=>row.peak)) element(area,"p","No finished spans here. Export again after a stage finishes.");
+  const headings=element(area,"div",undefined,"time-grid time-labels");
+  const labels=["Task","Work / Est.","Checks","Gates","Rework","Longest"];
+  for (const label of labels) element(headings,"span",label);
+  for (const {t,work,checks,gates,rework,peak,longest,over} of rows) {
+    const row=button(area,"",()=>{
+      select(t.id);
+      if (matchMedia("(max-width:860px)").matches) $("inspector").focus();
+    },"time-grid time-row");
+    row.id="time-"+t.id;
+    row.setAttribute("aria-pressed",String(t.id===current));
+    const title=element(row,"span",undefined,"time-task");
+    element(title,"strong","#"+t.id+"  "+t.title);
+    const meta=element(title,"small","P"+t.phase+"  /  "+(t.owner ?? "Unassigned"));
+    if (t.timing?.pending) element(meta,"span","  /  Pending","pending");
+    const estimate=t.minutes*60;
+    [work,checks,gates,rework,longest].forEach((value,i)=>{
+      const cell=element(row,"span",undefined,"time-cell");
+      element(cell,"small",labels[i+1],"time-label");
+      const display=element(cell,"span",elapsed(value));
+      if (i===0) {
+        element(display,"small"," / "+elapsed(estimate));
+        if (value!=null) {
+          cell.classList.toggle("over",over>0);
+          progress(cell,value,Math.max(value,estimate));
+          cell.title=over===0?"Matched estimate":elapsed(Math.abs(over))+(over>0?" over estimate":" under estimate");
+          if (key==="over") element(cell,"small",cell.title);
+        }
+      }
+      if (i===4 && peak) element(cell,"small",stageName(peak));
+    });
+  }
+}
+function spans(area,t) {
+  if (!t.timing?.spans.length) return;
+  const details=element(area,"details",undefined,"spans");
+  details.open=pressed("time") || pressed("heat");
+  element(details,"summary","Elapsed stages including waits");
+  const {longest}=measurements[t.id-1];
+  for (const span of t.timing.spans) {
+    const row=element(details,"div",undefined,category(span));
+    const line=element(row,"div",undefined,"row");
+    element(line,"strong",stageName(span));
+    element(line,"span",span.seconds==null?"Pending":elapsed(span.seconds));
+    const role=span.slot?roles[span.slot-1]:"Gate";
+    element(row,"small",role+"  /  "+span.state);
+    if (span.seconds!=null) progress(row,span.seconds,longest);
+  }
+}
 function field(parent,label,value,type="text") {
   const box=element(parent,"label",label);
   const input=element(box,"input");
@@ -298,6 +399,7 @@ function inspect() {
   element(area,"h2",t.title);
   element(area,"small",phases[t.phase-1].name+"  /  Wave "+criticalPath.waves.get(t.id)+"  /  "+t.minutes+" min");
   if (t.issue) element(area,"p",t.issue,"issue");
+  spans(area,t);
   element(area,"h3","Workflow");
   element(area,"p",t.route,"context");
   if (t.lock) element(area,"p","Output lock  /  "+t.lock);
@@ -391,19 +493,43 @@ $("undo").onclick=()=>{
   current=Math.min(tasks.length,current);
   render();
 };
-for(const id of ["critical","finished"]) $(id).onclick=()=>{toggle(id);graph()};
-$("search").oninput=graph;
+for(const id of ["critical","finished","heat"]) $(id).onclick=()=>{toggle(id);graph()};
+$("rank").onchange=()=>{
+  profile();
+  $("profile").scrollTop=0;
+};
+$("search").oninput=()=>{
+  if (pressed("time")) profile();
+  else graph();
+};
 $("search").onkeydown=e=>{
   if(e.key!=="Enter")return;
   const q=$("search").value.trim().toLowerCase();
-  const match=tasks.find(t=>String(t.id)===q || "#"+t.id===q) || tasks.find(t=>t.title.toLowerCase().includes(q));
+  const match=tasks.find(t=>String(t.id)===q || "#"+t.id===q) || tasks.find(matches);
   if(match)select(match.id,true);
 };
-for(const id of ["flow","load"]) $(id).onclick=()=>{
-  toggle("flow",id==="flow"); toggle("load",id==="load");
-  $("viewport").hidden=$("scale").hidden=$("search").hidden=$("critical").hidden=$("finished").hidden=id==="load";
-  $("workload").hidden=id==="flow";
-  scale();
+const panels={flow:"viewport",load:"workload",time:"profile",checks:"builds"};
+for(const id of Object.keys(panels)) $(id).onclick=()=>{
+  for (const [tab,panel] of Object.entries(panels)) {
+    toggle(tab,id===tab);
+    $(panel).hidden=id!==tab;
+  }
+  $("search").hidden=id!=="flow" && id!=="time";
+  $("critical").hidden=$("heat").hidden=$("finished").hidden=document.querySelector("footer").hidden=id!=="flow";
+  if (id==="flow") {
+    graph();
+    $("task-"+current)?.scrollIntoView({block:"nearest",inline:"nearest"});
+  }
+  if (id==="time") {
+    profile();
+    $("profile").scrollTop=0;
+    const details=$("inspector").querySelector(".spans");
+    if (details) details.open=true;
+  }
+  if (id==="checks" && !$("builds").hasChildNodes()) {
+    if (typeof checks==="function") checks($("builds"));
+    else element($("builds"),"p","This snapshot has no build measurements.");
+  }
 };
 for(const [id,delta] of [["minus",-.1],["plus",.1],["fit",0]])$(id).onclick=()=>{
   automatic=delta===0;
@@ -423,9 +549,11 @@ function render() {
   graph();
   inspect();
   load();
+  if (pressed("time")) profile();
 }
 window.addEventListener("resize",scale);
 window.addEventListener("beforeunload",e=>{
   if(!saved && tasks.some(changed)){e.preventDefault();e.returnValue=true;}
 });
+/*CHECKS_JS*/
 render();

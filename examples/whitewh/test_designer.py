@@ -82,6 +82,37 @@ class Designer(unittest.TestCase):
         self.fixture = Fixture(Path(tmp.name) / "checkpoint")
         self.click = self.fixture.click
 
+    def test_completed_work_retries_and_waiting_for_evidence_are_distinct(self):
+        f = self.fixture
+        self.click("add", "Verify a release")
+        self.click("open", 1)
+        self.click("pipeline", "release")
+        self.click("home")
+        self.click("approve")
+        f.owner.votes["review-1-1"] = 4
+        f.until("build")
+        with whitewh.store(f.path) as db:
+            ticket = whitewh.team(db)["gate"]["ticket"]
+            db.execute("UPDATE stage_run SET started=100, ended=115 WHERE kind='work' AND ordinal=1")
+            db.execute("UPDATE stage_run SET started=115, ended=120 WHERE kind='work' AND ordinal=2")
+            db.execute("UPDATE stage_run SET started=120, ended=128 WHERE kind='review'")
+        snapshot = f.export()
+        d.include_timing(snapshot, f.path)
+        value = snapshot["tasks"][0]["timing"]
+        self.assertEqual((value["work"], value["checks"], value["rework"]), (20, 16, 15))
+        self.assertEqual((value["gates"], value["pending"]), (0, 1))
+        self.assertIsNone(value["spans"][-1]["seconds"])
+        self.assertEqual(value["spans"][-1]["slot"], 0)
+        self.assertNotIn(ticket, d.canonical(snapshot))
+        self.assertNotIn("request", d.canonical(value))
+        self.assertIn(b"Measured builds", d.render(snapshot))
+        self.assertNotIn(b"/*CHECKS", d.render(snapshot))
+        self.click("open", 1)
+        self.click("history")
+        self.assertIn("20s against", str(whitewh.view(f.path, d.PAGE)))
+        with self.assertRaises(d.Refused):
+            d.include_timing(snapshot, f.path)
+
     def test_paged_roster_projects_all_slots_and_assignments(self):
         from test_roster import provider
         import configure
@@ -242,9 +273,10 @@ class Designer(unittest.TestCase):
         self.addCleanup(host.close)
         scope = d.identity(host, PROGRAM)
         host.close()
-        cli("export", "--operator", operator, "--output", output)
+        cli("export", "--operator", operator, "--output", output, "--measurements")
         self.assertEqual(output.stat().st_mode & 0o777, 0o600)
         data = json.loads(output.read_text().split('id="data">')[1].split("</script>")[0])
+        self.assertEqual(data["measurements"], {"items": [], "truncated": False})
         entries = [dict(id=i, phase=1, before=None, after=dict(
             title=f"Example {i}", deps=[1] if i > 1 else [], minutes=30)) for i in (1, 2)]
         proposed = changes(data, *entries)

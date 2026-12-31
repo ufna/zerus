@@ -35,10 +35,13 @@
           <div class="switch">
             <button id="flow" aria-pressed="true">Graph</button>
             <button id="load" aria-pressed="false">Workload</button>
+            <button id="time" aria-pressed="false">Time</button>
+            <button id="checks" aria-pressed="false">Builds</button>
           </div>
           <input type="search" id="search" placeholder="Find a task" aria-label="Find a task by title or number">
           <div class="grow"></div>
           <button id="critical" aria-pressed="true" title="Highlight the longest path by planned minutes">Critical path</button>
+          <button id="heat" aria-pressed="false" title="Tint cards by elapsed Work across all attempts, including waits">Heat</button>
           <button id="finished" aria-pressed="false">Dim finished</button>
         </nav>
         <div id="viewport" tabindex="0" aria-label="Scrollable dependency graph">
@@ -48,7 +51,26 @@
           </div>
         </div>
         <section id="workload" hidden></section>
+        <section id="profile" hidden aria-label="Task timings">
+          <div class="time-head">
+            <h2>Elapsed time</h2>
+            <label>Rank by
+              <select id="rank">
+                <option value="work">Work</option>
+                <option value="over">Work over estimate</option>
+                <option value="checks">Checks</option>
+                <option value="gates">Gates</option>
+                <option value="rework">Rework</option>
+                <option value="longest">Longest stage</option>
+              </select>
+            </label>
+          </div>
+          <p>Finished stages include waits. Rework counts earlier attempts within Work.</p>
+          <div id="times"></div>
+        </section>
+        <section id="builds" hidden aria-label="Builds"></section>
         <footer>
+          <span id="heatScale" hidden></span>
           <span class="key accepted">Accepted</span><span class="key active">Active</span>
           <span class="key draft">Draft</span><span class="key attention">Attention</span>
           <span id="edgeCount"></span>
@@ -60,7 +82,7 @@
           </div>
         </footer>
       </section>
-      <aside id="inspector" aria-label="Selected task"></aside>
+      <aside id="inspector" tabindex="-1" aria-label="Selected task"></aside>
     </section>
     <div id="note" role="status">Offline copy. Only a separate operator approval can change the team plan.</div>
   </main>
