@@ -165,6 +165,14 @@ class Brief(unittest.TestCase):
             if len(prompts) == 1:
                 provider = self.provider(program)
         self.assertEqual((report.get("gate"), report["completed"]), ("decide", 1))
+        for action in ("workflow", "waiting"):
+            page = provider.view(self.checkpoint, PAGE)
+            event = dict(PAGE, revision=page["revision"], request=secrets.token_hex(16), id=action)
+            self.assertEqual(provider.command(self.checkpoint, event), {"status": "applied"})
+        page = provider.view(self.checkpoint, PAGE)
+        self.assertLessEqual(len(page["rows"]), 12)
+        details = "".join(r["value"] for r in page["rows"] if r["label"].startswith("Details"))
+        self.assertEqual(details, second["details"])
         expected = [(2, "Work"), (4, "Review"), (3, "Test"), (1, "Lead"), (3, "Work"), (3, "Verify")]
         self.assertEqual([(slot, text.split()[0]) for slot, text in prompts], expected)
         for (_, text), row in zip(prompts, [first] * 4 + [second] * 2):

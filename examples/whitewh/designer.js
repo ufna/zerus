@@ -452,13 +452,13 @@ $("add").onclick=()=>{
   title.oninput=()=>{
     const s=title.value;
     $("confirm").disabled=!s || s.trim()!==s || [...s].length>96 || s.startsWith("[") ||
-      /[\p{C}\p{Zl}\p{Zp}]/u.test(s) || new TextEncoder().encode(s).length>108;
+      /[\p{C}\p{Zl}\p{Zp}]/u.test(s) || new TextEncoder().encode(s).length>(plan.titleBytes ?? 108);
   };
   title.focus();
   $("confirm").onclick=()=>{
     $("dialog").close();
     update({id:n,title:title.value,phase:Number(phase.value),minutes:15,owner:null,
-      state:"Draft",deps:[],reserved:0,route:"Team default on import",pipeline:"default"});
+      state:"Draft",deps:[],reserved:0,capacity:plan.titleBytes ?? 108,route:"Team default on import",pipeline:"default"});
   };
 };
 $("review").onclick=()=>{

@@ -59,8 +59,9 @@ def canonical(value):
 class Pages:
     """One writer. Stop at any intervening revision, stale offer or lost result."""
 
-    def __init__(self, request):
+    def __init__(self, request, *, title_bytes=108):
         self.request = request
+        self.title_bytes = title_bytes
         self.read()
 
     def read(self, revision=None):
@@ -163,6 +164,7 @@ class Pages:
             self.select(selected)
         check(sum(t["state"] == "Accepted" for t in tasks) == accepted)
         return dict(**identity, revision=self.revision, team=team, goal=goal, state=first["label"],
+                    titleBytes=self.title_bytes,
                     returns=returns, effects=effects, roles=profile[3:], phases=phases, tasks=tasks)
 
     def edit_links(self, before, after):
@@ -256,7 +258,7 @@ def preflight(snapshot, changes):
               "Only draft phases are editable")
         if change["before"] is None:
             check(n == len(tasks) + 1, "New task number changed")
-            tasks.append(dict(phase=phase, reserved=0))
+            tasks.append(dict(phase=phase, reserved=0, capacity=snapshot.get("titleBytes", 108)))
         else:
             check(n <= len(tasks), "Task missing")
             task = tasks[n - 1]
@@ -380,7 +382,7 @@ def run(args):
         program = host.db.execute("SELECT program FROM installation").fetchone()[0]
         check(recognized(program), "Unrecognized provider release")
         scope = identity(host, sha256(program).hexdigest())
-        pages = Pages(SessionViews([host]).request)
+        pages = Pages(SessionViews([host]).request, title_bytes=384 if host.text_bytes(program) == 1024 else 108)
         if args.command == "apply":
             apply_edits(pages, scope, patch, approval)
             print("Applied draft changes", len(patch["changes"]), "at revision", pages.revision)

@@ -98,7 +98,7 @@ def attempt(host, args):
         before_work = task["index"] == 0 and task["state"] in ("queued", "starting")
         for key in ("state", "index", "run"):
             task.pop(key, None)
-        return dict(task=task, stages=stages), gate, attached, before_work
+        return dict(task=task, stages=stages), gate, attached, before_work, host.text_bytes(program)
 
 
 def context(args, digest):
@@ -139,7 +139,7 @@ def review(args):
             "invalid_deadline")
     with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
         require(status["generation"] == host.generation, "changed_installation")
-        target, gate, attached, before_work = attempt(host, args)
+        target, gate, attached, before_work, message_bytes = attempt(host, args)
     ticket_file = control.canonical(args.build_file, new=True)
     require(ticket_file.parent == root.parent, "need_private_build_gate")
     control.outside_checkout(ticket_file)
@@ -185,7 +185,7 @@ def review(args):
         for kind in ("work", *target["stages"]):
             if kind not in whitewh.GATES:
                 try:
-                    whitewh.prompt(scoped, kind)
+                    whitewh.prompt(scoped, kind, max_bytes=message_bytes)
                 except whitewh.Invalid:
                     raise control.Refused("baseline_message_too_long") from None
     digest = runner._digest(scope)

@@ -866,7 +866,7 @@ def wake_tasks(p):
                 release_wait(p, task, "met")
 
 
-def prompt(task, kind):
+def prompt(task, kind, *, max_bytes=MESSAGE_BYTES):
     criteria = " Require " + task["criteria"] + "." if task["criteria"] else ""
     details = " Details. " + task["details"] + "." if "details" in task else ""
     note = " Fix " + task["note"] + "." if kind == "work" and task["note"] else ""
@@ -889,7 +889,7 @@ def prompt(task, kind):
         instruction = "Resume. " + instruction
     text = (f"{kind.title()} #{task['n']} A{task['ordinal']}. {instruction} {task['text']}."
             f"{criteria}{details}{note} Report 1 pass, 0 fail, 2 blocked{findings}.")
-    require(len(text.encode()) <= MESSAGE_BYTES)
+    require(len(text.encode()) <= max_bytes)
     return text
 
 
@@ -2978,6 +2978,8 @@ def waiting(ui):
         t, kind = p.tasks[gate["task"]], gate["kind"]
         ui.row(f"#{t['n']}  Attempt {gate['ordinal']}", t["text"])
         ui.row("Acceptance", t["criteria"] or "Complete the requested task")
+        if "details" in t:
+            ui.full_text("Details", t["details"])
         if kind == "land":
             ui.row("Local Git update", "Keep this task open until the operator confirms the branch update. "
                    "Cancel a queued update through the operator to return the task for correction.")
@@ -2998,8 +3000,10 @@ def waiting(ui):
             ui.row("Review", "Check the work and the self-check before deciding.")
             ui.action("accept", "Accept this step", lambda: resolve_gate(p, True, "Owner accepted"))
             ui.action("return", "Return for correction", lambda: resolve_gate(p, False, "Owner returned"))
+    # Reserve two rows for instructions on every page of an extended plan.
+    held_page = 2 if MESSAGE_BYTES > 256 else 4
     for t in ui.window([t for t in p.tasks.values() if t.get("renew_baseline") or
-                        t["state"] == "held" and not escalating(p, t)], 4):
+                        t["state"] == "held" and not escalating(p, t)], held_page):
         ui.row(f"Held #{t['n']}", "Review new file scope with the operator" if t.get("renew_baseline") else t["reason"])
     ui.open()
     ui.action("phases", "Phases")

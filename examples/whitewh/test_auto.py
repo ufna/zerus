@@ -119,6 +119,28 @@ class Follow(unittest.TestCase):
         self.unrelated.write_text("unrelated private change")
         return ["--base", self.build.head, "--path", "src/input.txt", "--prior", "other/half.txt"]
 
+    def test_baseline_preflight_uses_the_installed_message_limit(self):
+        import configure
+        import test_brief
+        self.cli.cli("revoke")
+        path = self.cli.root / "extended.py"
+        row = dict(test_brief.brief(), pipeline="release")
+        path.write_bytes(configure.render(4, plan=test_brief.plan(row)))
+        path.chmod(0o600)
+        self.cli.scope.update(program=str(path))
+        self.cli.config.write_text(json.dumps(self.cli.scope))
+        self.cli.operator = self.cli.root / "extended"
+        self.opts[self.opts.index("--operator")+1] = str(self.cli.operator)
+        self.cli.install()
+        self.cli.click("approve")
+        args = self.prior()
+        self.assertEqual(len(self.plan(*args)), 64)
+        # A long prior path can still push the complete instruction over 1 KiB.
+        with patch.object(auto, "inspect_files", return_value={}):
+            with self.assertRaisesRegex(control.Refused, "baseline_message_too_long"):
+                self.plan(*args[:-1], "prior/" + "a"*230)
+        self.assertFalse(self.cli.messages)
+
     def test_baseline_requires_unchanged_review_and_clean_output(self):
         args = self.prior()
         pin = self.plan(*args)
