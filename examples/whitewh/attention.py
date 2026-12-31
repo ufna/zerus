@@ -1,0 +1,352 @@
+"""List WhiteWh owner decisions from explicitly named private source operators."""
+
+import argparse
+from contextlib import closing, contextmanager
+import fcntl
+from itertools import zip_longest
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import sys
+import time
+from types import SimpleNamespace
+import uuid
+
+if __package__:
+    from . import control
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import control
+    finally:
+        sys.path.pop(0)
+
+
+# Only fixed descriptions and checked identifiers cross the reporting boundary.
+ACTIONS = {
+    "unavailable": "Check the private operator and kit. Read this team again before deciding.",
+    "inactive": "Check operator status and authorization before acting.",
+    "command": "Inspect the unresolved page command and query its original outcome.",
+    "notification": "Check the original operator notification receipt. Do not resubmit.",
+    "delivery": "Inspect the owner audit for uncertain delivery. Do not repeat the input.",
+    "git_unknown": "Inspect the original local Git transaction. Do not replay the update.",
+    "missing": "Inspect the missing reservation and original receipt. Do not retry.",
+    "pending": "Check the original reservation in the operator audit before continuing.",
+    "error": "Inspect the operator audit and Waiting for you before continuing.",
+    "exhausted": "Check the remaining grant and unfinished work before dispatch.",
+    "held": "Open the task and inspect Attempts and evidence before authorizing a correction.",
+    "slot": "Review the unavailable member and affected assignments.",
+    "parked": "Inspect the task's waiting condition before resuming.",
+    "build": "Review the Build inputs with the operator for this attempt.",
+    "land": "Check the measured commit, local queue and original Git outcome.",
+    "owner": "Review build evidence in Waiting for you before recording a verdict.",
+    "decide": "Review the self-check and decide in Waiting for you.",
+    "recommendation": "Review the pipeline suggestion in Designer.",
+    "inbox": "Open the numbered Lead inbox request and review its result.",
+    "delayed": "Check this Lead request and its original session. It has waited at least 20 minutes.",
+    "budget": "Review elapsed time and notices in Team operations / Time budgets.",
+    "draft": "Inspect the draft, routes and dependencies in Phases before approval.",
+    "paused": "Check the pause and outstanding work before resuming.",
+}
+
+
+class Invalid(ValueError):
+    pass
+
+
+def require(ok, code="invalid_data"):
+    if not ok:
+        raise Invalid(code)
+
+
+def number(value, maximum, low=1):
+    require(type(value) is int and low <= value <= maximum)
+    return value
+
+
+def digest(value):
+    return control.digest(control.encode(value))
+
+
+def stamp(path, *, folder=False, private=True):
+    info = path.lstat()
+    require(info.st_uid == os.geteuid() and not info.st_mode & (0o077 if private else 0o022)
+            and (stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode) and info.st_nlink == 1),
+            "unsafe_storage")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@contextmanager
+def snapshot(path, *, operator=False):
+    # The source operator uses rollback journals. Never open a live WAL, create
+    # shared-memory files, attempt recovery, or read past an interrupted write.
+    def pin():
+        require(not any(os.path.lexists(str(path) + s) for s in ("-wal", "-shm", "-journal")), "busy")
+        return stamp(path, private=operator)
+
+    before = pin()
+    require(0 < before[2] <= 1 << 30, "size_limit")
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=0)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA temp_store=MEMORY")
+        if hasattr(db, "setlimit"):
+            db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 << 20)
+        ticks = iter(range(1000))
+        db.set_progress_handler(lambda: next(ticks, None) is None, 1000)
+        schema = db.execute("SELECT type,sql FROM sqlite_schema WHERE type IN ('table','view') LIMIT 65").fetchall()
+        require(len(schema) <= 64 and all(t == "table" and re.match(r"CREATE\s+TABLE\b", sql, re.I)
+                                          for t, sql in schema), "unsupported_store")
+        yield db
+    require(pin() == before, "changed")
+
+
+def one(db, sql):
+    rows = db.execute(sql + " LIMIT 2").fetchall()
+    require(len(rows) == 1)
+    return rows[0]
+
+
+def checkpoint(db, team, targets, history, now, add):
+    require(db.execute("PRAGMA user_version").fetchone()[0] in
+            (1, 2, 101, 102, 201, 202, 301, 302, 401, 402), "unsupported_checkpoint")
+    data = json.loads(one(db, "SELECT data FROM team")[0], object_pairs_hook=control.unique)
+    require(data.get("previous_team") == history, "different_history")
+    team["revision"] = number(data["revision"], 2**53 - 1)
+    slots, phases = len(targets), data["phases"]
+    require(len(data["roles"]) == slots and 1 <= len(phases) <= 8
+            and (data["targets"] == targets or data["targets"] == [] and not data["effects"]),
+            "different_roster")
+    if data["error"]:
+        add("error")
+    if data["paused"]:
+        add("paused")
+    for seat in data["unavailable"]:
+        add("slot", slot=number(seat, slots))
+    if (data["proposal"] or {}).get("state") in ("ready", "failed"):
+        add("recommendation")
+    inbox = data.get("inbox", [])
+    require(len(inbox) <= 32)
+    for n, item in enumerate(inbox, 1):
+        require(item["id"] == n)
+        state = item["state"]
+        if state in ("ready", "answered", "failed", "deferred"):
+            require(item["kind"] in ("add", "pipeline", "retry", "question", "budget"))
+            add("inbox", request=n, topic=item["kind"], state=state)
+        elif state in ("queued", "starting", "running") and now - item["created"] >= 1200:
+            add("delayed", request=n)
+
+    # The provider bounds every installation to 128 session operations.
+    # Gate rows are separate. Read only the fields needed for current waits.
+    elapsed, failures, gates = {}, {}, {}
+    pending = set()
+    stages = ("start", "work", "review", "test", "lead", "verify", "build", "owner", "decide", "land")
+    for i, row in enumerate(db.execute("SELECT task,ordinal,slot,kind,state,started,ended "
+                                       "FROM stage_run ORDER BY rowid LIMIT 1025")):
+        require(i < 1024, "size_limit")
+        task, attempt, slot, kind, state, started, ended = row
+        number(task, 64, 0)
+        number(attempt, 32, 0)
+        number(slot, slots, 0)
+        if slot and kind != "start":
+            duration = (now if ended is None else ended) - started
+            elapsed[slot] = elapsed.get(slot, 0) + max(0, duration)
+        if state in ("missing", "unknown", "reserved"):
+            require(slot and slot not in pending)
+            pending.add(slot)
+            add("missing" if state == "missing" else "pending", slot=slot, task=task)
+        if state in ("failed", "blocked", "refused", "invalid") and kind in stages:
+            failures[task, attempt] = dict(stage=kind, outcome=state)
+        if state == "gate":
+            require(kind in ("owner", "decide", "build", "land"))
+            gates[task, attempt] = kind
+    require(len(data.get("budgets", {})) <= slots)
+    for key, limit in data.get("budgets", {}).items():
+        slot = number(int(key), slots)
+        minutes = number(limit["minutes"], 1440)
+        if elapsed.get(slot, 0) >= 60 * minutes:
+            add("budget", slot=slot, minutes=minutes, noticeRequested="notice" in limit)
+
+    drafts, active, gate = set(), False, data["gate"]
+    for n, (key, text) in enumerate(db.execute("SELECT number,data FROM task ORDER BY number LIMIT 65"), 1):
+        require(n <= 64 and len(text) <= 8192, "size_limit")
+        task = json.loads(text, object_pairs_hook=control.unique)
+        require(key == task["n"] == n)
+        phase = number(task["phase"], len(phases))
+        attempt = number(task["ordinal"], 10)
+        fields = dict(task=n, phase=phase, attempt=attempt, author=number(task["owner"], slots))
+        state = task["state"]
+        if not phases[phase-1]["released"]:
+            drafts.add(phase)
+        active |= state != "accepted"
+        if state == "held":
+            add("held", **fields, **failures.get((n, attempt), {}))
+        elif state == "parked":
+            kind = task["park"]["kind"]
+            require(kind in ("time", "external", "task"))
+            add("parked", **fields, condition=kind)
+        elif state == "gate":
+            require((gate["task"], gate["ordinal"]) == (n, attempt)
+                    and gates.pop((n, attempt)) == gate["kind"])
+            add(gate["kind"], **fields)
+            gate = None
+        else:
+            require(state in ("queued", "starting", "running", "accepted"))
+    require(gate is None and not gates)
+    for i, phase in enumerate(phases, 1):
+        if i in drafts or phase.get("free") and not phase["released"]:
+            add("draft", phase=i)
+    if (active or any(p.get("free") and not p.get("closed") for p in phases)) and (
+            not team["remaining"] or data["effects"] >= 128):
+        add("exhausted")
+
+
+def inspect(root, team, now, add):
+    require(root.resolve(strict=True) == root, "unsafe_storage")
+    stamp(root.parent, folder=True)
+    directory = stamp(root, folder=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        # Share the existing coordinator lease briefly. Never wait for a busy worker.
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        require(os.path.samestat(os.fstat(fd), root.lstat()), "changed")
+        with snapshot(root / "operator.db", operator=True) as db:
+            install = one(db, "SELECT * FROM installation")
+            saved = one(db, "SELECT * FROM whitewh_control")
+            generation, program = install["generation"], install["program"]
+            require(str(uuid.UUID(generation)) == generation == saved["generation"], "wrong_generation")
+            require(control.recognized(program) and control.digest(program) == install["digest"], "unknown_program")
+            # The provider pins the decoded history, including any cutover plan.
+            transfer = re.search(rb"^TRANSFER = json\.loads\(([^\n]*)\)$", program, re.M)
+            history = None
+            if transfer:
+                obj = json.loads(json.loads(transfer[1]))
+                history = control.digest(json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                                                    separators=(",", ":")).encode())
+            host = SimpleNamespace(root=root, generation=generation, db=db)
+            require(re.fullmatch("[a-f0-9]{64}", saved["scope_sha"]) and saved["binding"] == control.binding(
+                host, saved["cli"], saved["cli_sha"], saved["scope_sha"]), "wrong_binding")
+            envelope, pairs = json.loads(install["targets"], object_pairs_hook=control.unique)
+            targets = [key for key, _ in pairs]
+            require(envelope == "session.owner/1" and len(targets) == len(set(targets))
+                    == int(re.search(rb'"targets":"([0-9]+)"', program[:256])[1]), "different_roster")
+            state = install["state"]
+            require(state in ("active", "closing", "enrolling", "expired", "revoked"))
+            if state == "active" and install["expires"] <= now:
+                state = "expired"
+            team.update(status=state, generation=generation, programSha256=install["digest"],
+                        scopeSha256=saved["scope_sha"], remaining=number(install["budget"], 128, 0))
+            if state != "active":
+                add("inactive")
+            tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+            for name, kind in (("notifications", "notification"), ("view_tickets", "command")):
+                if name in tables and db.execute(f"SELECT 1 FROM {name} WHERE activation=? "
+                                                 "AND status='unknown' LIMIT 1", (generation,)).fetchone():
+                    add(kind)
+            if db.execute("SELECT 1 FROM effects WHERE state IN ('unknown','declining') "
+                          "OR delivery='unknown' LIMIT 1").fetchone():
+                add("delivery")
+            if "whitewh_land" in tables and db.execute(
+                    "SELECT 1 FROM whitewh_land WHERE state='unknown' LIMIT 1").fetchone():
+                add("git_unknown")
+            data = root / "data"
+            if "release_state" in tables:
+                row = db.execute("SELECT directory,candidate_id FROM release_state LIMIT 1").fetchone()
+                if row:
+                    require(row[1] is None, "pending_update")
+                    if row[0]:
+                        data = root / ("data-" + str(uuid.UUID(row[0])))
+            path = data / "checkpoint"
+            marker = data / "checkpoint.initialized"
+            if os.path.lexists(data):
+                stamp(data, folder=True)
+            if not os.path.lexists(path) and not os.path.lexists(marker):
+                require(not db.execute("SELECT 1 FROM effects LIMIT 1").fetchone()
+                        and not db.execute("SELECT 1 FROM control WHERE action!='install' LIMIT 1").fetchone(),
+                        "missing_checkpoint")
+            else:
+                stamp(marker, private=False)
+                with snapshot(path) as store:
+                    checkpoint(store, team, targets, history, now, add)
+        require(stamp(root, folder=True) == directory, "changed")
+    finally:
+        os.close(fd)
+
+
+def report(operators, *, limit=12, offset=0, expect=None):
+    """Return one digest-bound page without invoking the operator or the provider."""
+    number(limit, 40)
+    number(offset, 10000, 0)
+    require(1 <= len(operators) <= 16, "operator_count")
+    roots, names, teams, queues = set(), set(), [], []
+    now = int(time.time())
+    for name, path in operators:
+        root = Path(path)
+        require(re.fullmatch("[A-Za-z][A-Za-z0-9_-]{0,31}", name) and name not in names and root not in roots
+                and root.is_absolute() and ".." not in root.parts and str(root) == str(path), "invalid_operator")
+        roots.add(root)
+        names.add(name)
+        team = dict(name=name, pathSha256=digest(str(root)))
+        queue = []
+
+        def add(kind, **fields):
+            queue.append(dict(team=name, kind=kind, **fields, action=ACTIONS[kind]))
+
+        try:
+            inspect(root, team, now, add)
+            require(len(queue) <= 200, "size_limit")
+        except (OSError, sqlite3.Error, TypeError, ValueError, KeyError, IndexError, AttributeError,
+                RuntimeError, OverflowError) as error:
+            reason = str(error) if isinstance(error, Invalid) else (
+                "busy" if isinstance(error, BlockingIOError) else "unreadable")
+            team = dict(name=name, pathSha256=digest(str(root)), status="unavailable", reason=reason)
+            queue.clear()
+            add("unavailable")
+        team["items"] = len(queue)
+        teams.append(team)
+        queues.append(sorted(queue, key=lambda row: list(ACTIONS).index(row["kind"])))
+    # Surface one decision from each team before filling a page from a large queue.
+    rows = [row for group in zip_longest(*queues) for row in group if row]
+    key = digest([teams, rows])
+    require((offset == 0 and expect is None) or expect == key, "changed_queue")
+    require(offset == 0 or offset < len(rows), "invalid_offset")
+    end = offset + limit
+    return dict(teams=teams, rows=rows[offset:end], total=len(rows), offset=offset,
+                nextOffset=end if end < len(rows) else None, queueSha256=key)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--operator", action="append", required=True, metavar="NAME=/absolute/folder")
+    parser.add_argument("--limit", type=int, default=12)
+    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--expect")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        result = report([item.partition("=")[::2] for item in args.operator], limit=args.limit,
+                        offset=args.offset, expect=args.expect)
+    except Invalid as error:
+        print(json.dumps(dict(error=str(error))), file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, sort_keys=True))
+    else:
+        for t in result["teams"]:
+            identity = t.get("scopeSha256", t["pathSha256"])[:12]
+            print(t["name"], identity, t["status"], t.get("reason", ""), f"({t['items']})")
+        for row in result["rows"]:
+            fields = " ".join(f"{k}={v}" for k, v in row.items() if k not in ("team", "kind", "action"))
+            print(row["team"], row["kind"], fields, row["action"])
+        print("Queue SHA-256", result["queueSha256"])
+        if result["nextOffset"] is not None:
+            print("Next page", "--offset", result["nextOffset"], "--expect", result["queueSha256"])
+    return int(any(t["status"] == "unavailable" for t in result["teams"]))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

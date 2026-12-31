@@ -89,6 +89,27 @@ def area(repo, base, root, key, *, create=None):
     return dict(status="created", **proposed)
 
 
+def _release_runs(db, key, task):
+    # Six publication stages, at most one explicit deferral and a sentinel.
+    # Count a result only when its matching continuation actually passed.
+    rows = db.execute("SELECT id,kind,slot,state,result FROM stage_run WHERE task=? AND ordinal=? "
+                      "AND kind!='start' ORDER BY rowid LIMIT 8", key).fetchall()
+    resumed, runs = None, []
+    for i, (name, kind, slot, state, result) in enumerate(rows):
+        original = f"{kind}-{key[0]}-{key[1]}"
+        if state == "parked":
+            _require(resumed is None and kind in ("work", "review") and result == "6"
+                     and name == original and i + 1 < len(rows)
+                     and rows[i + 1] == (name + "-resume", kind, slot, "passed", "1"),
+                     "need_release_checks")
+            resumed = kind
+            continue
+        _require(name == original + ("-resume" if resumed == kind else ""), "need_release_checks")
+        runs.append((kind, state, result))
+    _require(task.get("continuation") == resumed, "need_release_checks")
+    return runs
+
+
 def _cleared(host, ticket):
     """The ordinary release is already accepted. A publication still needs its Land receipt."""
     verified = runner.verified(host, ticket)
@@ -101,7 +122,7 @@ def _cleared(host, ticket):
     with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202, 301, 302),
+        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402),
                  "unsupported_checkpoint")
         key = (verified["task"], verified["attempt"])
         task = db.execute("SELECT data FROM task WHERE number=?", key[:1]).fetchone()
@@ -112,8 +133,7 @@ def _cleared(host, ticket):
         _require((current.get("n"), current.get("ordinal")) == key
                  and stage == ("build", "passed", "1", verified["evidenceSha256"]),
                  "need_accepted_attempt")
-        runs = db.execute("SELECT kind,state,result FROM stage_run WHERE task=? AND ordinal=? "
-                          "AND kind!='start' ORDER BY rowid LIMIT 8", key).fetchall()
+        runs = _release_runs(db, key, current)
         team = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
         pipeline = team["catalog"][current["pipeline"]]
         if "land" in pipeline:

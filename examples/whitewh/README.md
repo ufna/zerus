@@ -126,6 +126,38 @@ Numeric results establish the sender's verdict and cannot prove quality.
   delivery is uncertain. **Disable** ends the installation's access.
   Check for **Access ended** and handle any running agents separately.
 
+## Let a member work on something else
+
+Open a released task before Work or before the Review immediately after
+Work. Pause assignments first if the team is already running. Choose
+**Wait before dispatch** to delay that step or **Let the member wait
+once** to give the assigned member a choice. Enter one condition.
+
+| Input | When the step can run |
+| --- | --- |
+| `after 120` | Two minutes after the wait starts. Choose 1 to 604800 seconds. |
+| `task 3` | Task 3 is accepted. Choose an earlier unfinished task in the same or an earlier released phase. This option requires an empty output label on the waiting task. |
+| `external Desktop update` | A [separately approved observer](conditions.md) confirms the installed version or a specific GitHub run. The label helps identify the wait. |
+
+With the second option the member may answer **6** on that one request.
+Zerus then frees the slot for other tasks. On resumption the same member
+receives a new message in the same attempt, once. The original task,
+acceptance criteria and correction stay in the message. Answering 6 on
+any other request holds the task for inspection. Allow one extra send in
+the budget. Long messages that exceed 256 UTF-8 bytes with the new option
+are refused. Attempts with a reviewed shared-folder baseline cannot wait.
+
+Timers and task checks run in the scheduler. Keep the desktop or
+[source operator](control.md) running. **Resume now without waiting**
+withdraws a wait. It does not accept a task or bypass its checks. A failed
+external condition puts the task on hold. After work has started, the
+task retains its output label through acceptance. Pausing the team still
+prevents dispatch. The first wait or member option upgrades the team's
+checkpoint to 401 or 402. Earlier providers cannot read it.
+
+To see decisions across several private source installations, use the
+[owner queue](attention.md).
+
 ## Keep a phase open
 
 In **Phases** select the last draft and choose **Use Free mode**. Go back

@@ -111,7 +111,7 @@ def plan(host, title, limit, expires, *, separate_phase=False):
             db.execute("PRAGMA trusted_schema=OFF")
             db.execute("BEGIN")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            _require(version in (1, 2, 101, 102, 201, 202, 301, 302), "wrong_schema")
+            _require(version in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402), "wrong_schema")
             m = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
             phases, number = m["phases"], latest_plan(m)
             free = phases[number - 1]

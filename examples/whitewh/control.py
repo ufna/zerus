@@ -222,7 +222,7 @@ def display(host, args):
 
 
 def summary(report, steps):
-    fields = ("status", "completed", "total", "held", "returns", "effects", "pending",
+    fields = ("status", "completed", "total", "held", "returns", "effects", "pending", "parked", "wake",
               "idle", "gate", "build_task", "build_attempt")
     return dict({k: report[k] for k in fields if k in report}, steps=steps)
 
@@ -321,7 +321,8 @@ def watch(host, end, until_done, before_pump=None):
             # Capture before stepping. An input racing the step is visible
             # next time even if it committed after the guest's last read.
             newest = host.db.execute("SELECT seq FROM control ORDER BY seq DESC LIMIT 1").fetchone()[0]
-            if cursor != newest or report["status"] == "active":
+            due = "wake" in report and time.time() >= report["wake"]
+            if cursor != newest or report["status"] == "active" or due:
                 cursor = newest
                 try:
                     with host._lock(seconds=1):
@@ -351,10 +352,12 @@ def watch(host, end, until_done, before_pump=None):
                     return finish("gate")
                 if state in ("draft", "paused", "blocked") or state == "done" and until_done:
                     return finish(state)
-                require(state in ("active", "open", "done"), "invalid_report")
+                require(state in ("active", "open", "done", "parked"), "invalid_report")
             # Open Free phases and completed plans wait for a new journal
             # entry. Polling does not invoke a worker or consume a UI offer.
             interval = delay if report["status"] == "active" else 2
+            if "wake" in report:
+                interval = min(interval, max(0, report["wake"] - time.time()))
             wait_cycle(wake, min(interval, min(end, host._until) - time.monotonic()))
 
 

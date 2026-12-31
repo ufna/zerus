@@ -169,6 +169,13 @@ companion. One scheduling process owns the operator at a time. A second
 own short SDK lock. The watcher acquires no extra grants, answers no
 prompts and makes no gate decisions.
 
+When a member [waits for a condition](README.md#let-a-member-work-on-something-else),
+`run` may return `parked` with task numbers and the earliest `wake` in
+Unix seconds. Use `watch` to wake the team without new page activity.
+An external wait also needs its [observer](conditions.md). The observer
+settles only that wait. Keep the scheduler running to dispatch work.
+Inspect the [owner queue](attention.md) for missing receipts or held tasks.
+
 The watcher waits a second between advancing cycles and backs off to eight
 seconds for unchanged receipts. While Free intake is open and idle, it
 checks the latest journal entry every two seconds. New decisions wake the

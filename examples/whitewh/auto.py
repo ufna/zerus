@@ -77,7 +77,8 @@ def attempt(host, args):
             require(args.prior and (args.action == "plan" or attached == context(args, args.scope)),
                     "different_baseline")
         elif args.prior:
-            require(task["state"] == "queued" and not task["index"], "work_already_started")
+            require(task["state"] == "queued" and not task["index"]
+                    and not {"may_wait", "continuation"}.intersection(task), "work_already_started")
         if args.prior:
             slots = list(host.targets.values())
             root = control.canonical(args.repo)

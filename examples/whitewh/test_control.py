@@ -344,6 +344,30 @@ class Control(unittest.TestCase):
         self.assertEqual(self.calls, ["version", "--describe", "authorize"])
 
     @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
+    def test_watch_wakes_park_without_a_journal_edit(self):
+        self.install()
+        self.click("add", "Continue after the delay")
+        self.click("approve")
+        self.click("open", "1")
+        self.click("park", "after 2")
+        value = self.cli("run")
+        self.assertEqual(value["parked"], [1])
+        self.assertNotIn("start", self.calls)
+        calls = []
+
+        def wait(wake, seconds):
+            calls.append(seconds)
+            self.assertLess(len(calls), 40)
+            if time.time() < value["wake"]:
+                self.assertNotIn("start", self.calls)
+                time.sleep(seconds)
+
+        generation = self.cli("status")["generation"]
+        with patch.object(control, "wait_cycle", side_effect=wait):
+            result = self.cli("watch", "--seconds", 30, "--generation", generation, "--until-done")
+        self.assertEqual((result["stop"], result["completed"]), ("done", 1))
+
+    @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
     def test_watch_idle_then_urgent_input_and_clean_completion(self):
         self.open_free()
         generation = self.cli("status")["generation"]
