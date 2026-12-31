@@ -470,6 +470,43 @@ fn launch_window_uses_the_same_cursor_and_replays_the_complete_journal() {
 }
 
 #[test]
+fn two_metadata_updates_do_not_spend_the_launch_probes() {
+    let _process = crate::PROCESS_TREE.read().unwrap();
+    tauri::async_runtime::block_on(async {
+        for case in ["unhinted", "metadata"] {
+            let fixture = Fixture::new(json!({"arrival_walk":case}));
+            let _release = ReleaseFixtureGate(fixture.0.join("release-tail"));
+            let (service, pump) = fixture.start(true);
+            let hinted = case == "metadata";
+            eventually("preceding rows delivered with last page blocked", || {
+                fixture.0.join("tail-started").exists()
+                    && pump.row("", "other-4").is_some()
+                    && (!hinted || pump.row("", "run:launch").is_some())
+            })
+            .await;
+            let reads = || {
+                fixture.calls().iter()
+                    .filter(|c| c["value"]["op"] == "catalog_changes").count()
+            };
+            assert_eq!(reads(), if hinted { 1 } else { 2 }, "{case}");
+            assert!(!pump.live(""));
+            assert_eq!(pump.row("", "run:launch").is_some(), hinted, "{case}");
+            let early = pump.take(Duration::ZERO);
+            assert_eq!(early.upserts.iter().any(|r| r.key == "run:launch"), hinted);
+            fs::write(fixture.0.join("release-tail"), []).unwrap();
+            eventually("replayed full journal", || pump.live("")).await;
+            assert_eq!(reads(), if hinted { 2 } else { 3 });
+            assert_eq!(pump.row("", "run:old").unwrap().git_metadata_state, "not_repo");
+            assert!(pump.row("", "run:launch").is_some());
+            assert!(pump.row("", "last").is_some());
+            let tail = pump.take(Duration::ZERO);
+            assert_eq!(tail.upserts.iter().any(|r| r.key == "run:launch"), !hinted);
+            service.join().await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn arrival_walk_does_not_finish_membership_or_rewind_an_updated_or_removed_launch() {
     let _process = crate::PROCESS_TREE.read().unwrap();
     tauri::async_runtime::block_on(async {

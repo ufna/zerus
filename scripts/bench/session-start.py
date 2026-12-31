@@ -53,6 +53,26 @@ def catalog_row(db, key):
         WHERE s.computer='' AND s.complete=1""", (key,)).fetchone()
 
 
+def background_turn(fixture, db, children):
+    """Make two distinct changes to a listed run before launching the new one."""
+    name = "codex/p/anchor"
+    key = "run:" + fixture.binding(name)["run_id"]
+
+    def observed(activity):
+        row = catalog_row(db, key)
+        if not row or not row[1]:
+            return False
+        value = json.loads(row[1])
+        if value["name"] != name or "run:" + value["run_id"] != key:
+            raise RuntimeError("Unexpected background session identity")
+        return value.get("activity") == activity
+
+    live["wait_for"](lambda: observed("idle"), children)
+    for state in ("busy", "idle"):
+        fixture.t("send-keys", "-t", "=" + name + ":", state, "Enter")
+        live["wait_for"](lambda: observed(state), children)
+
+
 def journal_hint(db, session):
     """First durable event under this launch's new, unique session identity."""
     return db.execute("SELECT 1 FROM events INDEXED BY events_session WHERE name=? LIMIT 1",
@@ -297,6 +317,9 @@ def trial(args, fixture, db, index, children, seen, number, token, reports, tag,
                              window_signal(messages.get_nowait(), result, args.window_state, count), [gui], 60)
             if args.window_state == "delay":
                 time.sleep(2)
+            if args.background_turn:
+                background_turn(fixture, db, children + [gui])
+                result["background_turn"] = True
             if startup_pressure:
                 result["startup_pressure"] = live["pressure_percent"](startup_pressure, live["pressure_sample"]())
         if race:
@@ -534,6 +557,8 @@ def main():
                         help="Cycle through synthetic provider delays before the first session event")
     parser.add_argument("--launch-project", action="store_true",
                         help="Place the launches in a separate project after the saved rows")
+    parser.add_argument("--background-turn", action="store_true",
+                        help="Observe an existing agent go busy and idle while the arrival window loads")
     parser.add_argument("--settle", type=int, default=10, help="Seconds to check the final roster after all launches")
     parser.add_argument("--hold-receipt-ms", type=int, default=0,
                         help="Withhold the fixture receipt until this long after the idle binding appears")
@@ -542,6 +567,8 @@ def main():
         parser.error("--quiet-host requires Linux with PSI or macOS")
     if args.cold_layout and not args.gui:
         parser.error("--cold-layout requires --gui")
+    if args.background_turn and args.window_state != "arrival":
+        parser.error("--background-turn requires --window-state arrival")
     if args.window_state != "delay" and not args.gui:
         parser.error("--window-state requires --gui")
     if not 0 <= args.settle <= 120:

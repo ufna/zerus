@@ -36,12 +36,46 @@ impl std::fmt::Display for WalkCapacity {
 }
 impl std::error::Error for WalkCapacity {}
 
+/// The baseline's upper row ID stays fixed. An update to an existing
+/// key keeps its ID, so a newer journal head alone need not mean a new
+/// session. Check once per observed revision, only until the first insert.
+#[derive(Clone, Copy, Default)]
+enum Appends {
+    #[default]
+    Unknown,
+    EmptyAt(i64),
+    Found,
+}
+
+impl Appends {
+    fn empty(&mut self, store: &Store, cursor: &catalog::Cursor, head: i64) -> Result<bool> {
+        match *self {
+            Self::Found => return Ok(false),
+            Self::EmptyAt(checked) if checked == head => return Ok(true),
+            _ => {}
+        }
+        let found: bool = store
+            .db
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM desktop_catalog_rows WHERE generation=?1 AND id>?2)",
+            )?
+            .query_row([cursor.generation, cursor.through], |r| r.get(0))?;
+        *self = if found {
+            Self::Found
+        } else {
+            Self::EmptyAt(head)
+        };
+        Ok(!found)
+    }
+}
+
 #[derive(Clone)]
 enum Position {
     Loading(loading::Prefix),
     Baseline {
         cursor: catalog::Cursor,
         start: changes::Watermark,
+        appends: Appends,
         promoted: std::collections::BTreeSet<i64>,
         seek: Option<Box<windows::Seek>>,
     },
@@ -227,10 +261,11 @@ impl Reader {
                 return self.finish(epoch, value, next.map(Position::Loading), old.as_ref(), now);
             }
         }
-        let (cursor, start, mut promoted, mut seek) = match old.as_mut().map(|w| &mut w.position) {
+        let (cursor, start, mut appends, mut promoted, mut seek) = match old.as_mut().map(|w| &mut w.position) {
             Some(Position::Baseline {
                 cursor,
                 start,
+                appends,
                 promoted,
                 seek,
             }) => {
@@ -243,6 +278,7 @@ impl Reader {
                 (
                     Some(&*cursor),
                     start.clone(),
+                    *appends,
                     std::mem::take(promoted),
                     seek.take(),
                 )
@@ -253,7 +289,7 @@ impl Reader {
                 if !start.complete {
                     start.revision = None;
                 }
-                (None, start, Default::default(), None)
+                (None, start, Appends::default(), Default::default(), None)
             }
         };
         let selection = if let Some(window) = request
@@ -292,9 +328,21 @@ impl Reader {
             seek = None;
         }
         let more = available && (seek.is_some() || truncated);
+        // Only a continuing local walk can spend a launch probe. This
+        // hint never affects revision coverage, membership or replay.
+        let mut no_appends = false;
+        if request.computer.is_empty() && current.complete && current.online {
+            if let (Some(next), Some(cut), Some(head)) = (&page.next, start.revision, current.revision)
+            {
+                if head > cut {
+                    no_appends = appends.empty(store, next, head)?;
+                }
+            }
+        }
         let position = page.next.map(|cursor| Position::Baseline {
             cursor,
             start: start.clone(),
+            appends,
             promoted,
             seek,
         });
@@ -313,6 +361,9 @@ impl Reader {
             "complete":page.complete && current.complete && !stale});
         let empty = rows.is_empty();
         value["items"] = Value::Array(rows);
+        if no_appends {
+            value["no_appends"] = json!(true);
+        }
         if available && position.is_some() {
             value["window_limit"] = json!(catalog::VIEWPORT_KEYS);
         }
