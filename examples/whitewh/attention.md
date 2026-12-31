@@ -38,6 +38,11 @@ input or a changed queue. Start again at offset zero after a change.
 
 ## Resolve an item
 
+For an explicit retry, resume or decision on a ready Lead proposal, use
+[the decision companion](decisions.md). The listing remains read-only.
+While the lead is deciding whether to retry a returned task, the queue
+suppresses the owner's retry action.
+
 Suppose a row says `ship held task=3 phase=2 attempt=2 author=2 stage=review
 outcome=failed`. Select the operator named `ship`. Compare its current
 `generation` and `scopeSha256` with that team's JSON summary.

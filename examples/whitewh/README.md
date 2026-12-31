@@ -18,6 +18,10 @@ switching or native workflow canvas.
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
 | Keep a queue running or measure one upcoming task automatically | [Watch the team](auto.md) |
 | Select changed files automatically in a shared working folder | [Limit the overlay](selection.md) |
+| Let a member lead a group and report to the parent | [Delegate to a sub-team](subteams.md) |
+| Hold several shared files until work is accepted | [Declare outputs](outputs.md) |
+| Let the Lead request a correction after the attempt limit | [Choose a retry policy](escalation.md) |
+| Resolve one held task or proposal from the owner queue | [Review a decision](decisions.md) |
 | More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
 | Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
 | Start a fresh draft from pending work | [Compare two quiet backups](continuity.md) |
@@ -117,7 +121,8 @@ Numeric results establish the sender's verdict and cannot prove quality.
   slot. Independent review, test and lead decisions must use a different
   slot from the author. Use **Task settings** to override them in that
   order, for example `4 0 1`. Zero chooses the default. Equal output names
-  serialize assignments through acceptance. They are scheduling labels
+  serialize assignments through acceptance. [Path lists](outputs.md)
+  can also name several files or modules. These are scheduling labels
   with no filesystem enforcement.
 * **Pause assignments** stops new handouts. Outstanding requests can finish.
   When a task is held, check its history and the actual files. Fix the
@@ -153,7 +158,9 @@ withdraws a wait. It does not accept a task or bypass its checks. A failed
 external condition puts the task on hold. After work has started, the
 task retains its output label through acceptance. Pausing the team still
 prevents dispatch. The first wait or member option upgrades the team's
-checkpoint to 401 or 402. Earlier providers cannot read it.
+checkpoint to at least 401 or 402. Using sub-teams, path lists or
+delegated corrections raises it to 501 or 502. Earlier programs cannot
+read a newer checkpoint. Keep the matching kit for operation and recovery.
 
 To see decisions across several private source installations, use the
 [owner queue](attention.md).

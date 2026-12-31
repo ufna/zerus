@@ -1,0 +1,226 @@
+"""Disposable source operators and the real one-use WhiteWh display protocol."""
+
+from contextlib import closing
+from copy import deepcopy
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+import attention
+import control
+import decisions
+import test_attention
+
+
+@unittest.skipUnless(sys.platform == "linux" and os.getenv("ZERUS_TEST_BWRAP") == "1", "Opt in to Bubblewrap")
+class Decisions(unittest.TestCase):
+    def setUp(self):
+        self.queue = q = test_attention.Queue()
+        self.addCleanup(q.doCleanups)
+        q.setUp()
+        self.team, self.click, self.operator = q.team, q.click, q.inputs[0]
+        self.enterContext(patch.object(control.session_host.Host, "_run", side_effect=AssertionError))
+
+    def task(self):
+        return json.loads(self.team.sql("SELECT data FROM task WHERE number=1")[0][0])
+
+    def park(self):
+        self.click("add", "Finish review")
+        self.click("approve")
+        self.click("open", "1")
+        self.click("park", "external Local update")
+
+    def review(self, kind, decision, note=None):
+        report = attention.report(self.queue.inputs)
+        n = next(i for i, r in enumerate(report["rows"], 1) if r["kind"] == kind)
+        return decisions.review(self.queue.inputs, report["queueSha256"], n, decision, note)
+
+    def resolve(self, proposal, **options):
+        return decisions.resolve(self.operator, proposal, proposal["scopeSha256"], **options)
+
+    def test_multi_team_cli_correct_operator_only_and_hidden_tokens(self):
+        self.park()
+        token = self.task()["park"]["token"]
+        self.click("home")
+        other = self.queue.install()  # A separate scripted approval transport.
+        second = self.queue.setup_team(other)
+        second.click("add", "Other private task")
+        before = second.path.read_bytes()
+        operators = [("beta", other.operator), self.operator]
+        report = attention.report(operators, limit=1)
+        self.assertEqual(report["nextOffset"], 1)
+
+        def cli(name, *args, data=b"", expect=0):
+            output = subprocess.run([sys.executable, "-IB", decisions.__file__, name, *args],
+                                    input=data, capture_output=True, timeout=20)
+            self.assertEqual(output.returncode, expect, output.stderr)
+            return json.loads(output.stderr if expect == 2 else output.stdout)
+
+        alpha = ["--operator", f"alpha={self.queue.root}"]
+        beta = ["--operator", f"beta={other.operator}"]
+        result = cli("review", *beta, *alpha, "--row", "2", "--expect", report["queueSha256"],
+                     "--decision", "unpark")
+        self.assertEqual(self.task()["state"], "parked")
+        self.assertEqual(result["scope"]["team"]["revision"], report["teams"][1]["revision"] + 1)
+        raw = json.dumps(result).encode()
+        secrets = [token, "Other private task", str(other.operator), str(self.queue.root), *self.queue.source.secrets]
+        for private in secrets:
+            self.assertNotIn(private.encode(), raw)
+        approval = ["--scope", result["scopeSha256"]]
+        self.assertEqual(cli("apply", *beta, *approval, data=raw, expect=2), {"error": "wrong_operator"})
+        self.assertEqual(cli("apply", *alpha, *approval, data=raw), {"status": "applied"})
+        self.assertEqual(cli("outcome", *alpha, *approval, data=raw), {"status": "applied"})
+        self.assertEqual(self.task()["state"], "queued")
+        self.assertEqual(second.path.read_bytes(), before)
+
+    def test_exact_correction_for_a_held_attempt(self):
+        self.team.owner.votes["work-1-1"] = 2
+        self.click("add", "Document the error")
+        self.click("approve")
+        self.team.state("blocked")
+        with self.assertRaisesRegex(control.Refused, "invalid_note"):
+            self.review("held", "retry", "a" * 33)
+        result = self.review("held", "retry", "Handle the empty file")
+        self.assertEqual(result["scope"]["item"]["attempt"], 1)
+        changed = deepcopy(result)
+        changed["scope"]["command"]["value"] = "Different action"
+        with self.assertRaisesRegex(control.Refused, "different_review"):
+            self.resolve(changed)
+        changed["scope"]["command"] = {"id": "home"}
+        changed["scopeSha256"] = decisions.digest(changed["scope"])
+        with self.assertRaisesRegex(control.Refused, "unsupported_decision"):
+            self.resolve(changed)
+        self.assertEqual(self.task()["state"], "held")
+        self.assertEqual(self.resolve(result), {"status": "applied"})
+        task = self.task()
+        self.assertEqual((task["ordinal"], task["state"], task["note"]), (2, "queued", "Handle the empty file"))
+        self.assertEqual(self.resolve(result, outcome=True), {"status": "applied"})
+        with self.assertRaises(control.Refused):
+            self.resolve(result)
+        self.assertNotIn("work-1-2", self.team.owner.requests)
+
+    def test_review_and_apply_only_the_chosen_lead_request(self):
+        self.click("workflow")
+        self.click("operations")
+        self.click("inbox")
+        self.click("propose", "First proposal")
+        self.click("inbox")
+        self.click("propose", "Second proposal")
+        self.team.state("draft")
+        self.click("home")
+        review = self.review("inbox", "allow")
+        self.assertEqual(review["scope"]["item"]["request"], 1)
+        self.assertNotIn("Second proposal", str(review))
+        self.assertEqual(self.resolve(review), {"status": "applied"})
+        self.assertEqual(self.task()["text"], "First proposal")
+        deny = self.review("inbox", "deny", "Covered already")
+        self.assertEqual(deny["scope"]["item"]["request"], 2)
+        self.assertEqual(self.resolve(deny), {"status": "applied"})
+        self.assertEqual(self.team.sql("SELECT count(*) FROM task"), [(1,)])
+        self.assertIn("Covered already", str(self.team.view()))
+
+    def test_no_prompt_or_question_handling_and_stale_queue(self):
+        self.click("workflow")
+        self.click("operations")
+        self.click("inbox")
+        self.click("question", "Private question")
+        self.team.state("draft")
+        report = attention.report(self.queue.inputs)
+        with self.assertRaisesRegex(control.Refused, "unsupported_decision"):
+            self.review("inbox", "allow")
+        self.click("ack")
+        with self.assertRaisesRegex(attention.Invalid, "changed_queue"):
+            decisions.review(self.queue.inputs, report["queueSha256"], 1, "allow")
+
+    def test_view_offer_consumption_revocation_and_lost_intent(self):
+        self.park()
+        proposal = self.review("parked", "unpark")
+        self.queue.source.cli("view")
+        self.assertEqual(self.resolve(proposal), {"status": "stale"})
+        proposal = self.review("parked", "unpark")
+        self.click("home")
+        with self.assertRaisesRegex(control.Refused, "changed_item"):
+            self.resolve(proposal)
+        proposal = self.review("parked", "unpark")
+        with closing(sqlite3.connect(self.queue.root / "operator.db")) as db, db:
+            db.execute("UPDATE installation SET state='revoked'")
+        with self.assertRaisesRegex(control.Refused, "changed_installation"):
+            self.resolve(proposal)
+        self.assertEqual(self.task()["state"], "parked")
+
+    def test_replaced_program_fenced_inside_the_display_lease(self):
+        self.park()
+        proposal = self.review("parked", "unpark")
+        ticket = decisions._ticket
+
+        def swapped(host, scope):
+            row = ticket(host, scope)
+            with host.db:
+                host.db.execute("UPDATE installation SET program=?", (b"raise AssertionError()",))
+            return row
+
+        with patch.object(decisions, "_ticket", swapped), patch.object(
+                control.session_host.Host, "_worker", side_effect=AssertionError):
+            with self.assertRaisesRegex(control.Refused, "changed_installation"):
+                self.resolve(proposal)
+        self.assertEqual(self.task()["state"], "parked")
+
+    def test_a_different_command_on_the_same_offer_is_not_the_approved_decision(self):
+        self.park()
+        review = self.review("parked", "unpark")
+        ticket = decisions._ticket
+
+        def raced(host, scope):
+            row = ticket(host, scope)
+            answer = self.queue.source.cli("command", "--id", "home", "--offer", scope["offer"])
+            self.assertEqual(answer, {"status": "applied"})
+            return row
+
+        with patch.object(decisions, "_ticket", raced), self.assertRaisesRegex(control.Refused, "different_command"):
+            self.resolve(review, outcome=True)
+        self.assertEqual(self.task()["state"], "parked")
+
+    def lost(self, *, committed):
+        display = control.session_views._Display
+        invoke = display.invoke
+
+        def interrupt(owner, generation, method, event):
+            if method == "command":
+                if committed:
+                    invoke(owner, generation, method, event)
+                raise RuntimeError("lost reply")
+            return invoke(owner, generation, method, event)
+
+        return patch.object(display, "invoke", interrupt)
+
+    def test_only_the_original_outcome_after_interruption(self):
+        self.park()
+        for committed in (False, True):
+            review = self.review("parked", "unpark")
+            with self.lost(committed=committed):
+                self.assertEqual(self.resolve(review), {"status": "unknown"})
+            with self.assertRaises(control.Refused):
+                self.resolve(review)
+            settled = {"status": "applied" if committed else "refused"}
+            self.assertEqual(self.resolve(review, outcome=True), settled)
+            self.assertEqual(self.resolve(review, outcome=True), settled)
+            self.assertEqual(self.task()["state"], "queued" if committed else "parked")
+
+    def test_lost_navigation_stops_before_decision_and_returns_original_offer_reference(self):
+        self.park()
+        self.click("home")
+        with self.lost(committed=True):
+            stopped = self.review("parked", "unpark")
+        self.assertEqual(stopped["status"], "unknown")
+        self.assertNotIn("scope", stopped)
+        lookup = self.queue.source.cli("outcome", "--offer", stopped["navigationOffer"])
+        self.assertEqual(lookup, {"status": "applied"})
+        self.assertEqual(self.task()["state"], "parked")
+
+
+if __name__ == "__main__":
+    unittest.main()
