@@ -168,6 +168,14 @@ class Project:
     def phase(self, number=None):
         return self.meta["phases"][(number or self.meta["selected"]) - 1]
 
+    def has_free_phase(self):
+        item = self.meta["phases"][-1]
+        return item.get("free") is True and not item.get("closed")
+
+    def intake(self, selected=False):
+        item = self.meta["phases"][-1]
+        return self.has_free_phase() and item["released"] and (not selected or item is self.phase())
+
     def rows(self, number=None):
         number = number or self.meta["selected"]
         return [t for t in self.tasks.values() if t["phase"] == number]
@@ -191,10 +199,11 @@ class Project:
             require(n in self.tasks and n < task["n"] and self.tasks[n]["phase"] <= task["phase"])
         return sorted(numbers)
 
-    def add(self, text, solo=None, literal=False):
+    def prepare(self, text, solo=None, literal=False):
+        """Construct a candidate without mutating the plan or reserving work."""
         m = self.meta
         n = len(self.tasks) + 1
-        require(n <= TASKS and not self.phase()["released"])
+        require(n <= TASKS)
         deps = []
         if not literal and text.startswith("["):
             match = re.fullmatch(r"\[([^]]+)\] (.+)", text)
@@ -208,7 +217,31 @@ class Project:
                     pipeline="solo" if solo else m["default"], rounds=m["rounds"],
                     state="queued", ordinal=1, index=0, reason="", note="")
         validate_task(task)
-        self.tasks[n] = task
+        if not solo and not literal:
+            # No marker on older tasks, explicit assignments, templates
+            # or session steps. Their selected worker is never guessed.
+            task["automatic_slot"] = task["owner"]
+        return task
+
+    def intake_issue(self, task):
+        m = self.meta
+        if any(run["state"] == "missing" for run in self.pending.values()):
+            return "Check the missing receipt with the operator"
+        if suggestion_active(m):
+            return "Wait for the lead's recommendation"
+        if self.estimate([task]) + m["effects"] > EFFECTS:
+            return "Not enough operations for one pass. Check the default pipeline."
+        return m["error"] or self.issue(task)
+
+    def add(self, text, solo=None, literal=False, stream=False):
+        m = self.meta
+        task = self.prepare(text, solo, literal)
+        if stream:
+            require(self.intake(selected=True) and not self.intake_issue(task))
+            task["admitted"] = m["revision"] + 1
+        else:
+            require(not self.phase()["released"])
+        self.tasks[task["n"]] = task
         if m["screen"] in ("home", "session"):
             m["page"] = (len(self.rows()) - 1) // PAGE
         return task
@@ -225,11 +258,11 @@ class Project:
                 return f"Slot {slot} unavailable"
         return ""
 
-    def estimate(self):
+    def estimate(self, extra=()):
         """One pass over this draft and all unfinished releases. No retries."""
         outstanding = 0
         slots = set()
-        for task in self.tasks.values():
+        for task in (*self.tasks.values(), *extra):
             if self.draft(task) and task["phase"] != self.meta["selected"]:
                 continue
             if task["state"] in ("accepted", "held"):
@@ -298,6 +331,26 @@ class Project:
             if slot not in busy:
                 return t, kind, slot
 
+        # Prefer any ready job with its assigned worker. Never move a task
+        # on a read, start an alternate or infer availability from an unknown.
+        working = {r["slot"] for r in self.pending.values() if r["state"] == "delivered"}
+        for t in ready:
+            if t["owner"] in working:
+                slot = self.alternate(t)
+                if slot and slot not in busy and slot in m["bound"] and str(slot) in m["sessions"]:
+                    return t, "work", slot
+
+    def alternate(self, t):
+        owner = t["owner"]
+        if (owner not in (2, 3) or owner != t.get("automatic_slot") or t["state"] != "queued" or
+                t["index"] or t["ordinal"] != 1 or "run" in t or any(t["routes"]) or
+                self.phase(t["phase"]).get("balance") is not True or self.issue(t)):
+            return
+        other = 5 - owner
+        moved = dict(t, owner=other)
+        if not self.issue(moved) and all(executor(t, k) == executor(moved, k) for k in self.stages(t)[1:]):
+            return other
+
     def report(self):
         m = self.meta
         completed = sum(t["state"] == "accepted" for t in self.tasks.values())
@@ -309,13 +362,15 @@ class Project:
             status = "blocked"
         elif gate:
             status = "build" if gate["kind"] == "build" else "waiting"
-        elif m["paused"] and active:
+        elif m["paused"] and (active or self.intake()):
             status = "paused"
         elif self.pending or self.next_job():
             status = "active"
         elif held:
             status = "blocked"
-        elif not active and self.tasks and all(p["released"] for p in m["phases"]):
+        elif self.intake():
+            status = "open"
+        elif not active and all(p["released"] for p in m["phases"]):
             status = "done"
         else:
             status = "draft"
@@ -425,6 +480,9 @@ def reserve(p, task, kind, slot):
                 m["proposal"]["state"] = "starting"
         else:
             if task:
+                if kind == "work" and slot != task["owner"]:
+                    # Same transaction as the first attempt and its exact wire.
+                    task.update(moved_from=task["owner"], moved_to=slot, owner=slot)
                 text = prompt(task, kind)
                 task.update(state="running", run=key)
                 if kind == "work":
@@ -677,7 +735,7 @@ def choose(p, number):
 
 
 def extend(p, value):
-    require(len(p.meta["phases"]) < PHASES and len(value) <= 48)
+    require(not p.has_free_phase() and len(p.meta["phases"]) < PHASES and len(value) <= 48)
     p.meta["phases"].append(phase(value))
     choose(p, len(p.meta["phases"]))
 
@@ -740,7 +798,8 @@ class Page:
             self.action("open", "Open task", lambda value: pick(self.p, value), "Task number")
 
     def pause(self):
-        if any(not self.p.draft(t) and t["state"] != "accepted" for t in self.p.tasks.values()):
+        active = any(not self.p.draft(t) and t["state"] != "accepted" for t in self.p.tasks.values())
+        if active or self.p.intake() or (self.m["paused"] and self.p.phase().get("closed")):
             if self.m["paused"]:
                 self.action("resume", "Resume assignments", lambda: self.m.update(paused=False))
             else:
@@ -778,25 +837,34 @@ def plan(ui):
     draft = not p.phase()["released"]
     ui.summary()
     cost = f"  /  {p.estimate()} operations for one pass including other releases" if tasks and draft else ""
-    ui.row(f"Phase {m['selected']}  " + ("Draft" if draft else "Released"), p.phase()["name"] + cost)
+    free = p.phase().get("free")
+    suffix = "  /  Worker balancing enabled" if p.phase().get("balance") else ""
+    if free:
+        state = "closed" if p.phase().get("closed") else "draft" if draft else "open"
+        suffix += "  /  Free mode " + state
+    ui.row(f"Phase {m['selected']}  " + ("Draft" if draft else "Released"), p.phase()["name"] + suffix + cost)
     if m["goal"]:
         ui.row("Goal", m["goal"])
-    if not tasks:
+    if not tasks and draft:
         ui.row("Plan your first step", "Add a task or open Designer for roles, pipelines and a single-session workflow.")
         ui.row("Who works", "Workers alternate on new tasks. Open a task to change its assignment and checks.")
         ui.row("Before approval", "Check the plan and the shared folder. Only approved phases can dispatch tasks.")
     if draft:
         issue = stop_reason(p)
-        if issue and tasks:
+        if issue and (tasks or free):
             ui.row("Before approval", issue)
         elif any("build" in p.stages(t) for t in tasks):
             ui.row("Broker required", "Build stages require a trusted operator. For manual evidence choose desktop.")
         if len(p.tasks) < TASKS:
             ui.action("add", "Add task", p.add, "Task or [1,2] dependent task, up to 108 UTF-8 bytes")
-        if tasks and not issue:
+        if (tasks or free) and not issue:
             label = "Approve while paused" if m["paused"] else "Approve and run"
+            if free:
+                label = "Approve and open while paused" if m["paused"] else "Approve and open"
             ui.action("approve", label + f" phase {m['selected']} ({len(tasks)} tasks)", lambda: approve(p))
     else:
+        if p.intake(selected=True):
+            intake(ui)
         ui.pause()
     ui.open()
     ui.action("designer", "Designer")
@@ -805,21 +873,55 @@ def plan(ui):
     ui.task_rows(ui.window(tasks))
 
 
+def intake(ui):
+    p, m = ui.p, ui.m
+    task = p.prepare("Next") if len(p.tasks) < TASKS else None
+    issue = p.intake_issue(task) if task else "Task limit reached"
+    if issue:
+        ui.row("Intake unavailable", issue.rstrip(".") + ". Close intake in Phases.")
+        return
+    worker = "2 or 3" if p.alternate(task) else str(task["owner"])
+    steps = m["catalog"][task["pipeline"]]
+    note = "  /  Trusted build operator required" if "build" in steps else ""
+    ui.row("Next job", f"{flow(steps)}  /  {task['rounds']} attempts{note}  /  Close intake in Phases")
+    start = "Queued until you resume" if m["paused"] else "May start immediately"
+    ui.action("append", f"Add and approve / slot {worker} / {task['pipeline']}",
+              lambda text: p.add(text, stream=True), "Task or [1,2] dependent task. " + start)
+
+
 def phases(ui):
     p, m = ui.p, ui.m
-    ui.row("Phase controls", "Select a phase to edit or approve. A barrier waits for all earlier phases.")
+    hint = "Select a phase to edit or approve. A barrier waits for all earlier phases."
+    if p.intake(selected=True):
+        hint = "Intake open. Close it to stop adding jobs. Approved work can still finish."
+    elif p.intake():
+        hint = f"Intake open in phase {len(m['phases'])}. Select it to add work or close intake."
+    elif not p.phase()["released"]:
+        hint = "Free mode keeps the last phase open for new jobs you approve in Plan."
+    if not p.phase()["released"]:
+        hint += (" Allow either worker only if slots 2 and 3 are interchangeable. "
+                 "Automatic assignments may move before first use. Manual choices and checks stay fixed.")
+    ui.row("Phase controls", hint)
     for i, item in enumerate(m["phases"], 1):
         tasks = p.rows(i)
         done = sum(t["state"] == "accepted" for t in tasks)
-        status = "Draft" if not item["released"] else ("Complete" if done == len(tasks) else "Released")
+        finished = done == len(tasks) and not (item.get("free") and not item.get("closed"))
+        status = "Draft" if not item["released"] else ("Complete" if finished else "Released")
         prefix = "Selected  " if i == m["selected"] else ""
         wait = "Barrier" if item["barrier"] else "Parallel"
         ui.row(f"{prefix}{i}  {status}  {wait}", f"{item['name']}  /  {done} of {len(tasks)} accepted")
     ui.action("select", "Open phase", lambda v: choose(p, positive(v, len(m["phases"]))), "Phase number")
-    if len(m["phases"]) < PHASES and len(p.tasks) < TASKS and p.rows():
+    if (not p.has_free_phase() and len(m["phases"]) < PHASES and len(p.tasks) < TASKS and
+            (p.rows() or p.phase().get("closed"))):
         ui.action("extend", "Add phase", lambda v: extend(p, v), "Name for the new draft, up to 48 characters")
     item = p.phase()
     if not item["released"]:
+        if m["selected"] == len(m["phases"]):
+            ui.action("mode", "Use standard plan" if item.get("free") else "Use Free mode",
+                      lambda: item.update(free=not item.get("free")))
+        ui.action("balance", "Keep worker assignments" if item.get("balance") else "Allow either worker",
+                  lambda: item.update(balance=not item.get("balance")))
+
         def rename(value):
             require(len(value) <= 48)
             item["name"] = value
@@ -827,6 +929,11 @@ def phases(ui):
         if m["selected"] > 1:
             ui.action("barrier", "Run in parallel" if item["barrier"] else "Wait for earlier phases",
                       lambda: item.update(barrier=not item["barrier"]))
+    elif p.intake(selected=True):
+        def close():
+            item.update(closed=True)
+            p.goto("home")
+        ui.action("close", "Close intake", close)
     ui.pause()
     ui.home()
 
@@ -981,7 +1088,7 @@ def templates(ui):
                 data.append(dict(item, deps=[local[n] for n in t["deps"]]))
             library[value] = data
         ui.action("save", "Save selected phase", save, "Template name, up to 32 characters")
-    if library and len(m["phases"]) < PHASES and p.rows():
+    if library and not p.has_free_phase() and len(m["phases"]) < PHASES and p.rows():
         def apply(value):
             require(value in library and len(p.tasks) + len(library[value]) <= TASKS)
             extend(p, value)
@@ -1007,6 +1114,12 @@ def full_task(ui):
     ui.row("Assignment", "  →  ".join(route(p, t, k) for k in p.stages(t)))
     ui.row("Plan", f"{t['minutes']} minutes  /  Attempt {t['ordinal']}  /  Automatic limit {t['rounds']}"
            + ("  /  Output lock " + t["output"] if t["output"] else ""))
+    if "admitted" in t:
+        ui.row("Free mode", f"Added and approved at revision {t['admitted']}")
+    if "moved_from" in t:
+        ui.row("Worker choice", f"First assignment moved from slot {t['moved_from']} to slot {t['moved_to']}")
+    elif p.alternate(t):
+        ui.row("Worker choice", "Slot 2 or 3 can take the first assignment. Choose a slot to keep it fixed.")
     if t["reason"] or t["note"]:
         ui.row("Findings", t["reason"] or t["note"])
     issue = p.issue(t)
@@ -1043,6 +1156,7 @@ def full_task(ui):
             slot = positive(value, 4)
             require(slot not in m["unavailable"])
             t["owner"] = slot
+            t.pop("automatic_slot", None)
             if not draft:
                 require(not p.issue(t))
         ui.action("assign", "Assign work", assign, "Slot 1 Lead, 2 Worker A, 3 Worker B or 4 Reviewer")

@@ -675,6 +675,8 @@ impl WatchCut {
                 // Live sessions always need the ordinary terminal and identity checks.
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 Some(repair::PointChange::Live) => return Ok(SavedChange::Regular),
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
+                Some(repair::PointChange::FirstIdle) => return Ok(SavedChange::Rebuild),
                 None => return Ok(SavedChange::Rebuild),
             }
             if store.source_stamp(&key)?.as_deref() != Some(&stamp) {

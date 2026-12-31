@@ -151,12 +151,13 @@ mod linux {
         }
         /// Only a wake-up hint. Leave every event, including overflow, for
         /// the next guarded drain. Interruptions just end the idle wait.
-        pub fn wait_for_activity(&self, millis: i32) {
+        pub fn wait_for_activity(&self, millis: i32) -> bool {
             if self.offset == self.length {
                 let mut event = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 // SAFETY: the owned descriptor and single pollfd live across poll.
-                unsafe { libc::poll(&mut event, 1, millis) };
+                return unsafe { libc::poll(&mut event, 1, millis) != 0 };
             }
+            true
         }
 
         pub fn drain(&mut self, limit: usize) -> anyhow::Result<Batch> {

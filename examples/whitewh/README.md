@@ -15,8 +15,9 @@ are outside this package.
 The [optional offline Designer](designer.md) shows a whole plan across
 pages and phases. You can edit draft tasks and review the exact changes
 before applying them through the source operator. The [archive companion](#check-a-source-archive-with-the-operator)
-verifies a selected commit for a release step. Both tools stay outside
-the installed file.
+verifies a selected commit for a release step. For work in a shared
+checkout, [prepare a snapshot](workspace.md) with only the intended
+changes over HEAD. These tools stay outside the installed file.
 
 ## Choose a project and sessions
 
@@ -95,6 +96,38 @@ Numeric results establish the sender's verdict and cannot prove quality.
   correction and restarts the task from Work. It is unavailable while
   delivery is uncertain. **Disable** ends the installation's access.
   Check for **Access ended** and handle any running agents separately.
+
+## Keep a phase open
+
+In **Phases** select the last draft and choose **Use Free mode**. Go back
+to the plan and choose **Approve and open**. You can start with an empty
+queue. **Add and approve** shows the worker and default pipeline. Each
+submission authorizes one new job. It can start immediately, subject to
+dependencies, pause and the remaining budget. Try `Write an outline`,
+then `[1] Edit the outline` in a new team. Each job keeps its own
+attempts and checks.
+
+An idle open phase continues to accept work. **Phases → Close intake**
+stops additions and lets the remaining jobs finish. Close intake before
+adding another phase or downgrading the provider. Older versions can
+drain approved tasks but do not recognize open intake. The normal limits
+on tasks and operations still apply. The mode grants no external system
+permission to submit jobs.
+
+### Let an available worker take a new job
+
+Use **Phases → Allow either worker** on a draft only if slots 2 and 3
+have interchangeable access to the files and accounts involved. By default
+each worker keeps its assigned tasks. When enabled, the scheduler first
+tries direct assignments. If one worker has a delivered job awaiting a
+result, an already connected idle peer can take an untouched automatic
+assignment before its first send. History identifies the original worker
+and the replacement. The operator still checks the session before sending.
+
+Manual assignments, previously attempted jobs, templates, member steps
+and tasks with explicit routing keep their worker. Moving a job cannot
+change who performs a later check. For instance, the standard `code`
+pipeline assigns a test to the opposite worker, so those jobs stay put.
 
 ## Choose or design a workflow
 

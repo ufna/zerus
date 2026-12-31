@@ -59,6 +59,14 @@ def journal_hint(db, session):
                       ("session:" + session,)).fetchone() is not None
 
 
+def delay_first_event(script):
+    """Only delay the synthetic provider's initial hook, after CLI setup."""
+    start = 'event("SessionStart")\nfor line in sys.stdin:'
+    if script.count(start) != 1:
+        raise RuntimeError("Cannot locate the private agent's first event")
+    return script.replace(start, 'time.sleep(int((home / "boot-delay-ms").read_text()) / 1000)\n' + start)
+
+
 def source(db):
     row = db.execute("SELECT generation, complete FROM desktop_catalog_sources WHERE computer=''").fetchone()
     return row or (None, False)
@@ -239,6 +247,18 @@ def service_times(event, wall, number):
     return dict(watch=round(watch, 1), service_queue=queue, service_write=write, service_end=round(end, 1))
 
 
+def service_observation(reports, wall, number, optional):
+    # Called only after desktop_idle and the certified row were observed.
+    # A full replacement can deliver this key without a timed delta.
+    try:
+        report = reports.get(timeout=2)
+    except Empty as error:
+        if optional:
+            return {"missing_watch_delta": True}
+        raise RuntimeError("Missing Watch launch delta") from error
+    return service_times(report, wall, number)
+
+
 def trial(args, fixture, db, index, children, seen, number, token, reports, tag, journal=None):
     state = fixture.root / "state"
     name = "codex/p/" + tag
@@ -248,6 +268,10 @@ def trial(args, fixture, db, index, children, seen, number, token, reports, tag,
     held = state / "held-receipt.json"
     saved = None
     result = {"heartbeat": race}
+    if args.agent_delay_ms:
+        delay = args.agent_delay_ms[number % len(args.agent_delay_ms)]
+        result["agent_delay_ms"] = delay
+        (fixture.root / "boot-delay-ms").write_text(str(delay))
     if args.launch_project:
         result["launch_project"] = True
     executable = args.hgs
@@ -379,12 +403,8 @@ def trial(args, fixture, db, index, children, seen, number, token, reports, tag,
             raise
         if pressure:
             result.update(live["pressure_percent"](pressure, live["pressure_sample"]()))
-        if args.stages:
-            try:
-                report = reports.get(timeout=2)
-            except Empty as error:
-                raise RuntimeError("Missing Watch launch delta") from error
-            result.update(service_times(report, wall, number))
+        if args.stages or args.optional_stages:
+            result.update(service_observation(reports, wall, number, args.optional_stages))
         return result
 
 
@@ -404,6 +424,9 @@ def run(args, fixture):
                        env=fixture.env, text=True, stdout=subprocess.DEVNULL, check=True, timeout=30)
     anchor = fixture.start("codex", "anchor")
     binding = fixture.binding(anchor)
+    if args.agent_delay_ms:
+        agent = fixture.bin / "codex"
+        agent.write_text(delay_first_event(agent.read_text()))
     scale["generator"](HERE.parents[1]).generate(root, args.saved, 0, with_jobs=False, distinct_transcripts=True)
     scale["disable_worker"](args.hgs, fixture.env, root)
     metadata = state / "listing-metadata"
@@ -411,7 +434,9 @@ def run(args, fixture):
     (metadata / "disabled").unlink()
     env = dict(fixture.env, ZERUS_WATCH_PROFILE="1")
     tokens = [str(uuid.uuid4()) for _ in range(args.rounds)]
-    profile = {"ZERUS_DESKTOP_LIVE_PROFILE": "launches:" + ",".join(tokens)} if args.stages else {}
+    profile = {}
+    if args.stages or args.optional_stages:
+        profile["ZERUS_DESKTOP_LIVE_PROFILE"] = "launches:" + ",".join(tokens)
 
     def guard():
         return quiet_host(live) if args.quiet_host else nullcontext()
@@ -493,7 +518,10 @@ def main():
                         help="Start each window without saved ranks in the private home")
     parser.add_argument("--quiet-host", action="store_true",
                         help="Wait for a quiet Linux or macOS host and flag trials with builds or heavy load")
-    parser.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
+    stages = parser.add_mutually_exclusive_group()
+    stages.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
+    stages.add_argument("--optional-stages", action="store_true",
+                        help="Record a missing timed delta separately after verifying delivery")
     parser.add_argument("--journal-hint", action="store_true",
                         help="Measure the first journal event by exact session ID in the private fixture")
     parser.add_argument("--isolated-presence", action="store_true",
@@ -502,6 +530,8 @@ def main():
                         help="Dispatch after two seconds, once ready, or at opening. Arrival selects as soon as the key arrives")
     parser.add_argument("--saved", type=int, default=8)
     parser.add_argument("--rounds", type=int, default=6)
+    parser.add_argument("--agent-delay-ms", type=int, nargs="+",
+                        help="Cycle through synthetic provider delays before the first session event")
     parser.add_argument("--launch-project", action="store_true",
                         help="Place the launches in a separate project after the saved rows")
     parser.add_argument("--settle", type=int, default=10, help="Seconds to check the final roster after all launches")
@@ -518,6 +548,9 @@ def main():
         parser.error("Use 0–120 seconds of final observation")
     if not 0 <= args.hold_receipt_ms <= 2000:
         parser.error("Use 0–2000 ms of receipt delay")
+    if args.agent_delay_ms and (len(args.agent_delay_ms) > args.rounds
+                                or not all(0 <= delay <= 5000 for delay in args.agent_delay_ms)):
+        parser.error("Use at most one delay per round, each 0–5000 ms")
     if not 0 <= args.saved <= 100000 or not 1 <= args.rounds <= 20:
         parser.error("Use 0–100000 saved rows and 1–20 launches")
     args.hgs = args.hgs.resolve(strict=True)
