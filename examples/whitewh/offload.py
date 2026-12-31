@@ -28,7 +28,7 @@ def _live(host, until):
              and time.monotonic() < host._until, "invalid_expiry")
 
 
-def plan(host, job, identity, until, folder):
+def plan(host, job, identity, until, folder, *, route=None):
     """Pin one fresh transfer. No credentials, account names or workspace paths travel with it."""
     _require(runner._hex(identity) and job.full and not job.files and not job.assets
              and not job.base and not job.recheck and job.pool is None, "full_commit_required")
@@ -44,6 +44,8 @@ def plan(host, job, identity, until, folder):
     _live(host, until)
     scope["offload"] = dict(workerSha256=identity, expires=until, folderSha256=parent,
                            controllerSha256=_controller())
+    if route is not None:
+        scope["offload"]["route"] = route
     return dict(scope=scope, scopeSha256=_digest(scope)), gate, data
 
 
@@ -51,8 +53,8 @@ def _create(folder, name):
     return os.fdopen(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=folder), "wb")
 
 
-def issue(host, job, identity, until, folder, expected):
-    proposed, gate, (entries, _, steps, _) = plan(host, job, identity, until, folder)
+def issue(host, job, identity, until, folder, expected, *, route=None):
+    proposed, gate, (entries, _, steps, _) = plan(host, job, identity, until, folder, route=route)
     _require(expected == proposed["scopeSha256"], "different_proposal")
     scope = proposed["scope"]
     fd = os.open(folder, workspace.DIRECTORY)
@@ -95,7 +97,28 @@ def issue(host, job, identity, until, folder, expected):
         os.close(fd)
 
 
+def _check_transfer(host, job, saved, fresh, steps):
+    """Run inside the operator writer transaction at each admission."""
+    scope = saved["scope"]
+    target = scope["offload"]
+    row = runner._read_result(host.db, job.ticket)
+    _require(row == saved and row["status"] == "unconfirmed" and "receipt" not in row,
+             "changed_reservation")
+    gate = source.gate(host, job.ticket, measured=True)
+    _require(dict(gate, **fresh, offload=target, reuse=None, buildReuse=None,
+                  **({"suiteResets": scope["suiteResets"]} if "suiteResets" in scope else {})) == scope,
+             "changed_gate")
+    runner._check_suite_state(host.db, scope)
+    runner._check_inputs(job, host.root, fresh, steps, remote=True)
+    _live(host, target["expires"])
+
+
 def settle(host, job, result, worker_scope, evidence):
+    """Accept an independent operator witness only for a manually issued request."""
+    return _settle(host, job, result, worker_scope, evidence, route=None)
+
+
+def _settle(host, job, result, worker_scope, evidence, *, route):
     """Trust comes from the operator's worker channel, never from a digest inside a reply."""
     _require(runner._hex(worker_scope) and runner._hex(evidence) and job.full
              and not job.recheck and not job.base and not job.files and not job.assets and job.pool is None,
@@ -104,6 +127,7 @@ def settle(host, job, result, worker_scope, evidence):
     _require("offload" in saved.get("scope", {}), "no_transfer")
     scope, key = saved["scope"], saved["request"]
     target = scope["offload"]
+    _require(target.get("route") == route, "wrong_transfer_channel")
     measured = worker.verified(result, worker_request(scope, key), evidence, worker_scope_sha256=worker_scope)
     _require(measured["workerSha256"] == target["workerSha256"], "wrong_worker")
     binding = dict(workerScopeSha256=worker_scope, evidenceSha256=evidence,
@@ -119,15 +143,7 @@ def settle(host, job, result, worker_scope, evidence):
     payload = f"{job.ticket} {record['verdict']} {_digest(record)}"
     with host._lock(seconds=1), host.db as db:
         db.execute("BEGIN IMMEDIATE")
-        row = runner._read_result(db, job.ticket)
-        _require(row == saved and row["status"] == "unconfirmed", "changed_reservation")
-        gate = source.gate(host, job.ticket, measured=True)
-        _require(dict(gate, **fresh, offload=target, reuse=None, buildReuse=None,
-                      **({"suiteResets": scope["suiteResets"]} if "suiteResets" in scope else {})) == scope,
-                 "changed_gate")
-        runner._check_suite_state(db, scope)
-        runner._check_inputs(job, host.root, fresh, steps, remote=True)
-        _live(host, target["expires"])
+        _check_transfer(host, job, saved, fresh, steps)
         db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
         runner._read_result(db, job.ticket)
         runner._remember_suites(db, scope, record)

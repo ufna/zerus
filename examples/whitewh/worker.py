@@ -278,7 +278,7 @@ def _measure(job, scope, steps, platform, tree, pins):
     return measured
 
 
-def run(job, expected):
+def run(job, expected, *, before_admit=None):
     """Reserve one use only after a bounded wait, a fresh review and a successful sandbox probe."""
     review = plan(job)
     _require(review["scopeSha256"] == expected, "different_proposal")
@@ -292,6 +292,8 @@ def run(job, expected):
         _require(review == current and scope["resource"] == lease, "changed_proposal")
         sandbox.execute(platform)
         _check(job, scope, steps)
+        if before_admit is not None:
+            before_admit()
         req, worker = scope["request"], scope["workerSha256"]
         _require(time.time() < req["expires"], "expired")
         _write(job.root, worker, req["request"] + ".admitted", review)

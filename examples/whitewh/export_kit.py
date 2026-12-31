@@ -43,6 +43,8 @@ FILES = [
         "auto.py", "test_auto.py", "auto.md",
         "guide.md", "test_guide.py",
         "offload.py", "test_offload.py", "offload.md",
+        "link.py", "worker_link.py", "test_link_flow.py", "test_worker_link.py",
+        "test_link.py", "link.md",
         "worker.py", "test_worker.py", "worker.md",
         "subteams.md", "test_subteam.py", "outputs.md", "test_outputs.py",
         "escalation.md", "test_escalation.py", "decisions.md", "decisions.py", "test_decisions.py",

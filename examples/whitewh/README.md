@@ -31,7 +31,7 @@ switching or native workflow canvas.
 | Worktrees, branches and a local release queue | [Prepare working folders](operator.md#separate-work-areas) |
 | Run a real build and selected or full suites | [Review a recipe and its inputs](runner.md) |
 | Prepare a working folder for each member | [Review a batch of linked checkouts](checkouts.md) |
-| Measure a full build on a separate Linux worker | [Hand off an approved snapshot](offload.md) |
+| Measure a full build on a separate Linux worker | [Connect over SSH](link.md) or [hand off an approved snapshot](offload.md) |
 | Reproduce all five guide examples | [Run the scenario tests](guide.md) |
 | Require a successful local Git update before accepting the task | [Add a Land stage](publication.md) |
 
