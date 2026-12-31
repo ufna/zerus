@@ -79,7 +79,7 @@ class Designer(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.fixture = Fixture(Path(tmp.name) / "checkpoint")
+        self.fixture = Fixture(Path(tmp.name).resolve() / "checkpoint")
         self.click = self.fixture.click
 
     def test_completed_work_retries_and_waiting_for_evidence_are_distinct(self):
