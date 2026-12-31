@@ -17,13 +17,21 @@ account or running Zerus instance is needed.
 
 ## Run a small team
 
-On Linux or macOS with Codex configured, open **Settings → Extensions →
+For a local run on Linux or macOS with Codex configured, open **Settings → Extensions →
 My extensions → Local providers**. Choose **Add provider…** and select
 [`workroom.py`](workroom.py). Check the digest, choose **Enable…** and
 select an empty disposable folder. Review the privileges below before
 confirming. Choose **Open** to reach the board. Leave Zerus running
 while the agents work. No separate controller process or built-in Teams
 preview is required. See the [installation and stop procedure](../../docs/provider-sdk.md#install-a-session-provider).
+
+To mix computers or agents, expand the disabled module and choose **Choose
+agents and computers**. Set session 1 to worker A, session 2 to worker B
+and session 3 to the reviewer. For example, choose Codex on a connected
+Mac, Codex on this computer and Claude on this computer. Select a specific
+reviewer account if needed. Enter the absolute path on the Mac and select
+**Review and enable…**. Choose the local folder in the native picker.
+For this example both paths must already expose the same files.
 
 The desktop allows up to 128 operations in 24 hours. Three launches leave
 enough room for 62 tasks without corrections, or 31 if each needs one
@@ -49,6 +57,14 @@ The provider receives opaque handles. It cannot check that agents have
 the same folder, enforce read-only review or restrict the agents' OS
 permissions. A working directory alone gives no confinement. Never use
 untrusted task text.
+
+If your operator places the three sessions on different computers,
+keep the same slot order. Use existing shared storage for assignments
+that produce files. Every worker and the reviewer must see the relevant
+outputs before checking them or starting dependent work. For checks on
+fixed inputs, identical copies on each computer are sufficient. Matching
+folder names alone do not share files. Workroom transfers only task
+instructions and numeric results.
 
 Allow three starts and two sends per task. Each return needs two more
 sends. A budget of 15 operations covers three tasks with one return each.
@@ -81,6 +97,7 @@ has become stale, save any unsent text before choosing **Refresh**.
 | --- | --- |
 | Add task | Enter one plain-text assignment. An optional prefix like `[1,2] ` requires acceptance of those earlier tasks. A running team can start new work immediately. |
 | Edit queued task | Enter `3 [1,2] Write a summary in report.txt` to replace the entire third instruction and its dependencies. Issued instructions stay fixed. |
+| Edit dependencies | Choose a queued task, add or remove prerequisites and preview the graph. The task text stays the same. |
 | Choose newest or oldest ready task first | Switch the waiting order without changing the graph, roster or active assignments. Reviews and corrections keep priority. |
 | Give a queued task to the other worker | Open the current worker's Workroom tab from the Sessions list. A member appears after their first explicit task result. A generic tab has no assignment controls. |
 | Pause new assignments | Stop reserving work. Already reserved launches and messages can still go out. Disable the provider to end access. |
@@ -99,6 +116,29 @@ keep the graph acyclic. The board holds 64 tasks and displays eight per
 page. Only dependencies visible on the same page draw edges. Each row
 lists all its prerequisites. A form accepts at most 96 Unicode characters
 and the task text alone must fit 120 UTF-8 bytes.
+
+### Change the graph with buttons
+
+For the example above, you can enter the third assignment without the
+`[1,2] ` prefix and add both links on the board.
+
+1. Before starting the team, choose **Edit dependencies** and **Edit #3**.
+   To edit a queued task later, first choose **Pause new assignments**
+   and wait for outstanding results.
+2. Choose **Require #1** and **Require #2**. Compare **Saved** with
+   **Preview**. The graph shows the selected task and all its direct
+   prerequisites, including those on other pages. Browse four choices
+   at a time with **Earlier tasks** and **Later tasks**.
+3. Choose **Save dependencies** to apply the changed links together or
+   **Cancel** to keep the original graph. The board stays paused until
+   you choose **Start or resume**.
+
+Only queued tasks after the first can have their links edited. To drop
+a link to the first task, choose **Remove #1**. You can remove a blocked
+task from the prerequisites but cannot add it through
+these buttons. A draft survives a refresh or restart. While it is open,
+member tabs stay readable and reassignment waits. If another window
+changes the draft, refresh to see its current revision before editing.
 
 ## Results and recovery
 
@@ -123,10 +163,12 @@ interrupted process never reached the operator, preserve the installation
 and inspect its audit. Never issue a replacement request on an uncertain
 outcome. An explicit operator refusal stops new dispatch.
 
-A page or member edit and its outcome commit together. The journal
-uses SQLite user version 2 from the first final check onward. Older
-Workroom programs refuse this state so they cannot reinterpret a
-failed check as an instruction to make further changes. The journal
+A page or member edit and its outcome commit together. The first final
+check raises the SQLite user version to at least 2. Opening the dependency
+editor raises it to 3, even if you later cancel. These versions prevent
+older Workroom writers from ignoring drafts or interpreting a failed
+final check as a request for corrections. A malformed draft stops
+work until the state can be restored. The journal
 retains all its entries and refuses new edits after 16,384 commands.
 A partial loss of the database fails closed. Keep the whole installation
 together, including the initialization marker. Follow the

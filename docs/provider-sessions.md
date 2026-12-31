@@ -127,6 +127,16 @@ Every admitted start consumes one slot, including an uncertain start.
 There is one outstanding result per worker. The operator cannot move a
 slot, change its launch settings or recover consumed capacity by upgrading.
 
+Use one current coordinator and keep its registry and operator directory
+together. The desktop records which owners may have received a grant and
+when shutdown starts in the separate registry. It also checks a digest of
+the ordered requests, destinations and payloads before dispatch. Restoring
+only an older operator journal or substituting a different reservation at
+the same count stops dispatch and leaves **Finish disabling** available.
+This cannot detect a coherent rewind of both stores. Never clone or resume
+a backup of a live installation. If the coordinator is lost, suspend the
+grant independently on every owning computer before installing again.
+
 ## Stop a module on this computer
 
 From a local terminal, list session approvals on the executing computer.

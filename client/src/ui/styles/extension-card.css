@@ -73,6 +73,26 @@
   .local-providers .set-foot[role=alert] { color: var(--z-color-danger); }
   .local-provider .extension-panel p { margin: 6px 0; }
   .local-provider .extension-panel code { user-select: all; white-space: normal; font-size: var(--fs-xs); }
+  .provider-placements { list-style: decimal; padding-inline-start: 22px; color: var(--z-color-text); }
+  .provider-setup {
+    display: grid;
+    gap: 8px;
+    margin-block: 12px;
+    padding: 12px;
+    border: 1px solid var(--z-color-border);
+    border-radius: var(--z-radius-md);
+    background: var(--z-color-surface);
+  }
+  .provider-slot {
+    display: grid;
+    grid-template-columns: auto minmax(0, 0.7fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 8px;
+    align-items: center;
+  }
+  .provider-folder { display: grid; gap: 4px; }
+  .provider-setup .field { width: 100%; max-width: none; min-width: 0; }
+  .provider-setup [role=alert] { color: var(--z-color-danger); }
+  .local-provider .provider-setup p, .local-provider .provider-setup .set-actions { margin: 0; padding: 0; }
   .adapter-scope { font-size: var(--fs-sm); color: var(--z-color-text-2); }
   .adapter-visibility { display: flex; }
   .extension-status { font-weight: 500; color: var(--z-color-text-3); }
@@ -162,6 +182,10 @@
     white-space: normal;
   }
 
+  @container (width < 560px) {
+    .provider-slot { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
+    .provider-slot > span, .provider-slot > button:last-of-type { grid-column: 1 / -1; }
+  }
   @container (width < 440px) {
     .extension-card-head { grid-template-columns: minmax(0, 1fr); gap: 0; }
     .extension-disclosure { gap: 6px 9px; padding: 10px 12px; }

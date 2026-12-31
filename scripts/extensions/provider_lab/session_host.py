@@ -205,6 +205,9 @@ def _decision(db, action, outcome, *, parent=None, version=None, request=None, d
 
 
 class Host:
+    cli_timeout = 30
+    _read_deadline = None
+
     @classmethod
     def prepare(cls, root, program, review, *, cli):
         """Create a recoverable operator journal without contacting any owner."""
@@ -290,7 +293,12 @@ class Host:
             os.close(fd)
 
     def _run(self, argv, stdin):
-        result = subprocess.run(argv, input=stdin or b"", capture_output=True, timeout=30)
+        timeout = self.cli_timeout
+        if self._read_deadline is not None:
+            timeout = min(timeout, self._read_deadline - time.monotonic())
+            if timeout <= 0:
+                raise TimeoutError("owner read deadline")
+        result = subprocess.run(argv, input=stdin or b"", capture_output=True, timeout=timeout)
         if result.returncode == 1 and not result.stdout and result.stderr.strip() == b'{"status":"closed"}':
             raise _Closed("owner closed")
         if result.returncode or len(result.stdout) > 2**20:
@@ -334,6 +342,9 @@ class Host:
         return reply
 
     def _provider(self, machine, op, data):
+        if op in ("start", "send"):
+            # The original admitted action gets the full CLI timeout.
+            self._read_deadline = None
         return self._call(machine, ["extension", "provider", op, "--json"], _bytes(data))
 
     def _owner(self, machine):
@@ -343,7 +354,7 @@ class Host:
     def _status(self):
         return self.db.execute("SELECT state FROM installation").fetchone()[0]
 
-    def _grant(self, row, *, closing=False):
+    def _grant(self, row, *, closing=False, before_authorize=None):
         data = json.loads(row["approval"])
         _check("slots" in data or closing, "result-only installation")
         if row["alias"] is None:
@@ -362,20 +373,22 @@ class Host:
                                        AND EXISTS(SELECT 1 FROM installation WHERE generation=? AND state=?)""",
                                        (row["machine"], self.generation, state))
             _check(admitted.rowcount == 1, "enrollment closed")
+        if before_authorize is not None:
+            before_authorize(row["machine"])
         reply = self._provider(row["machine"], "authorize" if "slots" in data else "grant", data)
         _check(reply["owner"] == row["machine"] and reply["key"] == data["key"]
                and _id(reply["grant"]), "wrong owner")
         with self.db:
             self.db.execute("UPDATE owners SET grant_id=? WHERE machine=?", (reply["grant"], row["machine"]))
 
-    def enroll(self):
+    def enroll(self, *, before_authorize=None):
         """Resume an interrupted enrollment only with its original, saved keys."""
         with self._lock():
             self._current()
             _check(self._status() == "enrolling", "enrollment closed")
             _check(not self._legacy, "result-only installation")
             for row in self.db.execute("SELECT * FROM owners WHERE grant_id IS NULL").fetchall():
-                self._grant(row)
+                self._grant(row, before_authorize=before_authorize)
             with self.db:
                 self.db.execute("UPDATE installation SET state='active' WHERE state='enrolling'")
             self._require()
@@ -454,12 +467,16 @@ class Host:
         if failure is not None:
             raise failure
 
-    def revoke(self):
+    def revoke(self, *, attempted=()):
         # Fence the issuer before contacting each owner. Partial closure
         # stays pending and never permits another step.
         with self.db:
             self.db.execute("UPDATE installation SET state='closing' WHERE generation=? "
                             "AND state IN ('active','expired','enrolling','updating')", (self.generation,))
+            if attempted:
+                self._current()
+                self.db.executemany("UPDATE owners SET attempted=1 WHERE machine=?",
+                                    ((machine,) for machine in attempted))
         with self._lock(seconds=4):
             self._current()
             if self._status() in ("removed", "revoked"):
@@ -879,7 +896,7 @@ class Host:
         self._record(row, "confirmed", result=proof["value"], delivery=row["delivery"] or "unknown",
                      promote=proof.get("origin"))
 
-    def pump(self):
+    def pump(self, *, read_timeout=None):
         """One external effect at most. Keep slow session IO out of the guest step."""
         with self._lock(seconds=1):
             self._require()
@@ -896,6 +913,8 @@ class Host:
                     continue
                 target = self.targets[row["target"]]
                 slot, machine = target["slots"][row["slot"]], target["machine"]
+                if read_timeout is not None:
+                    self._read_deadline = time.monotonic() + read_timeout
                 try:
                     self._require()
                     if row["state"] == "reserved":
@@ -918,9 +937,11 @@ class Host:
                 except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError):
                     with self.db:
                         self.db.execute("UPDATE effects SET problem='unavailable' WHERE seq=?", (row["seq"],))
+                finally:
+                    self._read_deadline = None
                 if row["state"] == "reserved":
                     state = self.db.execute("SELECT state FROM effects WHERE seq=?", (row["seq"],)).fetchone()
-                    if state[0] not in ("reserved", "refused"):
+                    if state[0] != "reserved" and (state[0] != "refused" or read_timeout is not None):
                         break
 
     def audit(self, after=0, limit=100):

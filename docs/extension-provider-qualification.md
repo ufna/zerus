@@ -236,8 +236,11 @@ Distribution builds retain both products.
 Use the ordinary CLI built from this checkout. With a private tmux socket
 the Workroom fixture exercises a stale folder refusal, installation, one
 approval, two dependent tasks, exact result receipts, three ordinary
-member tabs and revocation during work. The native dialogs and the model
-are simulated. Run the bridge tests separately.
+member tabs and revocation during work. A second run selects two Codex
+slots and a Claude reviewer, edits two prerequisites through the display
+port and checks their receipts before admitting the dependent send.
+The native dialogs and the models are simulated. Run the bridge tests
+separately.
 
 ```bash
 export HGS_TEST_BIN="$HOME/.local/bin/hgs"
@@ -259,6 +262,19 @@ decision with distinct request IDs. Verify a second independent tool
 retains its own data across disable and removal. This test covers local
 session control. Track multi-computer scheduling, migration and the
 independent provider test separately.
+
+For the mixed-computer check, make a clean shared directory visible at
+both computers and check a round trip before launch. Use an ordinary
+Codex on each computer and a Claude reviewer. Set an explicit account
+for one slot. Inspect all three new run IDs. Add three tasks without
+dependency syntax. Use **Edit dependencies** to make task 3 depend on
+tasks 1 and 2. Require both accepted reviews before the third assignment.
+Compare the three outputs byte for byte from both computers and request
+a fresh verification. Without corrections expect three starts, three
+assignments and six review receipts with distinct request IDs. Disable,
+check stale tick refusal and verify the original sessions stay open.
+Retire only the test runs. Record native UI, operator and live agent
+coverage separately if the harness connects below a native dialog.
 
 ## Native session operator
 

@@ -211,6 +211,169 @@ class TestWorkroom(unittest.TestCase):
         self.assertEqual(self.step()["status"], "paused")
         self.assertEqual(len(self.owner.requests), 11)
 
+    def test_dependency_preview_cancel_and_atomic_save(self):
+        for task in ("Draft the note", "Find examples", "Publish"):
+            self.perform("add", task)
+        self.perform("order")
+        original = self.view()["graph"]
+        self.perform("dependencies")
+        self.perform("choose-3")
+        old = self.form("require-2")
+        event = self.perform("require-1")
+        self.command(event)
+        self.command(old, "stale")
+        self.command(self.form("require-1"), "refused")
+        self.command(self.form("require-2", "1"), "refused")
+        self.perform("require-2")
+        self.assertEqual(self.view()["graph"][-1]["after"], ["task-1", "task-2"])
+        self.command(self.form("resume"), "refused")
+        self.command(self.form("edit", "3 Replace"), "refused")
+        self.command(self.form("add", "Finish"), "refused")
+        self.assertTrue(self.step()["idle"])
+        self.assertEqual(self.owner.calls, [])
+        self.perform("cancel-links")
+        self.assertEqual(self.view()["graph"], original)
+        self.command(event)  # A retry cannot reopen the cancelled draft.
+        self.assertNotIn("links", self.board())
+        self.perform("dependencies")
+        self.perform("choose-3")
+        self.perform("require-1")
+        self.perform("require-2")
+        save = self.form("save-links")
+        with patch.object(w, "_save", side_effect=LostReply):
+            with self.assertRaises(LostReply):
+                w.command(self.path, save)
+        self.assertEqual(w.outcome(self.path, save), {"status": "absent"})
+        self.assertEqual(self.board()["tasks"][2]["needs"], [])
+        self.assertEqual(self.board()["links"]["needs"], [1, 2])
+        self.command(save)
+        self.command(save)
+        self.assertEqual(w.outcome(self.path, save), {"status": "applied"})
+        self.assertEqual(self.view()["graph"][-1]["after"], ["task-1", "task-2"])
+        self.perform("resume")
+        self.assertEqual(self.drive()["completed"], 3)
+        order = list(self.owner.requests)
+        for prerequisite in ("review-1-1", "review-2-1"):
+            self.assertLess(order.index(prerequisite), order.index("work-3-1"))
+        self.perform("verify")
+        self.assertEqual(self.drive()["completed"], 3)
+        with w._reader(self.path) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+
+    def board(self):
+        with w._reader(self.path) as db:
+            return w._load(db)
+
+    def test_dependency_pages_bounds_and_off_page_preview(self):
+        for n in range(1, 19):
+            self.perform("add", ("[1,2] " if n == 17 else "") + f"Note {n}")
+        self.perform("dependencies")
+        self.command(self.form("choose-2"), "refused")  # Not on this page.
+        self.perform("choose-17")
+        for invalid in ("require-0", "require-1", "require-17", "require-18", "links-next",
+                        "save-links", "choose-16", "require-9"):
+            self.command(self.form(invalid), "refused")
+        self.perform("require-13")
+        self.perform("links-prev")
+        self.assertEqual(len(self.view()["actions"]), 8)
+        self.perform("require-9")
+        self.command(self.form("require-10"), "refused")
+        self.perform("links-prev")
+        self.perform("links-prev")
+        self.command(self.form("links-prev"), "refused")
+        self.perform("drop-1")
+        self.perform("require-3")
+        self.perform("links-next")
+        preview = self.view()
+        self.assertLessEqual(len(preview["rows"]), 12)
+        self.assertLessEqual(len(preview["actions"]), 8)
+        self.assertEqual(preview["graph"][-1]["after"], ["task-2", "task-3", "task-9", "task-13"])
+        self.perform("save-links")
+        self.assertIn("After #2, #3, #9, #13  Note 17", str(self.view()["rows"]))
+        self.assertEqual(self.board()["tasks"][16]["needs"], [2, 3, 9, 13])
+        self.assertEqual(self.board()["page"], 2)
+
+    def test_dependency_editor_with_active_and_blocked_tasks(self):
+        self.owner.delayed.add("work-1-1")
+        self.start("First", "[1] Second", "Third")
+        self.command(self.form("dependencies"), "refused")
+        self.step()
+        self.perform("pause")
+        self.command(self.form("dependencies"), "refused")
+        self.owner.replies["work-1-1"]["result"] = 0
+        self.assertTrue(self.step()["idle"])
+        tab = dict(surface="tab", selection="f" * 32, member=self.owner.sessions[0])
+        move = self.view(tab)["actions"][0]["id"]
+        self.perform("dependencies")
+        self.command(self.form("choose-1"), "refused")
+        self.perform("choose-3")
+        self.command(self.form("require-1"), "refused")  # Blocked predecessor.
+        self.assertFalse(self.view(tab)["actions"])
+        self.command(self.form(move, location=tab), "refused")
+        self.perform("cancel-links")
+        self.perform("dependencies")
+        self.perform("choose-2")
+        self.perform("drop-1")
+        self.assertEqual(self.view()["graph"][-1]["after"], [])
+        self.perform("save-links")
+        self.assertTrue(self.view(tab)["actions"])
+        self.perform("resume")
+        self.assertEqual(self.drive()["completed"], 2)
+        self.assertEqual(self.board()["tasks"][0]["state"], "blocked")
+        self.assertNotIn("work-1-2", self.owner.requests)
+
+    def test_dependency_buttons_build_thirty_task_chain(self):
+        for n in range(1, 31):
+            self.perform("add", f"Prepare note {n}")
+            if n == 1:
+                continue
+            self.perform("dependencies")
+            for _ in range(3):
+                if f"choose-{n}" in {action["id"] for action in self.view()["actions"]}:
+                    break
+                self.perform("links-next")
+            self.perform(f"choose-{n}")
+            self.perform(f"require-{n - 1}")
+            self.perform("save-links")
+        # Newest first must still respect every link, including a correction
+        # to an earlier note on a different page.
+        self.perform("order")
+        self.owner.votes["review-15-1"] = 0
+        self.perform("resume")
+        self.assertEqual(self.drive()["completed"], 30)
+        requests = list(self.owner.requests)
+        for n in range(1, 30):
+            review = f"review-{n}-{2 if n == 15 else 1}"
+            self.assertLess(requests.index(review), requests.index(f"work-{n + 1}-1"))
+        self.perform("verify")
+        self.assertEqual(self.drive()["completed"], 30)
+        self.assertEqual(len(self.owner.requests), 95)
+
+    def test_dependency_schema_fences_and_invalid_drafts(self):
+        self.start("Make the note")
+        self.drive()
+        self.perform("verify")
+        self.drive()
+        self.perform("add", "Print the note")
+        self.perform("dependencies")
+        self.perform("choose-2")
+        self.perform("require-1")
+        board = self.board()
+        with w._reader(self.path) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+        for schema, data in [
+                (2, board), (3, dict(board, running=True)),
+                (3, dict(board, links=dict(task=2, needs=[], page=1))),
+                *((3, dict(board, links=dict(task=2, needs=needs, page=0)))
+                  for needs in ([1, 1], [True], [0], [2], [3]))]:
+            with closing(sqlite3.connect(self.path)) as db, db:
+                db.execute(f"PRAGMA user_version={schema}")
+                db.execute("UPDATE board SET state=?", (json.dumps(data),))
+            with self.assertRaises(ValueError):
+                self.step()
+            with self.assertRaises(ValueError):
+                self.view()
+
     def test_explicit_begin_pause_pending_and_concurrent_workers(self):
         self.owner.delayed.add("work-1-1")
         self.perform("add", "Document options")

@@ -56,6 +56,8 @@ mod supported {
 
     // Serialize the short local exchanges, never an open picker or confirmation.
     static EXCHANGE: Semaphore = Semaphore::const_new(1);
+    static ENROLL: Semaphore = Semaphore::const_new(1);
+    static REVOKE: Semaphore = Semaphore::const_new(4);
     static DIALOG: Semaphore = Semaphore::const_new(1);
     const UNAVAILABLE: &str = "unavailable";
     const MAX_SOURCE: u64 = 65_536;
@@ -206,12 +208,21 @@ mod supported {
             Some("duplicate") => "duplicate",
             Some("store") => "store",
             Some("unavailable") => UNAVAILABLE,
+            Some("destination") => "destination",
             _ => missing,
         })
     }
 
     async fn call(root: &Path, request: Value) -> Result<Value> {
-        let permit = tokio::time::timeout(Duration::from_secs(12), EXCHANGE.acquire())
+        // A slow SSH route must not occupy the display lane or prevent
+        // revocation of a different installation. The registry serializes
+        // admissions before releasing its lock for owner I/O.
+        let lane = match request["op"].as_str() {
+            Some("enable") => &ENROLL,
+            Some("disable") => &REVOKE,
+            _ => &EXCHANGE,
+        };
+        let permit = tokio::time::timeout(Duration::from_secs(12), lane.acquire())
             .await
             .map_err(|_| "busy")?
             .map_err(|_| "busy")?;
@@ -316,7 +327,10 @@ mod supported {
         match op {
             "add" | "list" if fields.len() == 1 => Ok(op),
             "enable" | "disable" | "remove"
-                if fields.len() == 3
+                if (fields.len() == 3
+                    || (op == "enable"
+                        && fields.len() == 4
+                        && fields.get("targets").is_some_and(sessions::valid_selection)))
                     && req["id"]
                         .as_str()
                         .is_some_and(crate::provider_views::valid_provider)
@@ -356,8 +370,12 @@ mod supported {
             _ => None,
         };
         let root = directory(&app);
-        let reason = reason(&root).await;
-        if reason.is_some() && matches!(op.as_str(), "add" | "enable") {
+        let mut unavailable = if op == "disable" {
+            None
+        } else {
+            reason(&root).await
+        };
+        if unavailable.is_some() && matches!(op.as_str(), "add" | "enable") {
             return Err(UNAVAILABLE);
         }
         // A missing interpreter cannot prove an existing inventory is empty.
@@ -385,6 +403,9 @@ mod supported {
                     .as_array()
                     .and_then(|rows| rows.iter().find(|row| row["id"] == id)?.get("session"))
                     .cloned();
+                if request.get("targets").is_some() && session.is_none() {
+                    return Err("invalid");
+                }
                 tokio::task::spawn_blocking(move || {
                     if let Some(session) = session.as_ref() {
                         return sessions::review(&app, request, &digest, session, remove);
@@ -400,11 +421,14 @@ mod supported {
         } else if op != "list" {
             list = call(&root, json!({"op":"list"})).await?;
         }
-        if reason.is_none() {
+        if op == "disable" {
+            unavailable = reason(&root).await;
+        }
+        if unavailable.is_none() {
             sessions::supervise(&root, &list);
         }
-        list["available"] = json!(reason.is_none());
-        if let Some(reason) = reason {
+        list["available"] = json!(unavailable.is_none());
+        if let Some(reason) = unavailable {
             list["reason"] = json!(reason);
         }
         Ok(list)

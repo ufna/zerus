@@ -9,10 +9,13 @@ The person approves execution in a native dialog. Never simulate consent.
 
 To use ordinary sessions from a local file, start with
 examples/workroom/workroom.py. Use provider.session/1 and a targets string
-from "1" to "4". The person selects one folder and approves up to 128
-starts and sends over 24 hours for fresh local Codex sessions. Agents have
-their normal OS access. Keep the desktop running. Disable ends access and
-leaves the sessions running. See docs/provider-sdk.md for recovery.
+from "1" to "4". Targets are ordered. Enable starts with local Codex.
+In Choose agents and computers the person can select Codex or Claude,
+a computer and an optional account for each session. One approval covers
+up to 128 starts and sends over 24 hours across all computers. Agents have
+their normal OS access. Arrange shared files separately. Keep the desktop
+running. Disable leaves sessions open. If a computer is offline, reconnect
+and finish disabling. See docs/provider-sdk.md for recovery.
 
 The source SDK offers the same session/1 operations in
 docs/provider-sessions.md. A trusted Linux operator can approve an exact

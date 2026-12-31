@@ -100,9 +100,12 @@ move compatible private state and preserve the original admission and
 receipt for every outstanding operation.
 
 [Workroom](../examples/workroom/README.md) exercises the installed path.
-The desktop pins one selected folder, an exact program and a bounded
-number of fresh local launches. Its background loop calls the ordinary
-session operator. The file implements scheduling, dependency edits,
+The desktop binds the exact program to ordered Codex or Claude launch
+slots. Each slot names a computer and can pin an account. Each computer
+pins its own working folder. The guest sees opaque targets and decides
+what their positions mean. Its page uses ordinary graph, form and action
+descriptors. The desktop background loop calls the ordinary session
+operator. The file implements scheduling, dependency edits,
 review and correction. The same display port presents tools with no
 session access. The native Teams planner and task store are independent
 of both installations.

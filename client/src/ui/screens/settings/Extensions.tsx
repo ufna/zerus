@@ -258,7 +258,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
     names(trNoop("Workspace pages")), names(trNoop("Session tabs")), "Python .py provider.view/1"]);
   const providers = createMemo(() => installedProviders().filter(item => exactId()
     ? item.id === exactId() : matches(item.id, item.name, ...providerFields(),
-      ...(item.session ? ["provider.session/1", names(trNoop("Codex sessions (%1)"))] : []))));
+      ...(item.session ? ["provider.session/1", names(trNoop("Agent sessions (%1)")), "Codex sessions", "Claude sessions",
+        names(trNoop("Choose agents and computers")), ...(item.session.placements?.map(row => row.computer) ?? [])] : []))));
   const matchPackage = (item: PackagePreview, origin: "installed" | "catalog", extra: string[] = []) => {
     const manifest = item.manifest;
     const registered = reviewListing(item, origin);

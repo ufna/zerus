@@ -1,0 +1,324 @@
+//! User proposals are inert. Only the native review joins them to a live
+//! peer identity and, for local sessions, a held directory handle.
+
+use super::*;
+use std::collections::BTreeMap;
+use zerus_client_core::creation::canonical_uuid;
+
+const DESTINATION: &str = "destination";
+
+pub(super) struct Target {
+    agent: &'static str,
+    peer: Option<Peer>,
+    account: Option<String>,
+}
+
+struct Peer {
+    alias: String,
+    machine: String,
+    folder: String,
+}
+
+impl Target {
+    pub(super) fn local(&self) -> bool {
+        self.peer.is_none()
+    }
+}
+
+fn remote_folder(dir: &str) -> bool {
+    dir.len() <= 1024
+        && dir.starts_with('/')
+        && !dir[1..]
+            .split('/')
+            .any(|part| matches!(part, "" | "." | "..") || part.trim() != part)
+        && !dir.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+}
+
+fn identifier(text: &str, max: usize) -> bool {
+    text.len() <= max
+        && text
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
+    let list = selection
+        .as_array()
+        .filter(|v| (1..=4).contains(&v.len()))
+        .ok_or("invalid")?;
+    let mut peers = BTreeMap::new();
+    let mut selected = Vec::new();
+    for row in list {
+        let fields = row.as_object().ok_or("invalid")?;
+        let agent = match row["agent"].as_str() {
+            Some("codex") => "codex",
+            Some("claude") => "claude",
+            _ => return Err("invalid"),
+        };
+        let alias = row["computer"].as_str().ok_or("invalid")?;
+        let account = fields
+            .get("account")
+            .map(|v| {
+                v.as_str()
+                    .filter(|s| identifier(s, 128))
+                    .map(str::to_owned)
+                    .ok_or("invalid")
+            })
+            .transpose()?;
+        let width = fields.len() - usize::from(account.is_some());
+        let peer = if alias.is_empty() {
+            if width != 2 {
+                return Err("invalid");
+            }
+            None
+        } else {
+            let machine = row["machine"].as_str().ok_or("invalid")?;
+            let dir = row["folder"].as_str().ok_or("invalid")?;
+            if width != 4
+                || !canonical_uuid(machine)
+                || !identifier(alias, 63)
+                || !remote_folder(dir)
+            {
+                return Err("invalid");
+            }
+            let identity = (machine, dir);
+            if peers
+                .insert(alias, identity)
+                .is_some_and(|prev| prev != identity)
+                || peers
+                    .iter()
+                    .any(|(&other, &(id, _))| other != alias && id == machine)
+            {
+                return Err("invalid");
+            }
+            Some(Peer {
+                alias: alias.into(),
+                machine: machine.into(),
+                folder: dir.into(),
+            })
+        };
+        selected.push(Target {
+            agent,
+            peer,
+            account,
+        });
+    }
+    Ok(selected)
+}
+
+// Reject disconnected cards and reassigned aliases on both sides of the
+// native dialog. The remote CLI independently checks its identity before
+// receiving the approval, then pins the directory on that machine.
+pub(super) fn verify(plan: &[Target], live: impl Fn(&str) -> Option<MachineMeta>) -> Result<()> {
+    for peer in plan.iter().filter_map(|t| t.peer.as_ref()) {
+        let card = live(&peer.alias).ok_or(DESTINATION)?;
+        if card.machine_id.as_deref() != Some(&peer.machine)
+            || card.ok != Some(true)
+            || card.local_sessions == Some(false)
+            || !matches!(card.platform.as_deref(), Some("linux" | "macos"))
+        {
+            return Err(DESTINATION);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn confirmed_scope(plan: &[Target], local: Option<&Value>) -> Result<(Value, String)> {
+    let mut message = render(&text!("New agent sessions"));
+    let here = render(&text!("This computer"));
+    let default_account = render(&text!("Automatic at launch"));
+    let mut targets = Vec::new();
+    let mut folders = BTreeMap::new();
+    for (index, target) in plan.iter().enumerate() {
+        let agent = target.agent;
+        let name = if agent == "claude" { "Claude" } else { "Codex" };
+        let label = if let Some(peer) = &target.peer {
+            folders.insert(peer.alias.as_str(), (&peer.machine, &peer.folder));
+            targets.push(json!({"computer":peer.alias,"machine":peer.machine,"agent":agent,"folder":peer.folder}));
+            peer.alias.as_str()
+        } else {
+            let mut slot = local.ok_or("invalid")?.clone();
+            slot["computer"] = json!("");
+            slot["agent"] = json!(agent);
+            targets.push(slot);
+            &here
+        };
+        if let Some(account) = &target.account {
+            targets[index]["account"] = json!(account);
+        }
+        let account = target.account.as_deref().unwrap_or(&default_account);
+        message.push_str(&format!("\n{}. {name} — {label} — {account}", index + 1));
+    }
+    let risk = render(&text!("The extension can start agents and send instructions on these computers without asking again. Agents use the accounts shown above and their normal permissions. They can act outside the selected folders."));
+    let limit = render(&text!("Access is limited to 128 launches and messages in total over 24 hours. Disable the extension to stop new work. Existing sessions stay open."));
+    message.push_str(&format!("\n\n{risk}\n\n{limit}"));
+    if !folders.is_empty() {
+        let remote = render(&text!("Each computer uses its own folder. Zerus does not copy files between computers. The remote computer binds the folder when access starts."));
+        message.push_str(&format!("\n\n{remote}"));
+    }
+    if let Some(local) = local {
+        let dir = local["folder"].as_str().ok_or("invalid")?;
+        message.push_str(&format!("\n\n{here}\n{dir}"));
+    }
+    for (alias, (machine, dir)) in folders {
+        message.push_str(&format!("\n\n{alias} — {machine}\n{dir}"));
+    }
+    Ok((json!({"targets":targets}), message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const NODE: &str = "11111111-2222-4333-8444-555555555555";
+    const OTHER: &str = "22222222-2222-4333-8444-555555555555";
+
+    fn remote() -> Value {
+        json!({"computer":"studio","machine":NODE,"agent":"claude","folder":"/Users/example/demo room"})
+    }
+
+    fn local() -> Value {
+        json!({"computer":"","agent":"codex"})
+    }
+
+    #[test]
+    fn only_a_session_enable_can_propose_an_ordered_plan() {
+        let mut req = json!({"op":"enable","id":"example.demo","generation":"c".repeat(32),"targets":[remote(),local()]});
+        assert_eq!(super::super::super::validate(&req), Ok("enable"));
+        for op in ["remove", "disable", "list", "add", "tick"] {
+            req["op"] = json!(op);
+            assert_eq!(super::super::super::validate(&req), Err("invalid"));
+        }
+        let mut forged = local();
+        forged["folder"] = json!("/new");
+        for bad in [
+            json!([]),
+            json!([local(), local(), local(), local(), local()]),
+            json!([forged]),
+            json!([{"agent":"claude","computer":"","key":"a"}]),
+        ] {
+            assert!(parse(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn account_is_optional_per_slot_and_reviewed_exactly() {
+        let mut first = remote();
+        first["account"] = json!("reviewer-1");
+        let plan = parse(&json!([first, remote()])).unwrap();
+        let (scope, message) = confirmed_scope(&plan, None).unwrap();
+        assert_eq!(scope["targets"][0], first);
+        assert_eq!(scope["targets"][1], remote());
+        assert_eq!(message.matches("reviewer-1").count(), 1);
+        for invalid in [
+            Value::Null,
+            json!(""),
+            json!("_hidden"),
+            json!("a/b"),
+            json!("a\nb"),
+            json!("a".repeat(129)),
+        ] {
+            first["account"] = invalid;
+            assert!(parse(&json!([first])).is_err());
+        }
+    }
+
+    #[test]
+    fn refuses_ambiguous_remote_destinations() {
+        for (key, value) in [
+            ("machine", "unknown"),
+            ("agent", "shell"),
+            ("computer", "-F"),
+            ("computer", "a@b"),
+            ("folder", "/"),
+            ("folder", "a"),
+            ("folder", "/a/../b"),
+            ("folder", "/a /b"),
+            ("folder", "/a/ b"),
+            ("folder", "//a"),
+            ("folder", "/a//b"),
+            ("folder", "/a/."),
+            ("folder", "/a/"),
+            ("folder", "/a\nb"),
+            ("folder", "/a\u{202e}b"),
+            ("device", "42"),
+        ] {
+            let mut row = remote();
+            row[key] = json!(value);
+            assert!(parse(&json!([row])).is_err(), "{key}");
+        }
+        for (key, value) in [
+            ("machine", OTHER),
+            ("computer", "second"),
+            ("folder", "/other"),
+        ] {
+            let mut row = remote();
+            row[key] = json!(value);
+            assert!(parse(&json!([remote(), row])).is_err());
+        }
+    }
+
+    #[test]
+    fn review_uses_live_cards_and_rejects_reassignment() {
+        let plan = parse(&json!([remote(), local(), remote()])).unwrap();
+        let card = MachineMeta {
+            machine_id: Some(NODE.into()),
+            ok: Some(true),
+            platform: Some("macos".into()),
+            ..Default::default()
+        };
+        verify(&plan, |alias| (alias == "studio").then(|| card.clone())).unwrap();
+        assert_eq!(verify(&plan, |_| None), Err(DESTINATION));
+        for stale in [
+            MachineMeta {
+                machine_id: Some(OTHER.into()),
+                ..card.clone()
+            },
+            MachineMeta {
+                local_sessions: Some(false),
+                ..card.clone()
+            },
+            MachineMeta {
+                platform: Some("windows".into()),
+                ..card.clone()
+            },
+            MachineMeta {
+                ok: Some(false),
+                ..card
+            },
+        ] {
+            assert_eq!(verify(&plan, |_| Some(stale.clone())), Err(DESTINATION));
+        }
+    }
+
+    #[test]
+    fn exact_order_is_both_shown_and_granted_with_native_local_pin() {
+        let plan = parse(&json!([remote(), local(), remote()])).unwrap();
+        assert!(confirmed_scope(&plan, None).is_err());
+        let local = json!({"folder":"/local","device":"7","inode":"22"});
+        let (scope, msg) = confirmed_scope(&plan, Some(&local)).unwrap();
+        assert_eq!(scope["targets"][0], remote());
+        assert_eq!(
+            scope["targets"][1],
+            json!({"agent":"codex","computer":"","folder":"/local","device":"7","inode":"22"})
+        );
+        assert_eq!(scope["targets"][2], remote());
+        assert!(msg.contains("1. Claude — studio") && msg.contains("2. Codex"));
+        assert!(msg.contains("3. Claude — studio"));
+        assert!(msg.contains(&render(&text!("Automatic at launch"))));
+        assert_eq!(msg.matches(NODE).count(), 1);
+        assert!(msg.contains("/local") && msg.contains("/Users/example/demo room"));
+        let only_remote = parse(&json!([remote()])).unwrap();
+        assert_eq!(
+            confirmed_scope(&only_remote, None).unwrap().0,
+            json!({"targets":[remote()]})
+        );
+    }
+}

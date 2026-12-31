@@ -617,6 +617,26 @@ class Operator(unittest.TestCase):
                 self.assertEqual([r["state"] for r in h.audit()], ["reserved", "unknown"])
                 self.assertEqual(h.audit()[0]["problem"], "unavailable" if fault else None)
 
+    def test_each_poll_gets_a_new_deadline_and_the_original_action_keeps_its_timeout(self):
+        h = self.install()
+        self.start(0)
+        self.start(1)
+        first, _ = h.db.execute("SELECT * FROM effects ORDER BY seq")
+        h._record(first, "unknown")
+        observed = []
+
+        def call(machine, args, data):
+            observed.append((args[2], h._read_deadline is not None))
+            if args[2] == "action":
+                raise TimeoutError("stalled read")
+            return {"status": "refused"}
+
+        with patch.object(h, "_call", call):
+            h.pump(read_timeout=10)
+        self.assertEqual(observed, [("action", True), ("start", False)])
+        self.assertIsNone(h._read_deadline)
+        self.assertEqual([r["state"] for r in h.audit()], ["unknown", "refused"])
+
     def test_disconnected_revoke_fences_before_ack_and_preserves_receipts(self):
         h = self.install()
         self.start(0)

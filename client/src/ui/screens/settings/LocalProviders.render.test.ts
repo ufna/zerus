@@ -6,9 +6,14 @@ import * as bridge from "../../../bridge";
 import { setExtensionsPaused } from "../../../extensions/diagnostics";
 import { providerInventory, providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
 import { providerAdapters } from "../../../extensions/providerAdapters";
+import { checkedTargets, validRemoteFolder } from "../../../extensions/providerTargets";
 import { localProviders, providerWorkspace, publishInstalledProviders } from "../../../extensions/providerWorkspace";
+import { setAccountsPage } from "../../../store/accounts";
+import { applyBatch } from "../../../store/catalog";
 import { settingsReady } from "../../../store/settings";
+import { machineMeta } from "../../../store/testing";
 import { detailTab, page, setDetailTab, setPage } from "../../../store/ui";
+import { emptyAccounts, emptyBatch, type Account, type MachineMeta } from "../../../types";
 import { ProviderPage } from "../../providers/ProviderScreen";
 import { ExtensionsSection } from "./Extensions";
 import { settingsIndex } from "./search";
@@ -194,7 +199,8 @@ it("keeps installed sessions behind one native approval and lets the user disabl
   cleanup.push(createRoot(stop => { providerWorkspace.mount(); return stop; }));
   add().click();
   await settle();
-  expect(card(ready).textContent).toContain("Codex sessions (3)");
+  expect(card(ready).textContent).toContain("Agent sessions (3)");
+  expect(card(ready).textContent).toContain("By default, all sessions use Codex on this computer.");
   expect(card(ready).textContent).toContain("account permissions");
   expect(card(ready).textContent).toContain("128 starts and messages");
   expect(card(ready).textContent).not.toContain("cannot read your conversations");
@@ -216,7 +222,7 @@ it("keeps installed sessions behind one native approval and lets the user disabl
   action(card(running), "Open").click();
   const view = mount(ProviderPage);
   await settle();
-  expect(view.querySelector("header")?.textContent).toContain("direct Codex agents");
+  expect(view.querySelector("header")?.textContent).toContain("direct agents");
   setExtensionsPaused(true);
   expect(localProviders()).toEqual([]);
   expect(card(running).textContent).toContain("Session access active");
@@ -244,6 +250,254 @@ it("keeps installed sessions behind one native approval and lets the user disabl
   expect(requests()).toEqual([
     { op: "list" }, { op: "add" }, pin("enable", ready), pin("disable", running), pin("disable", closing), pin("remove", ended),
   ].map(request => ({ request })));
+});
+
+const mac = "73310932-d95e-42ff-9456-c6c3b4119e19";
+const other = "4ea1b08a-1647-47a2-8b05-f8d3c03b236b";
+function peer(computer: string, extra: Partial<MachineMeta> = {}, status = "live") {
+  const change = (status: string) => ({ computer, status, attempt: 0 });
+  applyBatch({ ...emptyBatch(), computers: [change(status)],
+    machines: [{ computer, machine: machineMeta(computer, {}, { platform: "macos", machine_id: mac, ...extra }) }] });
+  cleanup.push(() => applyBatch({ ...emptyBatch(), computers: [change("ended")] }));
+}
+const combo = (name: string) => card(ready).querySelector<HTMLButtonElement>(`[role=combobox][aria-label="${name}"]`)!;
+const choices = (name: string) => {
+  combo(name).click();
+  return [...document.querySelectorAll<HTMLButtonElement>("[role=option]")];
+};
+const choose = (name: string, value: string) => choices(name).find(option => option.dataset.value === value)!.click();
+const review = () => action(card(ready), "Review and enable…");
+function path(value: string) {
+  const input = card(ready).querySelector<HTMLInputElement>('[aria-label="Folder on mac"]')!;
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+async function setup(localOnly = false) {
+  const member = (host: string, provider: string, id: string, label = id) =>
+    ({ host, provider, id, label, online: true, installed: true, state: "ready" });
+  const account = { members: localOnly ? [member("", "claude", "review", "Ревью")] :
+    [member("mac", "claude", "remote"), member("", "claude", "native-claude", "Local"),
+    member("mac", "codex", "work"), member("mac", "codex", "other/path")] } as Account;
+  vi.spyOn(bridge, "accountFiltersView").mockResolvedValue({ ...emptyAccounts(), accounts: [account] });
+  cleanup.push(() => setAccountsPage(emptyAccounts()));
+  peer("mac");
+  ipc.registry.mockResolvedValueOnce(inventory(ready));
+  mount(ExtensionsSection);
+  await settle();
+  expand(ready);
+  action(card(ready), "Choose agents and computers").click();
+  await settle();
+}
+
+it("reviews a mixed setup in slot order with a shared folder per peer and explicit profile IDs only", async () => {
+  await setup();
+  expect(action(card(ready), "Enable…")).toBeUndefined();
+  expect(card(ready).querySelectorAll("[role=combobox]")).toHaveLength(9);
+  choose("Agent for session 1", "claude");
+  const local = choices("Account for session 1");
+  expect(local.map(option => option.dataset.value)).toEqual(["", "native-claude"]);
+  local[1].click();
+  choose("Computer for session 2", "mac/" + mac);
+  choose("Computer for session 3", "mac/" + mac);
+  choose("Agent for session 3", "claude");
+  await settle();
+  expect(bridge.accountFiltersView).toHaveBeenLastCalledWith(true, ["", "mac"]);
+  const remote = choices("Account for session 2");
+  expect(remote.map(option => option.dataset.value)).toEqual(["", "work"]);
+  remote[1].click();
+  expect(card(ready).querySelectorAll("input")).toHaveLength(1);
+  expect(card(ready).textContent).toContain("confirmed host key");
+  expect(review().disabled).toBe(true);
+  path("/invalid/../folder");
+  expect(review().disabled).toBe(true);
+  path("/projects/example");
+  expect(review().disabled).toBe(false);
+  const placements = [
+    { agent: "claude", computer: "" }, { agent: "codex", computer: "mac" }, { agent: "claude", computer: "mac" },
+  ] as const;
+  const configured = { ...running, session: { ...running.session, placements } };
+  ipc.registry.mockResolvedValueOnce(inventory(configured));
+  review().click();
+  await settle();
+  const folder = { machine: mac, folder: "/projects/example" };
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, { ...pin("enable", ready), targets: [
+    { ...placements[0], account: "native-claude" }, { ...placements[1], ...folder, account: "work" },
+    { ...placements[2], ...folder },
+  ] }]);
+  expect(ipc.views).not.toHaveBeenCalled();
+  search("Claude sessions");
+  expand(configured);
+  expect([...card(configured).querySelectorAll("li")].map(node => node.textContent))
+    .toEqual(["Claude on this computer", "Codex on mac", "Claude on mac"]);
+  expect(card(configured).textContent).not.toContain(folder.folder);
+  expect(card(configured).textContent).toContain("Finish disabling");
+  expect(card(configured).querySelector("input")).toBeNull();
+});
+
+it("keeps the third slot's account label in sync with the approval when a remote folder changes", async () => {
+  await setup(true);
+  choose("Computer for session 1", "mac/" + mac);
+  await settle();
+  choose("Agent for session 3", "claude");
+  await settle();
+  choose("Account for session 3", "review");
+  expect(combo("Account for session 3").textContent).toBe("Ревью (review)");
+  expect(review().disabled).toBe(true);
+  path("/project");
+  expect(combo("Account for session 3").textContent).toBe("Ревью (review)");
+  ipc.registry.mockResolvedValueOnce(inventory(ready));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets[2]).toEqual({ agent: "claude", computer: "", account: "review" });
+});
+
+it("offers only connected session hosts and fences replaced machines, closed editors and diagnostics", async () => {
+  peer("unhealthy", { ok: false });
+  peer("console", { local_sessions: false });
+  peer("missing-id", { machine_id: undefined });
+  peer("unsupported", { platform: "windows" });
+  peer("offline", {}, "offline");
+  peer("legacy", {}, "polled");
+  peer("reconnecting", {}, "reconnecting");
+  peer("invalid alias");
+  await setup();
+  const peers = choices("Computer for session 1");
+  expect(peers.map(option => option.dataset.value)).toEqual(["", "mac/" + mac]);
+  peers[1].click();
+  path("/example");
+  expect(review().disabled).toBe(false);
+  peer("mac", {}, "reconnecting");
+  expect(review().disabled).toBe(true);
+  peer("mac");
+  expect(review().disabled).toBe(false);
+  peer("mac", { machine_id: other });
+  expect(review().disabled).toBe(true);
+  expect(card(ready).textContent).toContain("offline or has changed");
+  choose("Computer for session 1", "mac/" + other);
+  expect(card(ready).querySelector<HTMLInputElement>("input")!.value).toBe("");
+  expect(review().disabled).toBe(true);
+  path("/example-2");
+  setExtensionsPaused(true);
+  expect(review().disabled).toBe(true);
+  setExtensionsPaused(false);
+  const detached = review();
+  action(card(ready), "Cancel").click();
+  document.body.append(detached);
+  detached.click();
+  expect(action(card(ready), "Enable…")).toBeTruthy();
+  expect(card(ready).querySelector("input")).toBeNull();
+  expect(requests()).toEqual([{ request: { op: "list" } }]);
+});
+
+it("never substitutes automatic selection for a missing account or a stale remote folder", async () => {
+  await setup();
+  for (const index of [1, 2, 3]) choose("Computer for session " + index, "mac/" + mac);
+  await settle();
+  expect(card(ready).textContent).not.toContain("local folder in the next step");
+  choose("Account for session 1", "work");
+  path("/example");
+  expect(review().disabled).toBe(false);
+  setAccountsPage(emptyAccounts());
+  expect(combo("Account for session 1").textContent).toContain("work (unavailable)");
+  expect(review().disabled).toBe(true);
+  choose("Account for session 1", "");
+  expect(review().disabled).toBe(false);
+  expand(ready);
+  expand(ready);
+  action(card(ready), "Choose agents and computers").click();
+  choose("Computer for session 1", "mac/" + mac);
+  expect(card(ready).querySelector<HTMLInputElement>("input")!.value).toBe("");
+  expect(review().disabled).toBe(true);
+  expect(requests()).toEqual([{ request: { op: "list" } }]);
+});
+
+it("rechecks custom choices, keeps failed destination reviews editable and never changes other operations", async () => {
+  await setup();
+  choose("Agent for session 1", "claude");
+  choose("Account for session 1", "native-claude");
+  choose("Agent for session 1", "codex");
+  expect(combo("Account for session 1").textContent).toContain("Automatic at launch");
+  ipc.registry.mockRejectedValueOnce("destination").mockResolvedValueOnce(inventory(ready));
+  review().click();
+  await settle();
+  expect(group().querySelector("[role=alert]")?.textContent).toContain("selected computers and folders");
+  const entry = providerRegistry.inventory()!.providers[0];
+  const local = { agent: "codex", computer: "" } as const;
+  const remote = { agent: "claude", computer: "mac", machine: mac, folder: "/example" } as const;
+  expect(checkedTargets([local, remote], 2)).toEqual([local, remote]);
+  for (const bad of [{ ...remote, folder: "/other" }, { ...remote, machine: other }, { ...local, folder: "/x" },
+    { ...local, account: "work" }, { ...remote, account: "other/path" }]) {
+    expect(providerRegistry.change("enable", entry, [local, remote, bad])).toBeUndefined();
+  }
+  expect(providerRegistry.change("enable", entry, [local])).toBeUndefined();
+  expect(providerRegistry.change("remove", entry, [local, local, local])).toBeUndefined();
+  expect(requests()).toHaveLength(3);
+  expect(requests()[1].request.targets).toEqual([local, local, local]);
+  expect(requests()[2].request).toEqual({ op: "list" });
+  for (const folder of ["/", "", "a", "/a/", "/a//b", "/a/..", "/a/.", "/b ", "/a\u202ed", "/a\0", "/" + "я".repeat(512)])
+    expect(validRemoteFolder(folder)).toBe(false);
+  expect(validRemoteFolder("/a" + "я".repeat(511))).toBe(true);
+});
+
+it.each([
+  ["enable", ready, "enrolling", "invalid", "Setup stopped"],
+  ["disable", running, "closing", "unavailable", "New work has stopped"],
+] as const)("reconciles one lost %s reply after a second owner disconnects without repeating the write",
+  async (op, initial, phase, error, message) => {
+    const placements = [
+      { agent: "codex", computer: "" }, { agent: "claude", computer: "mac" }, { agent: "codex", computer: "" },
+    ] as const;
+    const changed = { ...ended, session: { ...ended.session, phase, placements } };
+    let publish!: () => void;
+    ipc.registry.mockResolvedValueOnce(inventory(initial)).mockRejectedValueOnce(error)
+      .mockImplementationOnce(() => new Promise(resolve => { publish = () => resolve(inventory(changed)); }))
+      .mockResolvedValueOnce(inventory(ended));
+    mount(ExtensionsSection);
+    await settle();
+    const item = providerRegistry.inventory()!.providers[0];
+    peer("mac");
+    const targets = [{ ...placements[0] }, { ...placements[1], machine: mac, folder: "/example" }, { ...placements[2] }];
+    const operation = providerRegistry.change(op, item, op === "enable" ? targets : undefined);
+    await settle();
+    expect(providerRegistry.pending()).toBe(op);
+    await providerRegistry.change(op, item);
+    expect(requests()).toHaveLength(3);
+    publish();
+    await operation;
+    expect(group().querySelector("[role=alert]")?.textContent).toContain(message);
+    expect(providerRegistry.inventory()?.providers).toEqual([changed]);
+    expect(action(card(changed), "Enable…")).toBeUndefined();
+    expect(providerRegistry.change(op, item)).toBeUndefined();
+    action(card(changed), "Finish disabling").click();
+    await settle();
+    expect(requests().map(v => v.request)).toEqual([
+      { op: "list" }, { ...pin(op, initial), ...(op === "enable" && { targets }) }, { op: "list" }, pin("disable", changed),
+    ]);
+    expect(providerRegistry.inventory()?.providers).toEqual([ended]);
+  });
+
+it("retires the affected pin when both a session change and its fresh read fail", async () => {
+  ipc.registry.mockResolvedValueOnce(inventory(running, second)).mockRejectedValueOnce("invalid").mockRejectedValueOnce("unavailable");
+  mount(ExtensionsSection);
+  await settle();
+  await providerRegistry.change("disable", providerRegistry.inventory()!.providers[0]);
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("disable", running), { op: "list" }]);
+  expect(providerRegistry.issue()).toBe("unknown");
+  expect(providerRegistry.inventory()).toBeUndefined();
+  expect(localProviders()).toEqual([second.id]);
+});
+
+it("accepts only the ordered redacted placement projection and notices changes", () => {
+  const row = { agent: "claude", computer: "mac" } as const;
+  const list = (placements: unknown, previous?: ReturnType<typeof providerInventory>) =>
+    providerInventory({ available: true, providers: [{ ...running, session: { ...running.session, targets: 1, placements } }] }, previous);
+  const previous = list([row])!;
+  expect(list([row], previous)?.providers[0]).toBe(previous.providers[0]);
+  expect(list([{ ...row, computer: "" }], previous)?.providers[0]).not.toBe(previous.providers[0]);
+  for (const value of [null, [], [row, row], [null], [{ ...row, agent: "unknown" }], [{ ...row, computer: "/etc" }],
+    [{ ...row, folder: "/example" }], [{ ...row, account: "remote" }], [{ ...row, machine: mac }]])
+    expect(list(value)).toBeUndefined();
+  expect(providerInventory(inventory({ ...ready, session: { ...ready.session, placements: [row, row, row] } }))).toBeUndefined();
 });
 
 it("refreshes a busy revocation without repeating the old write", async () => {
