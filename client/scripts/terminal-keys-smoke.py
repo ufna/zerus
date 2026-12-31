@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Terminal copy and paste keys in a PRIVATE Xvfb/D-Bus session.
-Build bench/terminal-keys first, then pass its output directory. Synthetic text
+Build bench/terminal-keys first, then pass its output directory. Synthetic clipboard
 only; never point this at an installed GUI. Requires GTK3/WebKitGTK4.1 and libXtst.
 """
 import ctypes
@@ -16,9 +16,10 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("GdkX11", "3.0")
 gi.require_version("WebKit2", "4.1")
-from gi.repository import Gdk, GdkX11, GLib, Gtk, WebKit2  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, GdkX11, GLib, Gtk, WebKit2  # noqa: E402
 
 assert os.environ.get("GDK_BACKEND") == "x11"
 assert os.environ.get("WAYLAND_DISPLAY") == "zerus-none"
@@ -109,12 +110,18 @@ STEPS = [
     ("base", "Ctrl+Shift+C", [CTRL, SHIFT, ord("c")], None),
     ("base", "Ctrl+Shift+V", [CTRL, SHIFT, ord("v")], None),
     ("base", "Shift+Insert", [SHIFT, INSERT], None),
+    ("with", "Ctrl+Shift+V image", [CTRL, SHIFT, ord("v")], {"pastes": ["text", "text", "image"], "data": ["\x03", "\x16"]}),
+    ("with", "Shift+Insert image", [SHIFT, INSERT], {"pastes": ["text", "text", "image", "image"], "data": ["\x03", "\x16"]}),
 ]
 step = 0
 
 
 def run_step():
     name, label, symbols, _ = STEPS[step]
+    if label.endswith(" image"):
+        image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 24, 24)
+        image.fill(0x001122ff)
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_image(image)
     js(f"terminalFixture.focus({json.dumps(name)})")
     GLib.timeout_add(120, lambda: (keys(symbols), GLib.timeout_add(200, lambda: post("step")), False)[-1])
     return False

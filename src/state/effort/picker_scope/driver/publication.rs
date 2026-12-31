@@ -346,7 +346,7 @@ impl Staged {
                     || value["name"]!=record["name"] || value["run_id"]!=record["run_id"]
                     || value["conversation_id"]!=record["conversation_id"] || value["scope"]!="session"
                     || !matches!(value["status"].as_str(),Some("in_progress"|"scheduled"))
-                    || value["apply_when"]!=if class==settings::Liveness::Running {"ready"} else {"resume"} {
+                    || value["apply_when"]!=scheduled_when(record, class==settings::Liveness::Running) {
                     return Err("Schedule fence cannot publish this receipt".into());
                 }
             } else { return Err("Schedule fence cannot write another destination".into()); }

@@ -25,6 +25,37 @@ const done = (status = "applied", id = "pending-1"): Outcome => ({ outcome: "don
   receipt: { status, request_id: "request-1", pending_settings_id: id, model: "model-b", effort: "medium" } });
 
 describe("session model settings presentation", () => {
+  it("keeps a shared running session on its current settings until resume", async () => {
+    const { store, port, rows } = setup();
+    const shared = context({ settings_apply_when: "resume", pending_settings_id: "pending-1",
+      pending_model: "model-b", pending_effort: "medium" });
+    store.setContext(shared);
+    store.observe(rows(shared)); await tick();
+    expect(store.view()?.applyLabel).toBe("Save for resume");
+    expect(store.view()?.hint).toContain("Messages use the current settings");
+    expect(store.view()?.tooltip).toContain("Changes take effect on resume");
+    expect(store.view()?.hint).not.toContain("stopped");
+    store.setContext(undefined);
+    store.observe(rows(shared)); await tick();
+    expect(store.queuedKeys()).toEqual([]);
+    expect(port.apply).not.toHaveBeenCalled();
+  });
+
+  it("retires a Ready attempt if a new Codex task moves the change to resume", async () => {
+    const { store, port, rows } = setup();
+    const before = context();
+    store.setContext(before); store.open(); store.chooseModel("model-b");
+    port.apply.mockResolvedValue({ outcome: "done", cleanup: null, receipt: {
+      status: "scheduled", request_id: "new", model: "model-b", effort: "medium", apply_when: "resume",
+    } });
+    await store.apply();
+    expect(store.view()?.applyWhen).toBe("resume");
+    expect(store.view()?.pending).toBe(true);
+    store.setContext(undefined); store.observe(rows(before)); await tick();
+    expect(store.queuedKeys()).toEqual([]);
+    expect(port.apply).toHaveBeenCalledTimes(1);
+  });
+
   it("offers only advertised speeds and carries a speed-only schedule into Ready", async () => {
     const {store, port, rows} = setup();
     const model_options = [{id:"model-a", effort_options:["high"], speed_options:["standard","fast","unknown"]},

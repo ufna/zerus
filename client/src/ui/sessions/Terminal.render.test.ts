@@ -7,10 +7,12 @@ const fixture = vi.hoisted(() => ({
   canAttach: vi.fn(() => true), image: vi.fn(async (_file: Blob) => {}), send: vi.fn(),
   paste: vi.fn(), input: vi.fn(), show: vi.fn(), hide: vi.fn(), capture: vi.fn(), terminalImage: vi.fn(async (_png: Uint8Array) => {}), imageCurrent: true,
   copy: vi.fn(async (_text: string) => {}), clipboard: vi.fn(async () => "pasted from the menu"),
+  clipboardImage: vi.fn(async (): Promise<File | null> => null),
   selection: "", mouse: "none", keys: undefined as ((event: KeyboardEvent) => boolean) | undefined,
   generation: (): number => 7,
 }));
-vi.mock("../../bridge", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../bridge")>()), copyVerbatim: fixture.copy, pasteText: fixture.clipboard }));
+vi.mock("../../bridge", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../bridge")>()),
+  copyVerbatim: fixture.copy, pasteText: fixture.clipboard, clipboardImage: fixture.clipboardImage }));
 vi.mock("../../store/composer", () => ({ composer: { canAttach: fixture.canAttach, pasteImage: fixture.image, send: fixture.send, view: () => undefined } }));
 vi.mock("../../store/terminal", async (original) => ({
   ...(await original<typeof import("../../store/terminal")>()),
@@ -141,8 +143,33 @@ it("right-click offers Copy selection and Paste, copying the selection exactly a
   entry("Paste")!.action!();
   await settle();
   expect(fixture.clipboard).toHaveBeenCalledTimes(1);
+  expect(fixture.clipboardImage).not.toHaveBeenCalled();
   expect(fixture.paste).toHaveBeenCalledExactlyOnceWith("pasted from the menu", 7);
   expect(fixture.input).not.toHaveBeenCalled();
+});
+
+it("pastes an image-only Linux clipboard from the menu through the original terminal lease", async () => {
+  await mounted();
+  fixture.clipboard.mockRejectedValueOnce(new Error("No clipboard text"));
+  fixture.clipboardImage.mockResolvedValueOnce(image());
+  rightClick(); entry("Paste")!.action!(); await settle();
+  expect(fixture.terminalImage).toHaveBeenCalledExactlyOnceWith(png());
+  expect(fixture.paste).not.toHaveBeenCalled();
+  expect(fixture.input).not.toHaveBeenCalled();
+  expect(fixture.send).not.toHaveBeenCalled();
+});
+
+it("discards a clipboard image if the terminal changes during the GTK read", async () => {
+  await mounted();
+  fixture.clipboard.mockResolvedValueOnce("");
+  let finish!: (file: File) => void;
+  fixture.clipboardImage.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  rightClick(); entry("Paste")!.action!(); await settle();
+  expect(fixture.clipboardImage).toHaveBeenCalledOnce();
+  fixture.imageCurrent = false;
+  finish(image()); await settle();
+  expect(fixture.terminalImage).not.toHaveBeenCalled();
+  expect(fixture.paste).not.toHaveBeenCalled();
 });
 
 it("right-click without a selection disables Copy selection; an agent reading the mouse gets the click unless Shift is held", async () => {

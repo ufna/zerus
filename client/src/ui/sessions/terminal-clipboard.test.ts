@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clipboardKeyHandler, copyKey, IMAGE_BYTES, normalizeTerminalImage, terminalMenu } from "./terminal-clipboard";
+import { clipboardKeyHandler, copyKey, IMAGE_BYTES, normalizeTerminalImage, terminalMenu, terminalPasteSource } from "./terminal-clipboard";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -7,6 +7,27 @@ const png = (width = 2, height = 3) => {
   const bytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 0, 0, 0, 0, 0]);
   const view = new DataView(bytes.buffer); view.setUint32(16, width); view.setUint32(20, height); return bytes;
 };
+
+describe("WebKitGTK image paste", () => {
+  const paste = (types: string[], text = "", isTrusted = true) => ({
+    isTrusted, clipboardData: { types, items: types.map(type => ({ kind: "string", type })), files: [], getData: () => text },
+  }) as unknown as ClipboardEvent;
+
+  it("reads a native image for both forms of empty Linux clipboard event", () => {
+    for (const types of [[], ["text/plain"]]) {
+      expect(terminalPasteSource(paste(types), "linux")).toEqual({ kind: "native" });
+    }
+  });
+
+  it("never reads an ambient image for synthetic events, other platforms, files, rich text or whitespace", () => {
+    for (const event of [paste([], "", false), paste(["text/plain"], " "), paste(["Files"]), paste(["text/html", "text/plain"])]) {
+      expect(terminalPasteSource(event, "linux").kind).toBe("text");
+    }
+    for (const os of ["macos", "windows"] as const) {
+      expect(terminalPasteSource(paste(["text/plain"]), os).kind).toBe("text");
+    }
+  });
+});
 
 describe("the event's bounded image data", () => {
   it("preserves PNG bytes exactly without reading an ambient clipboard or decoding", async () => {

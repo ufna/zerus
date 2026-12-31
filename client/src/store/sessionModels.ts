@@ -132,14 +132,21 @@ export function createSessionModels(port: ModelsPort) {
         : text(d?.model) === text(r.model) && text(d?.effort) === text(r.effort) && (!r.speed || text(d?.speed) === text(r.speed)) && !text(d?.pending_settings_id);
       if (confirmed || (text(d?.pending_settings_id) && text(d?.pending_settings_id) !== id)) overlay = undefined;
       else next = { ...next, details: { ...d, ...(r.status === "scheduled"
-        ? { pending_model: r.model, pending_effort: r.effort, pending_speed: r.speed, pending_settings_id: id }
+        ? { pending_model: r.model, pending_effort: r.effort, pending_speed: r.speed, pending_settings_id: id,
+          ...(r.apply_when === "resume" ? { settings_apply_when: "resume" } : {}) }
         : { model: r.model, settings_model: r.model, effort: r.effort, speed:r.speed, pending_speed:"", pending_model: "", pending_effort: "", pending_settings_id: "" }) } };
     }
     setInput(next);
     if (!next) return;
     const id = text(next.details?.pending_settings_id), model = text(next.details?.pending_model), effort = text(next.details?.pending_effort);
     const old = pending.get(next.row.key);
-    if (id && (model || effort) && !(old?.blocked && scope(old.target) === nextScope) && (!old || old.id !== id || scope(old.target) !== nextScope)) {
+    // Resume owns this choice. Leaving the tab must not turn it into a
+    // background Ready attempt on the current run.
+    if (id && next.details?.settings_apply_when === "resume") {
+      if (old && scope(old.target) === nextScope && (old.scheduled || !old.attempted) && !old.blocked) {
+        pending.delete(next.row.key); publishKeys();
+      }
+    } else if (id && (model || effort) && !(old?.blocked && scope(old.target) === nextScope) && (!old || old.id !== id || scope(old.target) !== nextScope)) {
       if (pending.size < 64 || old) {
         pending.set(next.row.key, { key: next.row.key, target: targetOf(next), model: model || view()!.model, effort, speed:text(next.details?.pending_speed), id,
           openCode: next.row.cmd === "opencode", attempted: false, scheduled: false, rearmed: false, blocked: false, applied: false }); publishKeys();
@@ -190,6 +197,9 @@ export function createSessionModels(port: ModelsPort) {
       const r = out.receipt as Record<string, unknown>;
       change.scheduled = r.status === "scheduled"; change.applied = r.status === "applied";
       if (change.scheduled) change.id = text(r.pending_settings_id) || text(r.request_id);
+      if (change.scheduled && r.apply_when === "resume" && pending.get(change.key) === change) {
+        pending.delete(change.key); publishKeys();
+      }
       // A first confirmed schedule grants one Ready attempt. A scheduled
       // automatic attempt needs a distinct NotReady -> Ready transition.
       if (change.scheduled && !automatic) change.attempted = false;

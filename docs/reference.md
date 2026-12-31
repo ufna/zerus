@@ -10889,9 +10889,12 @@ flight and reads only Claude Code, Codex and Kimi Code sessions. A Codex session
 is not recognized and is cleared in Terminal.
 
 In Zerus Next on Linux and macOS, an image-bearing browser paste event stays in
-the selected Terminal. On Arch with WebKitGTK, use **Shift+Insert** for an image
-on the clipboard; Ctrl+Shift+V retains the engine's text-paste behavior and
-Ctrl+V remains the native agent's key. Its captured image is normalized to PNG (at most 10 MiB
+the selected Terminal. On Arch with WebKitGTK, use **Ctrl+Shift+V** or
+**Shift+Insert**. When WebKitGTK delivers a trusted paste with only empty
+plain text or no formats, Zerus requests an image from GTK for that same
+terminal. On Linux the Terminal menu's **Paste** also checks for an image
+when the clipboard has no text. Ctrl+V remains the native agent's key.
+The captured image is normalized to PNG (at most 10 MiB
 before and after conversion, and 32 megapixels), then copied through the same
 run/conversation-bound staging command even for a local session. One quoted
 retained image-file path is inserted without Enter; the composer and Activity
@@ -10900,8 +10903,7 @@ identity, a changed/hidden/remounted terminal or an unconfirmed transfer inserts
 nothing and is never retried automatically. This inserts a file reference; it
 does not prove the native agent imported the image. Windows image-event staging
 and non-POSIX peer paths are unsupported. The quoted image path uses the same
-literal-paste framing as POSIX file drops. Existing text paste, native Ctrl+V
-keys and the text-only application Paste menu are unchanged.
+literal-paste framing as POSIX file drops.
 
 The desktop lists discovered tmux sessions as individual rows with a **tmux**
 badge. A single pane with a recognized foreground program shows its icon.
@@ -12144,8 +12146,12 @@ existing identity and empty-composer checks. The original request is reserved
 before the one offer. A `codex_queue` receipt includes the exact native queued
 message UUID; submission still does not prove that the agent read it. A missing
 capability or uncertain result never falls back to terminal keys or replays the
-message. Pending settings, automatic continuation and terminal actions that
-cannot prove their selected task refuse before input.
+message. While Codex shares the terminal, Zerus saves model, effort and speed
+changes for the next resume. This includes a change scheduled before the
+second task appeared. With resolved task identities and a matching saved
+choice, messages use the current settings through the exact-thread queue.
+Zerus never types settings into a shared pane. Automatic continuation and
+terminal actions that cannot prove their selected task refuse before input.
 
 For a pending message from another Zerus session, Activity shows the declared
 sender and the submission time. A matching native queue ID in the exact Codex
