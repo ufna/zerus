@@ -102,6 +102,12 @@ def _targets(scope, machine, count):
     for item in scope["targets"]:
         _check(type(item) is dict and item.get("agent") in ("claude", "codex")
                and type(item.get("computer")) is str and type(item.get("folder")) is str)
+        # Native approval binds this choice to this one fresh slot. The
+        # owner only receives the resolved directory, never the UI flag.
+        individual = "separateFolder" in item
+        if individual:
+            _check(item["separateFolder"] is True and "selected" not in item)
+            item = {key: value for key, value in item.items() if key != "separateFolder"}
         alias, folder = item["computer"], item["folder"]
         spec = dict(agent=item["agent"], folder=folder)
         if "account" in item:
@@ -127,9 +133,8 @@ def _targets(scope, machine, count):
                    and all(p and p == p.strip() and p not in (".", "..") for p in folder.split("/")[1:]))
             target = dict(machine=item["machine"], alias=alias, slots=[spec])
         _check(owners.setdefault(target["machine"], alias) == alias and len(owners) <= MAX_OWNERS)
-        # New sessions share the one folder selected for their computer.
-        # An existing session has its own separately reviewed directory.
-        if "selected" not in spec:
+        # Only unmarked new sessions use the shared folder per computer.
+        if "selected" not in spec and not individual:
             directory = (folder, spec.get("expected_directory"))
             _check(folders.setdefault(target["machine"], directory) == directory)
         targets.append(target)

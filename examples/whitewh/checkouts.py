@@ -1,4 +1,4 @@
-"""Prepare one private WhiteWh checkout per local slot, then review installation separately."""
+"""Review local WhiteWh slot folders, prepare new worktrees, then review installation separately."""
 
 import json
 import os
@@ -21,6 +21,13 @@ finally:
     sys.path.pop(0)
 
 
+SHARED_NOTICE = (
+    "Shared and read_only slots use the existing checkout. Staged, unstaged, untracked, ignored "
+    "and future data may be visible and mutable. The base pin does not guarantee working contents. "
+    "read_only is advisory only. No write protection is applied."
+)
+
+
 def save(path, data, parent):
     """Create one durable, private record. Never replace or delete an uncertain write."""
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -36,8 +43,9 @@ def save(path, data, parent):
         os.close(directory)
 
 
-def checkout(path, repo_id, branch, head):
-    control.private(path)
+def checkout(path, repo_id, branch, head, *, existing=False):
+    if not existing:
+        control.private(path)
     admin = workspace._checkout(path)
     info = path.stat()
     require(repository(path)[1] == repo_id and integration.tracked(path, branch) == head
@@ -105,11 +113,32 @@ class Batch:
         self.name, self.machine, self.slots = spec.pop("batch"), spec.pop("machine"), spec.pop("slots")
         require(re.fullmatch("[a-z][a-z0-9-]{0,23}", self.name) and type(self.slots) is list
                 and 3 <= len(self.slots) <= 16, "invalid_batch")
+        for slot in self.slots:
+            require(type(slot) is dict and set(slot) <= {"agent", "model", "account", "task", "placement"},
+                    "invalid_slot")
+            placement = slot.setdefault("placement", "worktree")
+            require(placement in ("worktree", "shared", "read_only"), "invalid_slot")
+            require(placement == "worktree" or "task" not in slot, "invalid_worker_task")
+        self.shared = any(s["placement"] != "worktree" for s in self.slots)
         self.record = self.root / (".whitewh-" + self.name + ".batch")
         self.ready = self.root / (".whitewh-" + self.name + ".ready")
         self.settings = spec
         require(all(not file.is_relative_to(self.root) for file in
                     (path, self.repo, Path(spec["cli"]), Path(spec["program"]))), "overlapping_paths")
+
+    def catalog(self):
+        return git(self.repo, "worktree", "list", "--porcelain", "-z", limit=1 << 20).split(b"\0")
+
+    def shared_pin(self, info, admin, catalog):
+        # Pin the selected checkout and the exact local branch. Do not enumerate the user's files.
+        folder, branch = b"worktree " + os.fsencode(self.repo), b"branch " + self.base.encode()
+        require(catalog.count(folder) == catalog.count(branch) == 1, "need_shared_base")
+        index = catalog.index(folder)
+        require(catalog[index + 1:index + 3] == [b"HEAD " + self.head.encode(), branch], "need_shared_base")
+        pin = checkout(self.repo, info["repository"], self.base, self.head, existing=True)
+        require(pin["admin"] == admin and identity_of(self.repo, self.repo.stat()) == info["checkout"],
+                "changed_checkout")
+        return pin
 
     def review(self, *, created=False):
         root, repo = self.root, self.repo
@@ -118,10 +147,10 @@ class Batch:
         admin = workspace._checkout(repo)
         parent = integration._parent(root, repo)
         require(integration.tracked(repo, self.base) == self.head, "changed_base")
-        info, entries = source.manifest(repo, self.head, require_head=False)
-        catalog = git(repo, "worktree", "list", "--porcelain", "-z", limit=1 << 20).split(b"\0")
+        info, entries = source.manifest(repo, self.head, require_head=self.shared)
+        catalog = self.catalog()
         common, _ = repository(repo)
-        if not created:
+        if not created and any(s["placement"] == "worktree" for s in self.slots):
             namespace = "refs/heads/whitewh"
             require(git(repo, "for-each-ref", "--count=1", "--format=%(refname)", "--", namespace)
                     != namespace.encode() + b"\n", "occupied_area")
@@ -132,10 +161,18 @@ class Batch:
         code = control.read(program, control.MAX_SIZE, public=program == control.BASE)
         require(control.recognized(code) and len(self.slots) ==
                 int(re.search(rb'"targets":"([0-9]+)"', code[:256])[1]), "wrong_program_or_count")
+        extra = {}
+        if self.shared:
+            require(repo not in program.parents and repo not in Path(self.settings["cli"]).parents, "unsafe_folder")
+            extra["shared"] = dict(pin=self.shared_pin(info, admin, catalog), notice=SHARED_NOTICE)
         areas, targets, tasks = [], [], set()
         for number, slot in enumerate(self.slots, 1):
-            require(type(slot) is dict and set(slot) <= {"agent", "model", "account", "task"}, "invalid_slot")
             launch = dict(slot)
+            placement = launch.pop("placement")
+            if placement != "worktree":
+                targets.append(dict(machine=self.machine, slots=[dict(launch, folder=str(repo))]))
+                areas.append(dict(slot=number, placement=placement, branch=self.base))
+                continue
             key = f"{self.name}-slot-{number}"
             if "task" in launch:
                 task = launch.pop("task")
@@ -156,6 +193,8 @@ class Batch:
                 require(integration.area(repo, self.base, root, key) == offer, "changed_area")
             targets.append(dict(machine=self.machine, slots=[dict(launch, folder=str(folder))]))
             areas.append(dict(slot=number, task=slot.get("task"), branch=branch, scopeSha256=offer["scopeSha256"]))
+            if self.shared:
+                areas[-1]["placement"] = placement
         config = dict(self.settings, targets=targets)
         grant = {k: v for k, v in config.items() if k not in ("program", "cli")}
         control.session_host._scope(dict(grant, package=control.PAGE["provider"], sha256=digest(code)))
@@ -163,7 +202,7 @@ class Batch:
         approval = integration.approval(dict(api=1, repo=str(repo), root=str(root), parent=parent,
             admin=admin, base=self.base, source=info, specSha256=self.spec_sha, storage=self.storage,
             operator=str(self.operator), config=str(self.config), areas=areas, settings=config,
-            cliSha256=control.executable(config["cli"]), programSha256=digest(code)))
+            cliSha256=control.executable(config["cli"]), programSha256=digest(code), **extra))
         require(len(encode(approval)) <= control.LIMIT - 4096, "oversize_batch")
         return approval, entries
 
@@ -176,11 +215,16 @@ class Batch:
         config = dict(self.settings, targets=[])
         for area, target in zip(scope["areas"], scope["settings"]["targets"], strict=True):
             slot = target["slots"][0]
-            pin = self.pins(area, scope["source"]["repository"])
+            fresh = area.get("placement", "worktree") == "worktree"
+            pin = self.pins(area, scope["source"]["repository"]) if fresh else scope["shared"]["pin"]
             require(pin == pins[area["slot"] - 1], "changed_checkout")
-            clean(Path(slot["folder"]), entries)
+            if fresh:
+                clean(Path(slot["folder"]), entries)
             slot = dict(slot, expected_directory=pin["directory"])
             config["targets"].append(dict(machine=self.machine, slots=[slot]))
+        if self.shared:
+            require(self.shared_pin(scope["source"], scope["admin"], self.catalog()) == scope["shared"]["pin"],
+                    "changed_checkout")
         require(integration.tracked(self.repo, self.base) == self.head, "changed_base")
         return config
 
@@ -190,6 +234,9 @@ class Batch:
         save(self.record, approval, scope["parent"])
         try:
             for area in scope["areas"]:
+                if area.get("placement", "worktree") != "worktree":
+                    pins.append(scope["shared"]["pin"])
+                    continue
                 key = area["branch"].split("/")[-1]
                 integration.area(self.repo, self.base, self.root, key, create=area["scopeSha256"])
                 pins.append(self.pins(area, scope["source"]["repository"]))

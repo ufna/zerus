@@ -6,7 +6,7 @@ import * as bridge from "../../../bridge";
 import { setExtensionsPaused } from "../../../extensions/diagnostics";
 import { providerInventory, providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
 import { providerAdapters } from "../../../extensions/providerAdapters";
-import { checkedTargets, validRemoteFolder } from "../../../extensions/providerTargets";
+import { checkedTargets, validRemoteFolder, type SessionTarget } from "../../../extensions/providerTargets";
 import { localProviders, providerWorkspace, publishInstalledProviders } from "../../../extensions/providerWorkspace";
 import { setAccountsPage } from "../../../store/accounts";
 import { applyBatch } from "../../../store/catalog";
@@ -267,12 +267,16 @@ const choices = (name: string) => {
 };
 const choose = (name: string, value: string) => choices(name).find(option => option.dataset.value === value)!.click();
 const review = () => action(card(ready), "Review and enable…");
-function path(value: string) {
-  const input = card(ready).querySelector<HTMLInputElement>('[aria-label="Folder on mac"]')!;
+const separate = (index: number) => card(ready).querySelector<HTMLButtonElement>(
+  `[role=switch][aria-label="Separate folder for session ${index}"]`)!;
+const folder = (index?: number) => card(ready).querySelector<HTMLInputElement>(
+  index ? `[aria-label="Folder for session ${index} on mac"]` : '[aria-label="Folder on mac"]')!;
+function path(value: string, index?: number) {
+  const input = folder(index);
   input.value = value;
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
-async function setup(localOnly = false) {
+async function setup(localOnly = false, targets = 3) {
   const member = (host: string, provider: string, id: string, label = id) =>
     ({ host, provider, id, label, online: true, installed: true, state: "ready" });
   const account = { members: localOnly ? [member("", "claude", "review", "Ревью")] :
@@ -281,7 +285,7 @@ async function setup(localOnly = false) {
   vi.spyOn(bridge, "accountFiltersView").mockResolvedValue({ ...emptyAccounts(), accounts: [account] });
   cleanup.push(() => setAccountsPage(emptyAccounts()));
   peer("mac");
-  ipc.registry.mockResolvedValueOnce(inventory(ready));
+  ipc.registry.mockResolvedValueOnce(inventory({ ...ready, session: { ...ready.session, targets } }));
   mount(ExtensionsSection);
   await settle();
   expand(ready);
@@ -299,8 +303,12 @@ it("keeps the approved existing run across an edit and refuses replacement or du
   cleanup.push(() => applyBatch({ ...emptyBatch(), removes: [{ computer: "mac", key: row.key }] }));
   const activate = (n: number) => {
     choose("Computer for session " + n, "mac/" + mac);
+    separate(n).click();
+    path("/private/unused", n);
     const node = card(ready).querySelectorAll<HTMLDivElement>(".provider-slot")[n - 1];
     node.querySelector<HTMLButtonElement>(".provider-reuse")!.click();
+    expect(separate(n)).toBeNull();
+    expect(folder(n)).toBeNull();
     const pick = node.querySelector<HTMLButtonElement>(".provider-picker button")!;
     expect(pick.textContent).toContain(row.row.name);
     pick.click();
@@ -312,6 +320,8 @@ it("keeps the approved existing run across an edit and refuses replacement or du
   expect(review().disabled).toBe(true);
   expect(card(ready).textContent).toContain("Choose a different session");
   second.querySelector<HTMLButtonElement>(".provider-reuse")!.click();
+  expect(separate(2).getAttribute("aria-checked")).toBe("false");
+  expect(folder().value).toBe("");
   choose("Computer for session 2", "");
   expect(review().disabled).toBe(false);
   applyBatch({ ...emptyBatch(), upserts: [{ ...row, row: { ...row.row, run_id: mac } }] });
@@ -322,7 +332,10 @@ it("keeps the approved existing run across an edit and refuses replacement or du
   ipc.registry.mockResolvedValueOnce(inventory(running));
   review().click();
   await settle();
-  expect(requests()[1].request.targets[0]).toEqual({ agent: "codex", computer: "mac", machine: mac, selected });
+  const reused = { agent: "codex", computer: "mac", machine: mac, selected } as const;
+  expect(requests()[1].request.targets[0]).toStrictEqual(reused);
+  expect(checkedTargets([{ ...reused, separateFolder: true }], 1)).toBeUndefined();
+  expect(checkedTargets([{ ...reused, folder: "/project", separateFolder: true }], 1)).toBeUndefined();
   expect(JSON.stringify(requests()[1])).not.toContain("/private/");
 });
 
@@ -361,6 +374,10 @@ it("reviews a mixed setup in slot order with a shared folder per peer and explic
     { ...placements[0], account: "native-claude" }, { ...placements[1], ...folder, account: "work" },
     { ...placements[2], ...folder },
   ] }]);
+  expect(JSON.stringify(requests()[1].request.targets)).toBe(JSON.stringify([
+    { ...placements[0], account: "native-claude" }, { ...placements[1], account: "work", ...folder },
+    { ...placements[2], ...folder },
+  ]));
   expect(ipc.views).not.toHaveBeenCalled();
   search("Claude sessions");
   expand(configured);
@@ -369,6 +386,114 @@ it("reviews a mixed setup in slot order with a shared folder per peer and explic
   expect(card(configured).textContent).not.toContain(folder.folder);
   expect(card(configured).textContent).toContain("Finish disabling");
   expect(card(configured).querySelector("input")).toBeNull();
+});
+
+it("asks native review to pick two individual local folders and one shared folder without accepting paths", async () => {
+  await setup(false, 4);
+  choose("Agent for session 1", "claude");
+  choose("Account for session 1", "native-claude");
+  expect(card(ready).textContent).toContain("choose the local folder in the next step");
+  for (const index of [1, 4]) {
+    expect(separate(index).getAttribute("aria-checked")).toBe("false");
+    separate(index).click();
+    expect(separate(index).getAttribute("aria-checked")).toBe("true");
+  }
+  expect(card(ready).textContent).toContain("choose the local folders in the next step");
+  expect(card(ready).querySelector("input")).toBeNull();
+  ipc.registry.mockResolvedValueOnce(inventory(ready));
+  review().click();
+  await settle();
+  const local = { agent: "codex", computer: "" };
+  expect(requests()[1].request.targets).toStrictEqual([
+    { agent: "claude", computer: "", account: "native-claude", separateFolder: true },
+    local, local, { ...local, separateFolder: true },
+  ]);
+});
+
+it("requires every separate remote path and shares only the default path across the other slots", async () => {
+  await setup(false, 4);
+  for (const n of [1, 2, 3, 4]) choose("Computer for session " + n, "mac/" + mac);
+  await settle();
+  choose("Account for session 1", "work");
+  path("/shared");
+  separate(1).click();
+  separate(3).click();
+  expect(folder().value).toBe("/shared");
+  expect(folder(1).value).toBe("");
+  expect(review().disabled).toBe(true);
+  path("/work/one", 1);
+  path("/work/../missing", 3);
+  expect(folder(3).getAttribute("aria-invalid")).toBe("true");
+  expect(review().disabled).toBe(true);
+  path("/work/three", 3);
+  expect(review().disabled).toBe(false);
+  path("/shared/changed");
+  expect(folder(1).value).toBe("/work/one");
+  expect(folder(3).value).toBe("/work/three");
+  ipc.registry.mockResolvedValueOnce(inventory(ready));
+  review().click();
+  await settle();
+  const remote = { agent: "codex", computer: "mac", machine: mac };
+  const shared = { ...remote, folder: "/shared/changed" };
+  expect(requests()[1].request.targets).toStrictEqual([
+    { ...remote, folder: "/work/one", separateFolder: true, account: "work" }, shared,
+    { ...remote, folder: "/work/three", separateFolder: true }, shared,
+  ]);
+});
+
+it("drops retired paths when switching folder modes, machines or agents", async () => {
+  await setup();
+  choose("Computer for session 1", "mac/" + mac);
+  path("/old/shared");
+  separate(1).click();
+  expect(folder()).toBeNull();
+  path("/old/private", 1);
+  expect(review().disabled).toBe(false);
+  separate(1).click();
+  expect(folder().value).toBe("");
+  expect(review().disabled).toBe(true);
+  separate(1).click();
+  expect(folder(1).value).toBe("");
+  path("/old/agent", 1);
+  choose("Agent for session 1", "claude");
+  expect(folder(1).value).toBe("");
+  path("/old/computer", 1);
+  const stale = folder(1);
+  peer("mac", { machine_id: other });
+  expect(folder(1)).toBeNull();
+  expect(review().disabled).toBe(true);
+  choose("Computer for session 1", "mac/" + other);
+  document.body.append(stale);
+  stale.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(folder(1).value).toBe("");
+  expect(review().disabled).toBe(true);
+  path("/new/computer", 1);
+  choose("Computer for session 1", "");
+  expect(folder(1)).toBeNull();
+  expect(review().disabled).toBe(false);
+  ipc.registry.mockResolvedValueOnce(inventory(ready));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets[0]).toStrictEqual({ agent: "claude", computer: "", separateFolder: true });
+});
+
+it("rejects contradictory folder flags, stale peers and disagreeing shared paths in any slot order", async () => {
+  await setup();
+  peer("mirror");
+  const remote = { agent: "codex", computer: "mac", machine: mac, folder: "/shared" } as const;
+  const separate = { ...remote, separateFolder: true, folder: "/other" } as const;
+  for (const invalid of [
+    { ...separate, computer: "", machine: undefined }, { agent: "codex", computer: "", separateFolder: true, folder: "/local" },
+    { ...separate, machine: other }, { ...separate, computer: "mirror" },
+    { ...separate, folder: "/project/" }, { agent: "claude", computer: "mac", machine: mac, separateFolder: true },
+    { ...separate, folder: "/project/a\u00a0b" },
+    { ...separate, separateFolder: false }, { ...separate, separateFolder: "true" }, { ...separate, separateFolder: null },
+    { ...remote, separateFolder: undefined }, { ...remote, folder: "/other" },
+  ]) {
+    const bad = invalid as SessionTarget;
+    expect(checkedTargets([bad, separate, remote], 3)).toBeUndefined();
+    expect(checkedTargets([remote, separate, bad], 3)).toBeUndefined();
+  }
 });
 
 it("keeps the third slot's account label in sync with the approval when a remote folder changes", async () => {
@@ -532,7 +657,7 @@ it("accepts only the ordered redacted placement projection and notices changes",
   expect(list([row], previous)?.providers[0]).toBe(previous.providers[0]);
   expect(list([{ ...row, computer: "" }], previous)?.providers[0]).not.toBe(previous.providers[0]);
   for (const value of [null, [], [row, row], [null], [{ ...row, agent: "unknown" }], [{ ...row, computer: "/etc" }],
-    [{ ...row, folder: "/example" }], [{ ...row, account: "remote" }], [{ ...row, machine: mac }]])
+    [{ ...row, folder: "/example" }], [{ ...row, separateFolder: true }], [{ ...row, account: "remote" }], [{ ...row, machine: mac }]])
     expect(list(value)).toBeUndefined();
   expect(providerInventory(inventory({ ...ready, session: { ...ready.session, placements: [row, row, row] } }))).toBeUndefined();
 });

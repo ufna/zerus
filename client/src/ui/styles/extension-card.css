@@ -89,7 +89,18 @@
     gap: 8px;
     align-items: center;
   }
-  .provider-folder { display: grid; gap: 4px; }
+  .provider-slot + .provider-slot { padding-top: 10px; border-top: 1px solid var(--z-color-border); }
+  .provider-folder { display: grid; gap: 4px; min-width: 0; }
+  .provider-slot .provider-folder { grid-column: 2 / -1; }
+  .provider-separate {
+    display: flex;
+    grid-column: 2 / -2;
+    align-items: center;
+    justify-self: start;
+    gap: 6px;
+    cursor: pointer;
+  }
+  .provider-separate .switch { flex: none; }
   .provider-setup .field { width: 100%; max-width: none; min-width: 0; }
   /* Keep the profile ID visible even when two accounts share a label. */
   .provider-slot .dropdown-trigger { height: auto; min-height: var(--control-h); padding-block: 5px; }
@@ -192,7 +203,8 @@
 
   @container (width < 560px) {
     .provider-slot { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
-    .provider-slot > span, .provider-slot > button:last-of-type { grid-column: 1 / -1; }
+    .provider-separate, .provider-slot .provider-account { grid-column: 1 / -1; }
+    .provider-slot > span, .provider-slot > button:last-of-type, .provider-slot .provider-folder { grid-column: 1 / -1; }
   }
   @container (width < 440px) {
     .extension-card-head { grid-template-columns: minmax(0, 1fr); gap: 0; }

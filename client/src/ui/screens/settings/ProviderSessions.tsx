@@ -9,6 +9,7 @@ import { catalog } from "../../../store/catalog";
 import { machineCards } from "../../../store/machines";
 import { Dropdown } from "../../lib/Dropdown";
 import { TextInput } from "../../lib/TextField";
+import { Switch } from "./ui";
 
 const agents = [{ value: "codex", label: "Codex" }, { value: "claude", label: "Claude" }] as const;
 export function SessionPlacements(props: { rows: readonly Placement[] }) {
@@ -21,7 +22,12 @@ export function SessionPlacements(props: { rows: readonly Placement[] }) {
   </ol>;
 }
 
-type Slot = { agent: Placement["agent"]; route: string; account: string; reuse?: boolean; pin?: SelectedSession };
+type Slot = {
+  agent: Placement["agent"]; route: string; account: string; reuse?: boolean; pin?: SelectedSession;
+  // Undefined shares the computer's folder. An empty string requests a native
+  // local picker or awaits an explicit remote path for this slot.
+  individualFolder?: string;
+};
 const computerOf = (slot: Slot) => slot.route.split("/")[0];
 const current = (slot: Slot) => slot.pin && existingRow(computerOf(slot), slot.agent, slot.pin);
 
@@ -76,6 +82,21 @@ function SessionPicker(props: { slot: Slot; index: number; disabled: boolean; pi
   </div>;
 }
 
+function RemoteFolder(props: { label: string; value: string; disabled: boolean; edit(value: string): void }) {
+  let mounted = true;
+  onCleanup(() => { mounted = false; });
+  const invalid = () => !!props.value && !validRemoteFolder(props.value);
+  return <label class="provider-folder">
+    {props.label}
+    <TextInput class="field" dir="ltr" autocomplete="off" spellcheck={false} disabled={props.disabled}
+      aria-label={props.label} placeholder="/path/to/project" value={props.value} aria-invalid={invalid()}
+      onInput={event => { if (mounted && !props.disabled) props.edit(event.currentTarget.value); }} />
+    <Show when={invalid()}>
+      <span role="alert">{tr("Use an absolute path such as /home/user/project with no trailing slash.")}</span>
+    </Show>
+  </label>;
+}
+
 // Keep paths inside the mounted editor, keyed by both SSH alias and computer
 // identity. A replacement under the same alias must be chosen from scratch.
 export function SessionSetup(props: { item: InstalledProvider; disabled: boolean; cancel(): void }) {
@@ -92,7 +113,19 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     }
     return choices;
   });
-  const selected = createMemo(() => [...new Set(slots.filter(slot => !slot.reuse).map(slot => slot.route).filter(Boolean))]);
+  const selected = createMemo(() => [...new Set(slots.map(slot => slot.route).filter(Boolean))]);
+  const shared = createMemo(() => [...new Set(slots.filter(slot => !slot.reuse && slot.individualFolder === undefined)
+    .map(slot => slot.route).filter(Boolean))]);
+  const localPicks = createMemo(() => {
+    const local = slots.filter(slot => !slot.route && !slot.reuse);
+    return local.filter(slot => slot.individualFolder !== undefined).length +
+      Number(local.some(slot => slot.individualFolder === undefined));
+  });
+  createEffect(() => {
+    const routes = shared();
+    setFolders(previous => [...previous.keys()].every(key => routes.includes(key))
+      ? previous : new Map([...previous].filter(([key]) => routes.includes(key))));
+  });
   const missing = () => slots.some(slot => !!slot.route && !peers().has(slot.route));
   const [loading, setLoading] = createSignal(false);
   const [readFailed, setReadFailed] = createSignal(false);
@@ -134,23 +167,28 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     ];
   }));
   function update(i: number, patch: Partial<Slot>) {
-    setSlots(i, { account: "", pin: undefined, ...patch });
-    if (patch.route !== undefined) setFolders(previous => new Map([...previous].filter(([key]) => selected().includes(key))));
+    let individualFolder = slots[i].individualFolder;
+    if (patch.reuse !== undefined) individualFolder = undefined;
+    else if (individualFolder !== undefined && (patch.route !== undefined || patch.agent !== undefined)) individualFolder = "";
+    setSlots(i, { account: "", pin: undefined, individualFolder, ...patch });
   }
   const duplicate = () => slots.some((s, i) => s.pin && slots.some((other, j) => i !== j && s.route === other.route &&
     other.pin?.session_id === s.pin?.session_id));
-  const invalid = () => missing() || selected().some(key => !validRemoteFolder(folders().get(key))) ||
-    accounts.some(choice => !!choice.unavailable()) || duplicate() || slots.some(slot => slot.reuse && !current(slot));
+  const invalid = () => missing() || shared().some(key => !validRemoteFolder(folders().get(key))) ||
+    accounts.some(choice => !!choice.unavailable()) || duplicate() || slots.some(slot => slot.reuse ? !current(slot) :
+      slot.route && slot.individualFolder !== undefined && !validRemoteFolder(slot.individualFolder));
   function submit() {
     if (!mounted || props.disabled || invalid()) return;
-    void providerRegistry.change("enable", props.item, slots.map(({ agent, route, account, reuse, pin }) => reuse ? ({
+    void providerRegistry.change("enable", props.item, slots.map(({ agent, route, account, reuse, pin, individualFolder }) => reuse ? ({
       agent, ...(route ? peers().get(route)! : { computer: "" }), selected: pin,
     }) : ({
-      agent, ...(route ? { ...peers().get(route)!, folder: folders().get(route) } : { computer: "" }),
+      agent, ...(route ? { ...peers().get(route)!, folder: individualFolder ?? folders().get(route) } : { computer: "" }),
       ...(account && { account }),
+      ...(individualFolder !== undefined && { separateFolder: true as const }),
     })));
   }
   return <div class="provider-setup">
+    <p>{tr("New sessions share one folder per computer by default.")}</p>
     <For each={slots}>{(slot, i) => <div class="provider-slot">
       <span>{tr("Session %1", i() + 1)}</span>
       <Dropdown class="field set-select" aria-label={tr("Agent for session %1", i() + 1)} disabled={props.disabled}
@@ -160,11 +198,18 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
       <Dropdown class="field set-select" aria-label={tr("Computer for session %1", i() + 1)} disabled={props.disabled}
         options={options[i()]()} value={slot.route} onChange={route => update(i(), { route })} />
       <Show keyed when={!slot.reuse && slot.route + "/" + slot.agent + "/" + loading()}>{_identity =>
-        <Dropdown class="field set-select" aria-label={tr("Account for session %1", i() + 1)}
+        <Dropdown class="field set-select provider-account" aria-label={tr("Account for session %1", i() + 1)}
           disabled={props.disabled || !!slot.route && !peers().has(slot.route)}
           value={slot.account} options={accounts[i()].options()}
           onChange={account => update(i(), { account })} />
       }</Show>
+      <Show when={!slot.reuse}>
+        <label class="provider-separate">
+          <Switch label={tr("Separate folder for session %1", i() + 1)} checked={slot.individualFolder !== undefined}
+            disabled={props.disabled} onChange={on => setSlots(i(), "individualFolder", on ? "" : undefined)} />
+          {tr("Separate folder")}
+        </label>
+      </Show>
       <button type="button" class="btn small provider-reuse" disabled={props.disabled}
         onClick={() => update(i(), { reuse: !slot.reuse })}>
         {slot.reuse ? tr("Start a new session") : tr("Use an existing session")}
@@ -172,6 +217,12 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
       <Show when={slot.reuse}>
         <SessionPicker slot={slot} index={i() + 1} disabled={props.disabled || missing()} pick={pin => update(i(), { pin })} />
       </Show>
+      <Show keyed when={!slot.reuse && slot.individualFolder !== undefined && peers().has(slot.route) &&
+          slot.route + "/" + slot.agent}>{_identity =>
+        <RemoteFolder label={tr("Folder for session %1 on %2", i() + 1, computerOf(slot))}
+          value={slot.individualFolder ?? ""} disabled={props.disabled}
+          edit={value => setSlots(i(), "individualFolder", value)} />
+      }</Show>
     </div>}</For>
     <Show when={slots.some(slot => slot.reuse)}>
       <p>{tr("Choose a session with an active conversation that has never been resumed or forked.")}</p>
@@ -182,24 +233,18 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     <Show when={missing()}>
       <p role="alert">{tr("A selected computer is offline or has changed. Reconnect it or choose another computer.")}</p>
     </Show>
-    <Show when={slots.some(slot => !slot.route && !slot.reuse)}>
-      <p>{tr("You’ll choose the local folder in the next step.")}</p>
+    <Show when={localPicks()}>
+      <p>{localPicks() === 1 ? tr("You’ll choose the local folder in the next step.") :
+        tr("You’ll choose the local folders in the next step.")}</p>
     </Show>
-    <p>{tr("Remote computers need a working SSH connection with a confirmed host key.")}</p>
-    <Show when={selected().length}>
+    <Show when={slots.some(slot => !!slot.route)}>
+      <p>{tr("Remote computers need a working SSH connection with a confirmed host key.")}</p>
+    </Show>
+    <Show when={slots.some(slot => slot.route && !slot.reuse)}>
       <p>{tr("Enter the full path of an existing folder on each remote computer.")}</p>
-      <For each={selected()}>{key => <Show when={peers().has(key)}>
-        <label class="provider-folder">
-          {tr("Folder on %1", peers().get(key)!.computer)}
-          <TextInput class="field" dir="ltr" autocomplete="off" spellcheck={false} disabled={props.disabled}
-            aria-label={tr("Folder on %1", peers().get(key)!.computer)} placeholder="/path/to/project"
-            value={folders().get(key) ?? ""}
-            aria-invalid={!!folders().get(key) && !validRemoteFolder(folders().get(key))}
-            onInput={event => setFolders(old => new Map(old).set(key, event.currentTarget.value))} />
-          <Show when={!!folders().get(key) && !validRemoteFolder(folders().get(key))}>
-            <span role="alert">{tr("Use an absolute path such as /home/user/project with no trailing slash.")}</span>
-          </Show>
-        </label>
+      <For each={shared()}>{key => <Show when={peers().has(key)}>
+        <RemoteFolder label={tr("Folder on %1", peers().get(key)!.computer)} value={folders().get(key) ?? ""}
+          disabled={props.disabled} edit={value => setFolders(old => new Map(old).set(key, value))} />
       </Show>}</For>
     </Show>
     <div class="set-actions">

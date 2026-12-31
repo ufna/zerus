@@ -8,7 +8,9 @@ export const sessionOwnerLimit = 4;
 
 export type Placement = { agent: "codex" | "claude"; computer: string; name?: string };
 export type SelectedSession = { launch_id: string; session_id: string; run_id: string; conversation_id: string };
-export type SessionTarget = Placement & { machine?: string; folder?: string; account?: string; selected?: SelectedSession };
+export type SessionTarget = Placement & {
+  machine?: string; folder?: string; separateFolder?: true; account?: string; selected?: SelectedSession;
+};
 
 export function selection(row: Session | undefined): SelectedSession | undefined {
   if (!row?.tracked || row.state !== "running" || row.archiveId || row.backend ||
@@ -47,7 +49,7 @@ export function peerId(computer: string) {
 
 export function validRemoteFolder(folder: unknown): folder is string {
   return typeof folder === "string" && folder.length <= 1024 && folder.startsWith("/") &&
-    folder === folder.trim() && !/[\p{Cc}\p{Cs}\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(folder) &&
+    folder === folder.trim() && !/\p{C}|(?! )\p{Z}/u.test(folder) &&
     !folder.slice(1).split("/").some(part => !part || part === "." || part === ".." || part !== part.trim()) &&
     new TextEncoder().encode(folder).length <= 1024;
 }
@@ -72,23 +74,27 @@ export function checkedTargets(rows: SessionTarget[], count: number): SessionTar
   const checked: SessionTarget[] = [];
   for (const row of rows) {
     if (!validPlacement(row)) return;
-    const { agent, computer, machine, folder, account, selected } = row;
+    const { agent, computer, machine, folder, separateFolder, account, selected } = row;
+    if (computer) {
+      if (!machine || peerId(computer) !== machine ||
+          checked.some(prev => prev.machine === machine && prev.computer !== computer)) return;
+    } else if (machine !== undefined || folder !== undefined) return;
     if (selected !== undefined) {
-      if (account !== undefined || folder !== undefined || !existingRow(computer, agent, selected) ||
+      if (account !== undefined || folder !== undefined || separateFolder !== undefined || !existingRow(computer, agent, selected) ||
           Object.keys(row).length !== (computer ? 4 : 3) ||
-          (computer ? !machine || peerId(computer) !== machine : machine !== undefined) ||
           checked.some(prev => prev.computer === computer && prev.selected?.session_id === selected.session_id)) return;
       checked.push({ agent, computer, selected: { ...selected }, ...(machine && { machine }) });
       continue;
     }
+    if (separateFolder !== undefined && separateFolder !== true) return;
     if (account !== undefined && !providerAccounts(computer, agent).has(account)) return;
-    const identity = { agent, computer, ...(account && { account }) };
+    const identity: SessionTarget = { agent, computer, ...(account && { account }), ...(separateFolder && { separateFolder }) };
     if (Object.keys(row).length !== Object.keys(identity).length + (computer ? 2 : 0)) return;
     if (!computer) {
       checked.push(identity);
     } else {
-      if (!machine || peerId(computer) !== machine || !validRemoteFolder(folder) ||
-          checked.some(prev => prev.machine === machine && (prev.computer !== computer || !prev.selected && prev.folder !== folder))) return;
+      if (!validRemoteFolder(folder) || (!separateFolder && checked.some(prev =>
+        prev.machine === machine && !prev.selected && !prev.separateFolder && prev.folder !== folder))) return;
       checked.push({ ...identity, machine, folder });
     }
   }
