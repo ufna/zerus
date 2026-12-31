@@ -292,7 +292,7 @@ it("waits for fresh Claude loop state after reconnect before handing off to Term
   expect(write).not.toHaveBeenCalled();
 });
 
-it("reorders mounted Plan cards below the queue and keeps the Activity shortcut tied to Goal", async () => {
+it("moves the queue with Main agent and keeps the Activity shortcut tied to Goal", async () => {
   const row: ViewRow = { ...fixtureRow(), name: "claude/example/plan", agent: "claude", terminal_supported: true };
   const initial = { ...sessionComposer(row), waiting_in_zerus: [{
     request_id: uuid(98401), preview: "Queued", state: "waiting" as const,
@@ -303,7 +303,7 @@ it("reorders mounted Plan cards below the queue and keeps the Activity shortcut 
   const cards = () => [...host.querySelectorAll(".inspector .insp-body > .icard")];
   const order = () => cards().map(card => card.hasAttribute("data-queue-index") ? "queue"
     : card.querySelector(".icard-toggle")?.getAttribute("aria-controls")?.replace("icard-plan-", ""));
-  expect(order()).toEqual(["queue", "main", "agents"]);
+  expect(order()).toEqual(["main", "queue", "agents"]);
   const publish = (rev: number, title: string) => activity.applyActivity([{
     computer: "", key: key.slice(1), kind: "state", payload: { rev, value: {
       run_id: row.run_id, conversation_id: row.conversation_id, session_id: row.session_id,
@@ -314,28 +314,30 @@ it("reorders mounted Plan cards below the queue and keeps the Activity shortcut 
     } },
   }]);
   publish(2, "Initial");
-  expect(order()).toEqual(["queue", "claude-loops", "main", "goal", "tasks", "agents"]);
+  expect(order()).toEqual(["main", "queue", "claude-loops", "goal", "tasks", "agents"]);
   expect(host.querySelector(".goal-pill")?.textContent).toContain("Initial");
   const originals = cards();
   const reads = vi.mocked(bridge.inspectSession).mock.calls.length;
   const follows = vi.mocked(bridge.activityPort.follow).mock.calls.length;
   const local = { persist: false };
-  await setSetting("workspace/inspectorClosed", '["plan-goal"]', local);
+  await setSetting("workspace/inspectorClosed", '["plan-goal","plan-main"]', local);
+  expect(host.querySelector('[aria-controls="icard-plan-main"]')?.getAttribute("aria-expanded")).toBe("false");
+  expect(originals[1].querySelector(".queue-index-row")?.textContent).toContain("Queued");
   await setSetting("client/planOrder", JSON.stringify({ version: 1, order: ["agents", "plan", "goal", "main", "loops"] }), local);
-  expect(order()).toEqual(["queue", "agents", "tasks", "goal", "main", "claude-loops"]);
+  expect(order()).toEqual(["agents", "tasks", "goal", "main", "queue", "claude-loops"]);
   expect(cards().every(card => originals.includes(card))).toBe(true);
   expect(host.querySelector('[aria-controls="icard-plan-goal"]')?.getAttribute("aria-expanded")).toBe("false");
   await setSetting("extensions/session.goal", false, local);
-  expect(order()).toEqual(["queue", "agents", "tasks", "main", "claude-loops"]);
+  expect(order()).toEqual(["agents", "tasks", "main", "queue", "claude-loops"]);
   expect(host.querySelector(".goal-pill, .activity-wrap.has-goal")).toBeNull();
   await setSetting("extensions/session.plan", false, local);
   publish(3, "Latest");
-  expect(order()).toEqual(["queue", "agents", "main", "claude-loops"]);
+  expect(order()).toEqual(["agents", "main", "queue", "claude-loops"]);
   await setSetting("extensions/session.goal", true, local);
   expect(host.querySelector(".goal-pill")?.textContent).toContain("Latest");
   expect(host.querySelector('[aria-controls="icard-plan-goal"]')?.getAttribute("aria-expanded")).toBe("false");
   await setSetting("extensions/session.plan", true, local);
-  expect(order()).toEqual(["queue", "agents", "tasks", "goal", "main", "claude-loops"]);
+  expect(order()).toEqual(["agents", "tasks", "goal", "main", "queue", "claude-loops"]);
   expect(host.querySelector("#icard-plan-tasks")?.textContent).toContain("Latest");
   expect(bridge.inspectSession).toHaveBeenCalledTimes(reads);
   expect(bridge.activityPort.follow).toHaveBeenCalledTimes(follows);
@@ -4002,7 +4004,8 @@ it("Plan queue production Activity reveals the unmounted exact original and canc
   // This selected source has no queued rows: publish its actual empty first page.
   activity.applyActivity([{ computer: "", key: `run:${other.run_id}`, kind: "events", payload: { events: [], cursor: 0 } }]);
   await paintUntil(() => selected()?.name === other.name && scroller().querySelector<HTMLElement>(".act-col")?.style.visibility === "visible");
-  expect(index()).toBeNull();
+  expect(index()).not.toBeNull();
+  expect(index()?.querySelector("li")).toBeNull();
   expect(summary()).toBeNull();
   expect(original()).toBeNull(); expect(otherOriginal()).toBeNull();
   expect(scrollWrites.slice(afterSwitch).every(write => write.top <= 400)).toBe(true);
@@ -4015,7 +4018,9 @@ it("Plan queue production Activity reveals the unmounted exact original and canc
   expect(index()?.querySelectorAll("li")).toHaveLength(16);
   expect(index()?.textContent).not.toContain("UNRELATED PRIVATE PREVIEW");
   receive({ ...emptyBatch(), composer: { ...initial, waiting_in_zerus: [] } }); await flush();
-  expect(index()).toBeNull();
+  expect(index()).not.toBeNull();
+  expect(index()?.querySelector("[data-queue-request]")).toBeNull();
+  expect(index()?.querySelector("strong")?.textContent).toBe("0");
   expect(writes).toEqual([]);
   console.log("PLAN_QUEUE_PRODUCTION_WITNESS=" + JSON.stringify({ before, revealed: `local-${one}`, duplicate: `local-${duplicate}`, exactAnchorTop: landedAnchorTop, staleJumpCancelled: true, matchingPreviewDisabled: previewDisabled, noDelayedPreviewReveal: true, previewEntryCancelledPendingJump: true, unrelatedPreviewPreserved, ipcWrites: writes.length }));
 });
@@ -4201,6 +4206,39 @@ it("opens the stopped Claude queue and removes local originals without a termina
   expect(host.querySelector(".cmp-draft-status")?.textContent).toContain("Send asks how to continue");
 });
 
+it("keeps the queue mounted and retires only inactive rows during motion", async () => {
+  const row = fixtureRow("Queue transitions");
+  const initial = sessionComposer(row);
+  vi.mocked(bridge.composerOpen).mockResolvedValue(initial);
+  await open(row);
+  const card = host.querySelector(".queue-index")!;
+  const entry = { run_id: row.run_id!, conversation_id: row.conversation_id!, request_id: uuid(637), preview: "Draft" };
+  const update = (state?: "waiting" | "reserved" | "failed") =>
+    receive({ ...emptyBatch(), composer: { ...initial, waiting_in_zerus: state ? [{ ...entry, state }] : [] } });
+  expect(card.querySelector("strong")?.textContent).toBe("0");
+  update("waiting");
+  const button = card.querySelector<HTMLButtonElement>("[data-queue-request] button")!;
+  expect(button).toBeTruthy();
+  update("reserved");
+  expect(card.querySelector("button")).toBe(button);
+  expect(button.textContent).toContain("Sending");
+  update("failed");
+  update();
+  expect(card.querySelector("[data-queue-request]")).toBeNull();
+  expect(card.querySelector("strong")?.textContent).toBe("0");
+  expect(card.querySelector('li.collapsed[aria-hidden="true"] button.attention:disabled')).toBe(button);
+  update("waiting");
+  expect(card.querySelector("[data-queue-request] button")).toBe(button);
+  expect(button.disabled).toBe(false);
+  await vi.waitFor(() => expect(card.querySelector("li.collapsed")).toBeNull());
+  await setSetting("workspace/reduceMotion", true, { persist: false });
+  update();
+  expect(card.querySelector("li")).toBeNull();
+  update("waiting");
+  expect(card.querySelector("li:not(.collapsed)")).toBeTruthy();
+  expect(host.querySelector(".queue-index")).toBe(card);
+});
+
 it.each(["en", "ru"] as const)("shares one paused queue, original times and positions across Activity and Plan in %s", async lang => {
   transport.language = lang;
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(480);
@@ -4216,7 +4254,8 @@ it.each(["en", "ru"] as const)("shares one paused queue, original times and posi
   vi.mocked(bridge.composerOpen).mockResolvedValue(initial);
   await open(row);
   const summary = () => host.querySelector<HTMLButtonElement>(".act-queue-summary");
-  const rows = () => [...host.querySelectorAll(".queue-index-row")];
+  const card = host.querySelector(".queue-index")!;
+  const rows = () => [...host.querySelectorAll("[data-queue-request] .queue-index-row")];
   const last = () => host.querySelector(`#item-local-${entries[2].request_id}`);
   await vi.waitFor(() => expect(host.querySelectorAll(".act-show-first")).toHaveLength(2));
   expect(summary()?.textContent).toContain(lang === "ru" ? "Очередь приостановлена" : "Queue paused");
@@ -4239,6 +4278,10 @@ it.each(["en", "ru"] as const)("shares one paused queue, original times and posi
   receive({ ...emptyBatch(), composer: { ...initial, waiting_in_zerus: [] } });
   await vi.waitFor(() => expect(summary()).toBeNull());
   expect(rows()).toHaveLength(0);
+  expect(host.querySelector(".queue-index")).toBe(card);
+  expect(card.querySelector("strong")?.textContent).toBe("0");
+  expect(card.querySelector(".queue-since")?.textContent).toBe(lang === "ru" ? "Пусто" : "Empty");
+  await vi.waitFor(() => expect(card.querySelector("li")).toBeNull());
 });
 
 it.each(["en", "ru"] as const)("retries a refused message with its saved attachment from Activity or Queue in %s", async (lang) => {

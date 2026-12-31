@@ -538,7 +538,7 @@ it("moves hidden launchers without enabling them and resets separately from the 
     const goal = find('[data-part="goal"]');
     goal.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }));
     await settledOrder();
-    expect(parts()).toEqual(["loops", "goal", "main", "plan", "agents"]);
+    expect(parts()).toEqual(["main", "goal", "loops", "plan", "agents"]);
     expect(document.activeElement).toBe(goal);
     find(".extension-order-caption button").click();
     await settledOrder();

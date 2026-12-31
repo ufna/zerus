@@ -125,7 +125,7 @@ export function ExtensionOrder(props: { kind: LayoutKind; select(kind: LayoutKin
       ? launcherOrder()
         ? tr("New dialogs group accounts by agent in this order. Account priorities stay unchanged.")
         : tr("Each computer supplies its own order. Move an agent to group accounts in the order below.")
-      : tr("The message queue stays first. Moving a hidden card keeps it hidden.")}</p>
+      : tr("The message queue follows Main agent. Moving a hidden card keeps it hidden.")}</p>
     <Show when={agents()} fallback={
       <OrderList<PlanPart> ids={editor.items()} custom={planOrder() !== defaultPlan} save={editor.save}
         title={tr("Card order in Plan & agents")} label={id => planCards[id].label()}

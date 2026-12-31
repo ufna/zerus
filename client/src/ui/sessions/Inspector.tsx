@@ -175,10 +175,13 @@ function PlanAgents() {
         {key => <inspectorCards.automations read={() => s()?.key === key ? sessionTasks(s()!, inspection(), activity.events()) : new Map()} visit={visitTask} />}
       </Show>
     </Show>,
-    main: () => <Card id="plan-main" title={tr("Main agent")} aside={<span class="accent">{s() ? captionText(s()!.caption) : tr("Not reported")}</span>}>
-      <Row icon="activity" label={tr("status")}>{s() ? captionText(s()!.caption) : tr("Not reported")}</Row>
-      <Row icon="terminal" label={tr("action")} mono title={s()?.summary}>{s()?.summary || tr("Not reported")}</Row>
-    </Card>,
+    main: () => <>
+      <Card id="plan-main" title={tr("Main agent")} aside={<span class="accent">{s() ? captionText(s()!.caption) : tr("Not reported")}</span>}>
+        <Row icon="activity" label={tr("status")}>{s() ? captionText(s()!.caption) : tr("Not reported")}</Row>
+        <Row icon="terminal" label={tr("action")} mono title={s()?.summary}>{s()?.summary || tr("Not reported")}</Row>
+      </Card>
+      <InspectorQueue />
+    </>,
     goal: () => <inspectorCards.goal read={() => sessionGoal(raw())} />,
     plan: () => <inspectorCards.plan read={() => sessionPlan(raw())} />,
     agents: () => <Card id="plan-agents" title={tr("Subagents")} aside={<span class="dim">{tr("%1 active / %2 total", workingCount(), s()?.subagents?.length ?? 0)}</span>}>
@@ -192,7 +195,6 @@ function PlanAgents() {
       sources={sources()["package-groups"]} read={histogram} />,
   };
   return <div class="insp-body">
-    <InspectorQueue />
     <For each={planOrder()}>{part => parts[part]()}</For>
     <WidgetInspector />
   </div>;

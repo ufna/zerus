@@ -103,7 +103,7 @@ it("fails closed on unknown or missing fields, wrong types, forged IDs and parti
     { options: { ...options, secret: false } }, { launcherOrder: [] }, { launcherOrder: "native" },
     { launcherOrder: ["deepseek", ...defaultLaunchers.slice(1)] }, { launcherOrder: ["grok", ...defaultLaunchers.slice(1)] },
     { planOrder: builtinPlan }, { planOrder: ["studio.activity", ...defaultPlan.slice(1)] },
-    { planOrder: ["main", ...defaultPlan.slice(1)] }, { overview: { ...overview, version: 1 } },
+    { planOrder: [defaultPlan[1], ...defaultPlan.slice(1)] }, { overview: { ...overview, version: 1 } },
     { overview: { ...overview, order: [order[1], ...order.slice(1)] } },
     { overview: { ...overview, order: ["studio.metric", ...order.slice(1)] } },
     { overview: { ...overview, hidden: { ...hidden, machines: false } } },
