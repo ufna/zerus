@@ -4,15 +4,42 @@ use super::*;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+// A receipt is usually committed before the first session event. Use
+// the existing debounce window without adding any idle polling.
+const CHECK: Duration = Duration::from_millis(40);
+// Leave space for both 10 ms journal busy timeouts before a scheduled job.
+const CHECK_BUDGET: Duration = Duration::from_millis(20);
+
 #[derive(Default)]
 pub(super) struct Roster {
     known: HashSet<Uuid>,
     ambiguous: bool,
     added: usize,
     retry: Vec<Uuid>,
+    check: Option<Instant>,
 }
 
 impl Roster {
+    pub(super) fn expect_hint(&mut self, now: Instant) {
+        self.check = Some(now + CHECK);
+    }
+
+    pub(super) fn end_checks(&mut self) {
+        self.check = None;
+    }
+
+    fn check_due(
+        &self,
+        now: Instant,
+        listing: Option<Instant>,
+        refresh: Option<Instant>,
+    ) -> Option<Instant> {
+        let at = self.check?.max(now);
+        let listing = listing?;
+        let deadline = listing.min(refresh.unwrap_or(listing));
+        (at + CHECK_BUDGET <= deadline).then_some(at)
+    }
+
     pub(super) fn from_rows(indexed: bool, rows: &[(String, Value)]) -> Self {
         let mut roster = Self::default();
         if indexed {
@@ -89,6 +116,37 @@ pub(super) struct Sample {
 }
 
 impl Watch<'_> {
+    pub(super) fn launch_check_due(&self, now: Instant) -> Option<Instant> {
+        self.launches.check?;
+        if self.journal.is_none() || !self.can_show_launches() {
+            return None;
+        }
+        self.launches
+            .check_due(now, self.listing_due, self.refresh_deadline())
+    }
+
+    // The normal pulse still owns all cursors, invalidations and retries.
+    fn peek_launches(&self) -> Option<Vec<Uuid>> {
+        let db = self.journal.as_ref()?;
+        if Some(source::data_version(db).ok()?) == self.data_version {
+            return Some(Vec::new());
+        }
+        let names = source::launch_hints(db, self.journal_max).ok()?;
+        Some(self.launches.candidates(&Journal::Names(names)))
+    }
+
+    pub(super) fn check_launch_hint(&mut self, now: Instant) {
+        self.launches.end_checks();
+        let Some(ids) = self.peek_launches() else {
+            return;
+        };
+        if ids.is_empty() {
+            self.launches.expect_hint(now);
+        } else {
+            self.start_launches(ids);
+        }
+    }
+
     fn can_show_launches(&self) -> bool {
         self.indexed
             && self.listed
@@ -277,6 +335,86 @@ mod tests {
         assert_eq!(roster.next(&event(first)), [first]);
         assert!(roster.next(&Journal::Unknown).is_empty());
         assert!(roster.next(&Journal::Unchanged).is_empty());
+    }
+
+    #[test]
+    fn receipt_checks_only_fill_the_gap_before_scheduled_work() {
+        let start = Instant::now();
+        let listing = Some(start + DEBOUNCE);
+        let mut roster = Roster::default();
+        assert_eq!(roster.check_due(start, listing, None), None);
+        roster.expect_hint(start);
+        assert_eq!(roster.check_due(start, None, None), None);
+        assert_eq!(roster.check_due(start, listing, Some(start + CHECK)), None);
+        assert_eq!(
+            roster.check_due(start + DEBOUNCE - Duration::from_millis(1), listing, None),
+            None
+        );
+        let mut now = start;
+        for _ in 0..3 {
+            let at = roster.check_due(now, listing, None).unwrap();
+            assert_eq!(at, now + CHECK);
+            assert_eq!(roster.check_due(at, listing, None), Some(at));
+            now = at;
+            roster.expect_hint(now);
+        }
+        assert_eq!(roster.check_due(now, listing, None), None);
+        roster.end_checks();
+        assert_eq!(roster.check_due(now, Some(start + PULSE), None), None);
+    }
+
+    #[test]
+    fn receipt_checks_leave_the_normal_cursor_and_retry_intact_even_on_contention() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let writer = Writer::spawn(
+            Sink::default(),
+            protocol::QUEUE_BYTES,
+            Duration::from_secs(3600),
+            || {},
+        );
+        let (sender, _) = mpsc::channel();
+        let mut watch = Watch::with_root(&config, writer, sender, dir.path().to_owned());
+        let path = dir.path().join("events.sqlite3");
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+            CREATE TABLE events(seq INTEGER PRIMARY KEY, name TEXT);
+            INSERT INTO events VALUES(5,'first');",
+        )
+        .unwrap();
+        let reader = rusqlite::Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let version = source::data_version(&reader).unwrap();
+        watch.data_version = Some(version);
+        watch.journal_max = 5;
+        watch.journal = Some(reader);
+        let prior = Uuid::new_v4();
+        watch.launches.retry = vec![prior];
+        let now = Instant::now();
+        watch.check_launch_hint(now);
+        assert_eq!(watch.launches.check, Some(now + CHECK));
+        db.execute_batch("BEGIN EXCLUSIVE; INSERT INTO events VALUES(6,'other');")
+            .unwrap();
+        watch.check_launch_hint(now + CHECK);
+        assert_eq!(watch.launches.check, None);
+        assert!(!watch.journal_busy);
+        let id = Uuid::new_v4();
+        let name = format!("session:{id}");
+        db.execute("INSERT INTO events VALUES(7,?1)", [&name])
+            .unwrap();
+        db.execute_batch("COMMIT").unwrap();
+        assert_eq!(watch.peek_launches(), Some(vec![id]));
+        assert_eq!((watch.data_version, watch.journal_max), (Some(version), 5));
+        let journal = watch.poll_journal();
+        assert!(matches!(&journal, Journal::Names(names)
+            if *names == BTreeSet::from(["other".into(), name])));
+        assert_eq!(watch.launches.next(&journal), [id, prior]);
+        assert_eq!(watch.journal_max, 7);
+        assert_eq!(watch.peek_launches(), Some(vec![]));
     }
 
     #[test]

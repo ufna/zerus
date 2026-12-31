@@ -13244,7 +13244,19 @@ listing. This does not change the launch or action protocols.
 Watch sends at most 20 such additions between accepted listings.
 If a journal hint arrives before its proof, Watch can check it again
 on the next pulse. A delivered identity needs no second lookup.
-It keeps the required full listing and its normal pacing. During a
+
+Sometimes the receipt arrives first. If the ordinary scan sees more
+launch files, Watch checks the journal at 40 ms intervals while waiting
+for the scheduled listing. It stops on the first candidate batch, a read
+error or the next normal pulse. It skips checks within 20 ms of a listing
+or row refresh. Each check reads the data version and, only if different
+from the ordinary poll, at most 128 recent names past the cursor. The
+ordinary pulse still processes the entire interval, including Activity
+and Git invalidations. File counts are hints only. Removal and creation
+can cancel out, leaving discovery to the normal path. See the
+[launch timing measurements](benchmarks/2026-12-31-launch-hints.md).
+
+Watch keeps the required full listing and its normal pacing. During a
 replacement the same live read slot can check the latest 128 journal
 entries past the normal cursor without advancing it. These hints use
 the 10 ms SQLite busy timeout. The first complete result must account

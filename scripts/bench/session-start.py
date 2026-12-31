@@ -53,6 +53,12 @@ def catalog_row(db, key):
         WHERE s.computer='' AND s.complete=1""", (key,)).fetchone()
 
 
+def journal_hint(db, session):
+    """First durable event under this launch's new, unique session identity."""
+    return db.execute("SELECT 1 FROM events INDEXED BY events_session WHERE name=? LIMIT 1",
+                      ("session:" + session,)).fetchone() is not None
+
+
 def source(db):
     row = db.execute("SELECT generation, complete FROM desktop_catalog_sources WHERE computer=''").fetchone()
     return row or (None, False)
@@ -233,7 +239,7 @@ def service_times(event, wall, number):
     return dict(watch=round(watch, 1), service_queue=queue, service_write=write, service_end=round(end, 1))
 
 
-def trial(args, fixture, db, index, children, seen, number, token, reports, tag):
+def trial(args, fixture, db, index, children, seen, number, token, reports, tag, journal=None):
     state = fixture.root / "state"
     name = "codex/p/" + tag
     count = args.saved + 2 + number
@@ -314,6 +320,8 @@ def trial(args, fixture, db, index, children, seen, number, token, reports, tag)
                 raise RuntimeError("Wrong launch receipt")
             run = record["initial_run_id"]
             result.setdefault("receipt", elapsed())
+            if journal and "hint" not in result and journal_hint(journal, record["session_id"]):
+                result["hint"] = elapsed()
             if args.hold_receipt_ms and saved is None and task.done():
                 saved = record
                 receipt.rename(held)
@@ -445,12 +453,16 @@ def run(args, fixture):
             return scale["listing_work"](report)
 
         startup.update(worker_cpu_ms=round(1000 * live["process_cpu"](worker)), work=work())
+        journal = None
+        if args.journal_hint:
+            path = state / "events.sqlite3"
+            journal = stack.enter_context(closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.01)))
         seen = {}
         for i, token in enumerate(tokens):
             with guard() as host:
                 before = work()
                 cpu = live["process_cpu"](worker)
-                result = trial(args, fixture, db, index, children, seen, i, token, reports, tags[i])
+                result = trial(args, fixture, db, index, children, seen, i, token, reports, tags[i], journal)
             if host:
                 result["host"] = host
             for _ in range(7):
@@ -482,6 +494,8 @@ def main():
     parser.add_argument("--quiet-host", action="store_true",
                         help="Wait for a quiet Linux or macOS host and flag trials with builds or heavy load")
     parser.add_argument("--stages", action="store_true", help="Require a timed Watch delta for each launch")
+    parser.add_argument("--journal-hint", action="store_true",
+                        help="Measure the first journal event by exact session ID in the private fixture")
     parser.add_argument("--isolated-presence", action="store_true",
                         help="Simulate presence writes in the indexed worker's private directory")
     parser.add_argument("--window-state", choices=("delay", "ready", "opening", "arrival"), default="delay",
