@@ -102,6 +102,23 @@ class Brief(unittest.TestCase):
             self.provider(changed).view(self.checkpoint, PAGE)
         self.assertEqual(self.provider(initial).native_step(self.checkpoint, self.fail)["status"], "draft")
 
+    def test_reusing_a_phase_preserves_all_details_in_the_new_draft(self):
+        row = brief()
+        provider = self.provider(self.prepare(plan(row)))
+        for action, value in [("designer", None), ("templates", None), ("save", "Copy"),
+                              ("apply", "Copy"), ("open", "2"), ("preview", None)]:
+            page = provider.view(self.checkpoint, PAGE)
+            event = dict(PAGE, revision=page["revision"], request=secrets.token_hex(16), id=action)
+            if value is not None:
+                event["value"] = value
+            self.assertEqual(provider.command(self.checkpoint, event), {"status": "applied"})
+        page = provider.view(self.checkpoint, PAGE)
+        wire = "".join(r["value"] for r in page["rows"] if r["label"].startswith("Message"))
+        self.assertIn("Work #2", wire)
+        for field in ("text", "criteria", "details"):
+            self.assertIn(row[field], wire)
+        self.assertEqual(provider.native_step(self.checkpoint, self.fail)["effects"], 0)
+
     def test_full_brief_reaches_each_stage_after_approval_and_restart(self):
         first = brief()
         second = dict(first, owner=3, pipeline="solo", deps=[1], details=first["details"].replace("Use only", "Read the"))

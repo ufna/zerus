@@ -2157,7 +2157,7 @@ def templates(ui):
             require(value not in library and len(value) <= 32)
             data = []
             for t in tasks:
-                item = {key: t[key] for key in ("text", "criteria", "pipeline", "owner", "routes",
+                item = {key: t[key] for key in ("text", "criteria", "details", "pipeline", "owner", "routes",
                                                 "minutes", "rounds", "output", "paths", "advisory",
                                                 "stage_roles", "work_role", "sublead")
                         if key in t}
