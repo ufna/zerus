@@ -6,9 +6,9 @@ import { contentScale, selected, setMenu, toast } from "../../store/ui";
 import { composer } from "../../store/composer";
 import { clearInput, clearableText, composerTarget, recoverableInput } from "../../store/clearInput";
 import type { PendingInput } from "../../bridge";
-import { copyVerbatim, pasteText } from "../../bridge";
+import { clipboardImage, copyVerbatim, pasteText } from "../../bridge";
 import { platform } from "../../store/shortcuts";
-import { clipboardKeyHandler, normalizeTerminalImage, terminalMenu } from "./terminal-clipboard";
+import { clipboardKeyHandler, normalizeTerminalImage, terminalMenu, terminalPasteSource } from "./terminal-clipboard";
 import { skin } from "../../skin/runtime";
 import { OPENCODE_TERMINAL_CLOSED, screenShowsLatest, terminal, type Screen } from "../../store/terminal";
 import { tr } from "../../i18n";
@@ -66,27 +66,30 @@ export function TerminalTab() {
     l.measure();
   });
 
+  const imageLease = () => inputScreen && !gone ? terminal.captureImage(inputScreen) : undefined;
+  const pasteImage = async (lease: ReturnType<typeof imageLease>, source: "native" | File | undefined) => {
+    setImagePasteError("");
+    if (!lease || !source) { setImagePasteError(tr("Could not read the pasted image.")); return; }
+    if (!lease.current()) return;
+    try {
+      const file = source === "native" ? await clipboardImage() : source;
+      if (gone || !lease.current()) return;
+      if (!file) { setImagePasteError(tr("Could not read the pasted image.")); return; }
+      await lease.paste(await normalizeTerminalImage(file));
+    } catch (error) {
+      if (!gone && lease.current()) setImagePasteError(imagePasteFailure(error));
+    }
+  };
+
   // Qt's pasteText: the clipboard's text is cleaned by the store and goes
   // through xterm's own paste; xterm's default handler never sees the event.
   const onPaste = (event: ClipboardEvent) => {
     event.preventDefault();
     event.stopPropagation();
     try {
-      const data = event.clipboardData;
-      const lease = inputScreen && !gone ? terminal.captureImage(inputScreen) : undefined;
-      const items = [...(data?.items ?? [])];
-      const imageItems = items.filter((item) => item.kind === "file" && item.type.startsWith("image/"));
-      const image = imageItems[0]?.getAsFile()
-        ?? [...(data?.files ?? [])].find((file) => file.type.startsWith("image/"));
-      if (image || imageItems.length || [...(data?.types ?? [])].some((type) => type.startsWith("image/"))) {
-        setImagePasteError("");
-        if (!image || !lease) setImagePasteError(tr("Could not read the pasted image."));
-        else void normalizeTerminalImage(image).then((png) => lease.paste(png)).catch((error) => {
-          if (!gone && lease.current()) setImagePasteError(imagePasteFailure(error));
-        });
-        return;
-      }
-      terminal.paste(data?.getData("text/plain") ?? "");
+      const source = terminalPasteSource(event, platform);
+      if (source.kind === "text") terminal.paste(source.text);
+      else void pasteImage(imageLease(), source.kind === "native" ? "native" : source.image);
     } catch { setImagePasteError(tr("Could not read the pasted image.")); }
   };
 
@@ -99,10 +102,18 @@ export function TerminalTab() {
   // The clipboard is read off the UI thread: its text goes only to the attach
   // the menu opened on, never to a session the retained tab moved to since,
   // before the click or during the read (zerus-q4ayu).
-  const pasteClipboard = (attach: number) => {
+  const pasteClipboard = (attach: number, lease: ReturnType<typeof imageLease>) => {
     if (!attach) return;
     // Only a delivered paste takes the focus: a refused one leaves it where the person moved it (zerus-mp3c9).
-    void pasteText().then((text) => { if (terminal.paste(text, attach)) live()?.term.focus(); })
+    void pasteText().catch((error) => {
+      // GTK can report an image-only clipboard as unavailable text.
+      if (platform === "linux" && lease) return "";
+      throw error;
+    }).then((text) => {
+      if (!text && platform === "linux" && lease) {
+        if (!gone && attach === terminal.generation() && lease.current()) void pasteImage(lease, "native");
+      } else if (terminal.paste(text, attach)) live()?.term.focus();
+    })
       .catch((error) => toast(tr("Terminal"), tr("Could not paste: %1", String(error)), "error"));
   };
   const onContextMenu = (event: MouseEvent) => {
@@ -110,8 +121,9 @@ export function TerminalTab() {
     const term = live()?.term;
     if (!term) return;
     const attach = terminal.generation();
+    const lease = imageLease();
     const items = terminalMenu({ selection: term.hasSelection(), mouseApp: term.modes.mouseTrackingMode !== "none", shift: event.shiftKey, on: platform },
-      copySelection, () => pasteClipboard(attach));
+      copySelection, () => pasteClipboard(attach, lease));
     if (items) setMenu({ x: event.clientX, y: event.clientY, items });
   };
 

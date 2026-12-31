@@ -76,7 +76,9 @@ export function settingsView(input: ModelContext, changing = false) {
     : input.inspectError || !d ? tr("Refresh the session before changing model settings.")
     : d.settings_change_supported !== true ? text(d.settings_change_reason) || tr("Model settings are not available for this session.") : "";
   const shownModel = model || tr("Model"), suffix = (effort ? `  ${effort}` : "") + speedSuffix(speed) + (pending ? "  ◷" : "");
-  let hint = reason || (applyWhen === "resume" ? tr("Saved for the next resume. The session stays stopped.")
+  const resumeRunning = applyWhen === "resume" && row.state === "running";
+  const resumeHint = resumeRunning ? tr("Changes take effect on resume. Messages use the current settings until then.") : "";
+  let hint = reason || resumeHint || (applyWhen === "resume" ? tr("Saved for the next resume. The session stays stopped.")
     : applyWhen === "ready" ? tr("Applies when the agent is ready. Messages sent while it is working use the current model.") : tr("Applies to this session only."));
   const changeNotice = text(d?.settings_change_notice) || (row.cmd === "claude" ? tr("Claude re-reads the conversation with the new model on its next turn.") : "");
   const currentLabel = tr("Current: %1%2", shownModel, effort ? `  ${effort}` : "") + speedSuffix(speed);
@@ -86,6 +88,7 @@ export function settingsView(input: ModelContext, changing = false) {
   let tooltip = currentLabel;
   if (pending) tooltip += `\n${pendingLabel}`;
   if (reason) tooltip += `\n${reason}`;
+  else if (pending && resumeHint) tooltip += `\n${resumeHint}`;
   if (defaults) tooltip += `\n${defaults.title}`;
   return { model, effort, shownModel, suffix, tooltip, defaults,
     accessible: tr("Model and reasoning effort: %1%2", shownModel, suffix) + (defaults ? `\n${defaults.title}` : ""),

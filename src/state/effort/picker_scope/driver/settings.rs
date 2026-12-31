@@ -228,11 +228,7 @@ fn scheduled(
 ) -> Result<Vec<u8>> {
     let frame = owner.control.frame();
     receipt["status"] = json!("scheduled");
-    receipt["apply_when"] = json!(if class == Liveness::Running {
-        "ready"
-    } else {
-        "resume"
-    });
+    receipt["apply_when"] = json!(scheduled_when(&record, class == Liveness::Running));
     let changed = if replace {
         record["pending_settings"] = json!({"request_id":frame.request_id,"model":receipt["model"],"effort":receipt["effort"],
             "run_id":record["run_id"],"conversation_id":record["conversation_id"],"receipt_name":record["name"],"receipt_run_id":record["run_id"]});

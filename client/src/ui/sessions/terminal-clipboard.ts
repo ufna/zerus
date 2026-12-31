@@ -41,6 +41,24 @@ export const clipboardChords = (on: Platform) => on === "macos"
   ? { copy: "⌘C", paste: "⌘V" }
   : { copy: "Ctrl+Shift+C", paste: "Ctrl+Shift+V" };
 
+/** WebKitGTK exposes Ctrl+Shift+V on a screenshot as empty text/plain,
+ * sometimes with no types. Only a genuine empty paste may read GTK's image. */
+export function terminalPasteSource(event: ClipboardEvent, on: Platform) {
+  const data = event.clipboardData;
+  const items = [...(data?.items ?? [])];
+  const imageItem = items.find((item) => item.kind === "file" && item.type.startsWith("image/"));
+  const image = imageItem?.getAsFile() ?? [...(data?.files ?? [])].find((file) => file.type.startsWith("image/"));
+  if (image || imageItem || data?.types.some((type) => type.startsWith("image/"))) {
+    return { kind: "image", image } as const;
+  }
+  const text = data?.getData("text/plain") ?? "";
+  if (on === "linux" && event.isTrusted && data && !text && !data.files.length
+    && data.types.every((type) => type === "text/plain") && items.every((item) => item.kind === "string")) {
+    return { kind: "native" } as const;
+  }
+  return { kind: "text", text } as const;
+}
+
 /** The event source and its normalized PNG each stay within the native attachment bound. */
 export const IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_PIXELS = 32_000_000;
@@ -56,7 +74,7 @@ function dimensions(width: number, height: number) {
   if (width <= 0 || height <= 0 || width * height > IMAGE_PIXELS) throw new Error(tr("Image is too large. Use an image below 32 megapixels."));
 }
 
-/** No clipboard read or composer state: only the File captured from this paste event. */
+/** Normalize only the file supplied by the original paste. */
 export async function normalizeTerminalImage(file: Blob): Promise<Uint8Array> {
   if (!file.size || file.size > IMAGE_BYTES) throw new Error(tr("Each file must be readable, nonempty, and at most 10 MiB."));
   if (file.type === "image/png") {

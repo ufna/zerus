@@ -1,7 +1,7 @@
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { detectPlatform } from "../../src/store/shortcuts";
-import { clipboardKeyHandler, terminalMenu } from "../../src/ui/sessions/terminal-clipboard";
+import { clipboardKeyHandler, terminalMenu, terminalPasteSource } from "../../src/ui/sessions/terminal-clipboard";
 
 // Two real xterm.js terminals in the engine under test: "with" runs
 // Terminal.tsx's copy key handler and right-click menu, "base" runs xterm
@@ -9,11 +9,11 @@ import { clipboardKeyHandler, terminalMenu } from "../../src/ui/sessions/termina
 // and the engine's own copy, paste and menu events.
 
 const on = detectPlatform(navigator.userAgent);
-interface Recorded { data: string[]; copies: number; nativeCopies: number; nativePastes: number; menus: string[] }
+interface Recorded { data: string[]; copies: number; nativeCopies: number; nativePastes: number; menus: string[]; pastes: string[] }
 
 function mount(id: string, handled: boolean) {
   const host = document.getElementById(id)!;
-  const rec: Recorded = { data: [], copies: 0, nativeCopies: 0, nativePastes: 0, menus: [] };
+  const rec: Recorded = { data: [], copies: 0, nativeCopies: 0, nativePastes: 0, menus: [], pastes: [] };
   const term = new Terminal({ cols: 60, rows: 8 });
   term.open(host);
   term.write("selectable text in the fixture\r\n");
@@ -21,7 +21,12 @@ function mount(id: string, handled: boolean) {
   term.onData((data) => rec.data.push(data));
   host.addEventListener("copy", () => rec.nativeCopies++, true);
   // As Terminal.tsx: the paste event is Zerus's, never xterm's own.
-  host.addEventListener("paste", (event) => { rec.nativePastes++; event.preventDefault(); event.stopPropagation(); }, true);
+  host.addEventListener("paste", (event) => {
+    rec.nativePastes++; event.preventDefault(); event.stopPropagation();
+    const source = terminalPasteSource(event, on);
+    rec.pastes.push(source.kind === "text" ? (source.text ? "text" : "empty")
+      : source.kind === "native" || source.image ? "image" : "unreadable");
+  }, true);
   host.addEventListener("contextmenu", (event) => {
     if (!handled) { rec.menus.push("engine"); return; }
     event.preventDefault();
