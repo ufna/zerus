@@ -154,6 +154,11 @@ def binding(host, cli, cli_sha, scope_sha):
     if host.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='whitewh_branches'").fetchone():
         policy, = host.db.execute("SELECT policy FROM whitewh_branches").fetchall()
         pins.append(digest(policy[0]))
+        if json.loads(policy[0]).get("pinReviews"):
+            # A switch-only operator must refuse the new approval.
+            require(host.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='whitewh_commits'")
+                    .fetchone(), "missing_commit_journal")
+            pins.append("review-commits/1")
     return digest(encode(pins))
 
 
@@ -264,19 +269,42 @@ def run(host, steps):
 class OperatorHost(session_host.Host):
     """Only the kit's explicit local operator can prepare a Git working folder."""
 
+    @contextmanager
+    def _branches(self):
+        sys.path.insert(0, str(KIT / "examples/whitewh"))
+        try:
+            import branches
+        finally:
+            sys.path.pop(0)
+        try:
+            yield branches
+        except branches.control.Refused as error:
+            raise Refused(str(error)) from None
+
     def _send(self, row, machine, slot):
         if self._has("whitewh_branches"):
-            sys.path.insert(0, str(KIT / "examples/whitewh"))
-            try:
-                import branches
-            finally:
-                sys.path.pop(0)
-            try:
+            with self._branches() as branches:
                 if not branches.prepare(self, row, machine, slot):
                     return
-            except branches.control.Refused as error:
-                raise Refused(str(error)) from None
         super()._send(row, machine, slot)
+
+    def _record(self, row, state, **values):
+        if (state == "confirmed" and values.get("result") == 1
+                and row["id"].startswith("work-") and self._has("whitewh_commits")):
+            with self._branches() as branches:
+                branches.capture(self, row)
+        super()._record(row, state, **values)
+
+    def report_commits(self):
+        if self._has("whitewh_commits"):
+            with self._branches() as branches:
+                branches.inform(self)
+
+    def step(self):
+        # A confirmed result becomes visible to the scheduler only after
+        # its frozen Git evidence is in the guest's own checkpoint.
+        self.report_commits()
+        return super().step()
 
 
 class WatchHost(OperatorHost):
@@ -465,9 +493,11 @@ def execute(args, *, before_pump=None):
             host.enroll()
             return status(host)
         if action == "run":
+            host.report_commits()
             return run(host, args.steps)
         if action == "watch":
             host.store_pin, host.program_pin = pin, row[1]
+            host.report_commits()
             return watch(host, end, args.until_done, before_pump)
         return display(host, args)
 

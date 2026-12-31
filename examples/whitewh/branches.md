@@ -37,8 +37,8 @@ python3 -IB "$branches" status --operator "$OPERATOR"
 4. [Assign tasks and start the team](control.md#draft-approve-and-run).
    Keep assignments fixed if the task depends on a particular checkout.
    Tell authors to commit their work on the selected branch. Give
-   reviewers, testers and the Lead its full name and require them to
-   inspect the exact commit. **Review**, **Test** and **Lead** do not
+   reviewers, testers and the Lead its full name or use the automatic
+   commit handoff below. **Review**, **Test** and **Lead** do not
    switch branches. Their sessions can be on a different task's branch.
    Use [measured builds](runner.md) for a pinned commit.
 
@@ -49,6 +49,49 @@ task requires the tip recorded when the worker left it. A different worker
 has its own namespace. There is no automatic commit, copy, push or branch
 deletion. The [shared-file baseline](auto.md#separate-a-shared-task-from-pre-existing-edits)
 requires a fixed checkout.
+
+## Pin the commit for review
+
+For code tasks, add `--pin-reviews` to **both** the plan and enable
+commands above. For example, before the original plan command run
+`policy+=(--pin-reviews)`. Review `pinReviews: true`, the worker slots
+and the base in the proposed scope. Only Work on these slots requires
+a commit. Keep the assignments fixed or select all possible authors.
+No additional confirmation is needed between tasks.
+
+* Ask the author to commit the change before reporting success. Example
+  for Work and its checks: "Author commits the fix to sum.c. Expect 42."
+  Authorize Git writes only in the dedicated test worktree. Give all
+  checkers access to the same objects. The operator does not transfer them.
+* On the first verified successful Work receipt the operator records the
+  clean task branch tip before releasing the result to the scheduler.
+  The agent returns an integer. The commit comes from the operator's
+  observation at that point. Keep sole use of the checkout through capture.
+* Review, Test, Lead and self-Verify receive the full base and head IDs
+  for that attempt. They can inspect `git diff BASE..HEAD` after the author
+  moves on to another branch. This identifies the requested version.
+  A positive agent verdict alone cannot prove the objects were inspected.
+* The task card shows the range. `branches.py status` includes the work
+  request, slot, attempt, base, head and guest acknowledgement in
+  `commits`. A restart recovers this same record. A lost notification
+  gets a new identity only if the previous one was refused and the
+  installed program confirms there is no committed decision.
+* Use that exact head and repository for [Build](runner.md). Affected
+  suites need the approved base. A changed head or working file overlay
+  is refused. Keep the measured checkout on that commit through the run.
+  A [Land](publication.md) step still needs a free destination ref and a
+  direct child or verified two-parent candidate. On correction, prepare
+  that history before reporting the new Work result.
+
+**No verified commit** holds the attempt when the checkout is dirty,
+history cannot be verified or the tree is unchanged from the base or
+an earlier submitted attempt. Inspect the work before authorizing a new
+attempt. Checks need room for two full IDs. If the check text exceeds
+the program's byte limit, the operator refuses Work before delivery.
+Look for `branch_commit_text_limit` in the audit. Shorten the request
+or prepare a [plan with details](new-team.md) for a new installation.
+Shared-folder tasks and ordinary branch switching keep their original
+behavior without this option.
 
 ## Keep sole use of the checkout
 

@@ -30,8 +30,8 @@ def _checked(fn):
             return fn(*args, **kwargs)
         except control.Refused as error:
             raise ReviewError(str(error)) from None
-        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-            raise ReviewError("invalid_slot_checkout") from error
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+            raise ReviewError("invalid_slot_checkout") from None
     return checked
 
 
@@ -233,6 +233,27 @@ def verify_landing(folder: Path, *, pin: dict, home_ref: str, base_ref: str, bas
     _safe_config(folder, common)
     _clean(folder, _entries(folder, head, True))
     return dict(branch=target, head=head)
+
+
+@_checked
+def review_commit(folder: Path, *, pin: dict, home_ref: str, base_ref: str, base_head: str,
+                  allowed: list[str], target: str) -> str:
+    """Return the exact clean task tip for review without refreshing the index or switching."""
+    state = _state(folder, home_ref, base_ref, base_head, allowed)
+    actual, branch, head, common = state
+    _require(control.encode(actual) == control.encode(pin), "changed_slot")
+    _require(target in allowed and branch == target, "wrong_task_branch")
+    _require(head != base_head, "missing_task_commit")
+    _safe_config(folder, common)
+    _clean(folder, _entries(folder, head, True))
+    # The checkout check rejects shallow history, grafts and replacements.
+    # Require Git to follow the actual commit objects even with a cached graph.
+    try:
+        git(folder, "-c", "core.commitGraph=false", "merge-base", "--is-ancestor", base_head, head, limit=0)
+    except ReviewError:
+        raise ReviewError("unverified_task_ancestry") from None
+    _require(_state(folder, home_ref, base_ref, base_head, allowed) == state, "changed_task_commit")
+    return head
 
 
 @_checked

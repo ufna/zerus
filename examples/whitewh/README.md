@@ -31,6 +31,7 @@ switching or native workflow canvas.
 | Urgent intake from a health monitor | [Delegate one action](operator.md#give-a-monitor-one-urgent-action) |
 | Worktrees, branches and a local release queue | [Prepare working folders](operator.md#separate-work-areas) |
 | Give one worker several independent branches | [Approve per-task switching](branches.md) |
+| Have every check inspect the same commit | [Pin a Git range for review](branches.md#pin-the-commit-for-review) |
 | Alert the Lead once when a member reaches a time budget | [Choose manual or automatic notification](budget.md) |
 | Run a real build and selected or full suites | [Review a recipe and its inputs](runner.md) |
 | Prepare a working folder for each member | [Review a batch of linked checkouts](checkouts.md) |
@@ -170,7 +171,8 @@ task retains its output label through acceptance. Pausing the team still
 prevents dispatch. The first wait or member option upgrades the team's
 checkpoint to at least 401 or 402. Using sub-teams, path lists or
 delegated corrections raises it to 501 or 502, standby to 601 or 602,
-and automatic budget notices to 701 or 702. Earlier programs cannot
+automatic budget notices to 701 or 702 and Git review evidence to
+801 or 802. Earlier programs cannot
 read a newer checkpoint. Keep the matching kit for operation and recovery.
 
 To see decisions across several private source installations, use the

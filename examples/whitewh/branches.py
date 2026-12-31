@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import sys
 import time
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import branch_git
     import control
+    import whitewh
     from control import canonical, digest, encode, require
     from integration import ReviewError, git, source, tracked
 finally:
@@ -27,6 +29,8 @@ def parse(argv):
         if name in ("plan", "enable"):
             command.add_argument("--batch", required=True)
             command.add_argument("--slot", type=int, action="append", required=True)
+            command.add_argument("--pin-reviews", action="store_true",
+                                 help="Require a new clean commit for successful Work on the selected slots")
         if name in ("enable", "confirm"):
             command.add_argument("--scope", required=True)
         if name == "confirm":
@@ -70,6 +74,8 @@ def proposal(host, args):
     grant = dict(api=1, operator=str(host.root), generation=host.generation, sessionScope=saved["scope_sha"],
                  batch=record["scopeSha256"], program=sha, expires=expires, base=detail["base"],
                  head=detail["source"]["head"], slots={})
+    if args.pin_reviews:
+        grant["pinReviews"] = True
     targets = list(host.targets.values())
     require(len(targets) == len(ready["pins"]) == len(detail["areas"]) and len(set(args.slot)) == len(args.slot)
             and all(1 < seat < len(targets) for seat in args.slot), "invalid_worker")
@@ -113,6 +119,11 @@ def enable(host, plan, expected):
         host.db.execute("""CREATE TABLE whitewh_switch(
             seq INTEGER PRIMARY KEY, effect TEXT UNIQUE, seat TEXT, task INTEGER,
             previous TEXT, previous_head TEXT, branch TEXT, head TEXT, stamp INTEGER, confirmed INTEGER)""")
+        if plan["scope"].get("pinReviews"):
+            host.db.execute("""CREATE TABLE whitewh_commits(
+                work TEXT PRIMARY KEY, slot INTEGER NOT NULL, task INTEGER NOT NULL, attempt INTEGER NOT NULL,
+                base TEXT NOT NULL, head TEXT, notice TEXT UNIQUE NOT NULL, applied INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(task,attempt))""")
         new = control.binding(host, row["cli"], row["cli_sha"], row["scope_sha"])
         host.db.execute("UPDATE whitewh_control SET binding=? WHERE generation=?", (new, host.generation))
     return dict(status="enabled", scopeSha256=expected)
@@ -134,8 +145,14 @@ def history(host):
     # The session approval permits at most 128 operations in total.
     rows = host.db.execute("SELECT * FROM whitewh_switch ORDER BY seq LIMIT 129").fetchall()
     require(len(rows) <= 128, "invalid_history")
-    return dict(status="unknown" if any(r["confirmed"] is None for r in rows) else host._status(),
-                scopeSha256=digest(raw), switches=[dict(row) for row in rows])
+    result = dict(status="unknown" if any(r["confirmed"] is None for r in rows) else host._status(),
+                  scopeSha256=digest(raw), switches=[dict(row) for row in rows])
+    if json.loads(raw).get("pinReviews"):
+        commits = host.db.execute("""SELECT work,slot,task,attempt,base,head,applied
+                                     FROM whitewh_commits ORDER BY rowid LIMIT 129""").fetchall()
+        require(len(commits) <= 128, "invalid_history")
+        result["commits"] = [dict(row) for row in commits]
+    return result
 
 
 def confirm(host, args):
@@ -197,7 +214,7 @@ def _idle(host, row, machine, slot):
     return True
 
 
-def _work(host, row, seat):
+def _work(host, row, seat, *, review_base=None):
     # The guest owns the workflow. Match its durable reservation to the
     # operator's opaque effect instead of interpreting any task text.
     path = host.state_dir / "checkpoint"
@@ -219,7 +236,93 @@ def _work(host, row, seat):
         require(data["owner"] == int(seat) and data["state"] == "running" and data["run"] == row["id"]
                 and data["ordinal"] == run["ordinal"] and data["n"] == task, "changed_assignment")
         require("baseline" not in data, "shared_baseline_requires_fixed_branch")
+        if review_base and run["kind"] == "work":
+            program = host.db.execute("SELECT program FROM installation").fetchone()[0]
+            team = source.checked_team(db, program)
+            n = len(review_base)
+            if not whitewh.commit_prompt_fits(data, "1" * n, "2" * n,
+                                             max_bytes=host.text_bytes(program), catalog=team["catalog"]):
+                # No Git, expect, send or first-turn admission has occurred.
+                # Refuse just this request so unrelated work can still run.
+                require(row["state"] == "reserved" and row["wire"] is None, "changed_reservation")
+                host._record(row, "refused", problem="branch_commit_text_limit")
+                return False
         return task
+
+
+def capture(host, row):
+    """Freeze the first observed task tip before publishing the owner's Work result."""
+    grant = policy(host)
+    seat = str(list(host.targets).index(row["target"]) + 1)
+    if not grant.get("pinReviews") or seat not in grant["slots"]:
+        return
+    work = row["id"]
+    if host.db.execute("SELECT 1 FROM whitewh_commits WHERE work=?", (work,)).fetchone():
+        # A previous operator died before publishing the same owner receipt.
+        return
+    task = _work(host, row, seat)
+    match = re.fullmatch(r"work-([1-9][0-9]*)-([1-9][0-9]*)(?:-resume)?", work)
+    require(match and task == int(match[1]), "wrong_reservation")
+    area = grant["slots"][seat]
+    folder = Path(area["folder"])
+    branch = f"{area['home']}-task-{task}"
+    switch = host.db.execute("SELECT branch,confirmed FROM whitewh_switch WHERE seat=? ORDER BY seq DESC LIMIT 1",
+                             (seat,)).fetchone()
+    require(switch and switch["confirmed"] and switch["branch"] == branch, "wrong_task_branch")
+    base = grant["head"]
+    try:
+        head = branch_git.review_commit(folder, pin=area["pin"], target=branch, **options(grant, area))
+        # An empty commit or an amended message cannot answer a returned review.
+        prior = host.db.execute("SELECT head FROM whitewh_commits WHERE task=? AND head IS NOT NULL", (task,))
+        previous = [base, *(p[0] for p in prior)]
+        trees = git(folder, "rev-parse", head + "^{tree}", *(p + "^{tree}" for p in previous)).splitlines()
+        if len(trees) != 1 + len(previous) or trees[0] in trees[1:]:
+            head = None
+    except ReviewError:
+        # Work still received a real answer. Hold the attempt, without
+        # attaching whatever another look at this checkout might yield.
+        head = None
+    with host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        require(policy(host) == grant, "changed_policy")
+        host.db.execute("""INSERT INTO whitewh_commits(work,slot,task,attempt,base,head,notice)
+                           VALUES(?,?,?,?,?,?,?)""",
+                        (work, int(seat), task, int(match[2]), base, head, secrets.token_hex(16)))
+
+
+def inform(host):
+    """Publish evidence through the normal, idempotent operator input channel."""
+    rows = host.db.execute("""SELECT c.* FROM whitewh_commits c JOIN effects e ON c.work=e.id
+                              WHERE e.state='confirmed' AND e.result=1 AND c.applied=0
+                              ORDER BY c.rowid LIMIT 128""").fetchall()
+    for row in rows:
+        scope = f"{row['base']} {row['head']}" if row["head"] else "missing"
+        value = f"commit {row['work']} {scope}"
+        status = host.notify(row["notice"], value)
+        if status == {"status": "refused"}:
+            # A crash before the guest saw its input leaves a terminal refusal
+            # on outcome lookup. Only proven absence allows a fresh notice.
+            with host._lock(seconds=1):
+                previous = host.db.execute("""SELECT guest FROM notifications WHERE request=? AND
+                                              activation=? AND digest=? AND status='refused'""",
+                                           (row["notice"], host.generation, digest(value.encode()))).fetchone()
+                require(previous, "inspect_commit_notice")
+                # Outcome uses the same exclusive state lock as Host.notify.
+                with host._worker() as worker:
+                    outcome = worker.invoke(host, "outcome", {"request": previous[0]})
+                require(outcome == {"status": "absent"}, "inspect_commit_notice")
+                with host.db:
+                    host.db.execute("BEGIN IMMEDIATE")
+                    operator(host)
+                    notice = secrets.token_hex(16)
+                    updated = host.db.execute("""UPDATE whitewh_commits SET notice=?
+                                                WHERE work=? AND notice=? AND applied=0""",
+                                              (notice, row["work"], row["notice"]))
+                    require(updated.rowcount == 1, "changed_commit_notice")
+            status = host.notify(notice, value)
+        require(status == {"status": "applied"}, "inspect_commit_notice")
+        with host.db:
+            host.db.execute("UPDATE whitewh_commits SET applied=1 WHERE work=?", (row["work"],))
 
 
 def prepare(host, row, machine, slot):
@@ -230,7 +333,9 @@ def prepare(host, row, machine, slot):
     seat = str(list(host.targets).index(row["target"]) + 1)
     if seat not in grant["slots"]:
         return True
-    task = _work(host, row, seat)
+    task = _work(host, row, seat, review_base=grant["head"] if grant.get("pinReviews") else None)
+    if task is False:
+        return False
     if task is None:
         return True
     area = grant["slots"][seat]

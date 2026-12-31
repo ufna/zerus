@@ -145,7 +145,7 @@ def reader(path):
 
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702):
+    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702, 801, 802):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
@@ -871,6 +871,17 @@ def wake_tasks(p):
                 release_wait(p, task, "met")
 
 
+def work_id(task):
+    suffix = "-resume" if task.get("continuation") == "work" else ""
+    return f"work-{task['n']}-{task['ordinal']}{suffix}"
+
+
+def valid_range(base, head):
+    return (base != head and all(isinstance(oid, str) and len(oid) in (40, 64)
+                                 and oid.strip("0") and re.fullmatch("[0-9a-f]+", oid)
+                                 for oid in (base, head)) and len(base) == len(head))
+
+
 def prompt(task, kind, *, max_bytes=MESSAGE_BYTES):
     criteria = " Require " + task["criteria"] + "." if task["criteria"] else ""
     details = " Details. " + task["details"] + "." if "details" in task else ""
@@ -887,6 +898,15 @@ def prompt(task, kind, *, max_bytes=MESSAGE_BYTES):
         instruction = f"No edits. Summarize {group}."
     elif "parent" in task and kind == "lead" and not prior:
         instruction = f"Read only. Decide for #{task['parent']}."
+    if kind != "work" and "commit" in task:
+        pin = task["commit"]
+        require(pin["work"] == work_id(task) and valid_range(pin["base"], pin["head"]))
+        verb = {"review": "Inspect", "test": "Test", "lead": "Judge", "verify": "Verify"}[kind]
+        instruction = f"No edits. {verb} only Git objects {pin['base']}..{pin['head']}."
+        if prior and prior["attempt"] == task["ordinal"]:
+            instruction += f" Scope {prior['outputs']}. Preserve prior edits in {prior['prior']}."
+        elif "parent" in task and kind == "lead":
+            instruction += f" Decide for #{task['parent']}."
     findings = "" if kind == "work" else ", 3 gaps, 4 tests, 5 scope"
     if "may_wait" in task:
         findings += ", 6 wait for " + describe_wait(task["may_wait"])
@@ -896,6 +916,27 @@ def prompt(task, kind, *, max_bytes=MESSAGE_BYTES):
             f"{criteria}{details}{note} Report 1 pass, 0 fail, 2 blocked{findings}.")
     require(len(text.encode()) <= max_bytes)
     return text
+
+
+def commit_prompt_fits(task, base, head, *, max_bytes=MESSAGE_BYTES, catalog=CATALOG):
+    """Preflight every check for the installed pipeline without changing Work."""
+    if not valid_range(base, head) or task["pipeline"] not in catalog:
+        return False
+    candidate = dict(task, commit=dict(work=work_id(task), base=base, head=head))
+    # The Work result consumes its own wait option before a check can start.
+    candidate.pop("may_wait", None)
+    try:
+        for kind in catalog[task["pipeline"]]:
+            if kind not in GATES:
+                prompt(candidate, kind, max_bytes=max_bytes)
+    except Invalid:
+        return False
+    return True
+
+
+def clear_commit(task):
+    task.pop("commit", None)
+    task.pop("commit_missing", None)
 
 
 def end_run(p, run, state, result, evidence=None):
@@ -914,6 +955,7 @@ def finish(p, task, state, reason):
 
 def retry(task, note):
     require(len(note.encode()) <= 32)
+    clear_commit(task)
     if task.pop("baseline", None):
         task["renew_baseline"] = True
     task.pop("continuation", None)
@@ -925,6 +967,10 @@ def advance(p, run, result):
     require(task["ordinal"] == run["ordinal"] and task["run"] == run["id"])
     kind = run["kind"]
     if result == 1:
+        if kind == "work" and "commit_missing" in task:
+            require(task["commit_missing"] == run["id"] and "commit" not in task)
+            finish(p, task, "held", "No verified commit")
+            return
         task["index"] += 1
         if task["index"] == len(p.stages(task)):
             finish(p, task, "accepted", "")
@@ -1053,6 +1099,7 @@ def use_standby(p, task, run, reason, submitted_directly):
         retry(task, "")
     else:
         return False
+    clear_commit(task)
     task.update(moved_from=task["owner"], moved_to=alternate, owner=alternate, standby_used=run["id"])
     task.pop("automatic_slot", None)
     return True
@@ -1088,6 +1135,8 @@ def settle(p, run, reply, *, submitted_directly=False):
             m["error"] = "Conflicting operator record for " + run["id"]
         if run["kind"] == "start" or reason == "session":
             m["unavailable"].append(slot)
+        if run["kind"] == "work":
+            clear_commit(task)
         if task and use_standby(p, task, run, reason, submitted_directly):
             return
         if task:
@@ -1121,6 +1170,9 @@ def settle(p, run, reply, *, submitted_directly=False):
         m["bound"].append(slot)
     if task:
         result = value if valid else -1
+        if run["kind"] == "work" and result != 1:
+            # A member wait can resume Work in this same attempt.
+            clear_commit(task)
         if run["kind"] in CHECKS and slot in p.authors_to_exclude(task):
             # A pre-upgrade request is still reconciled exactly once. Its
             # receipt cannot stand as independent verification by its author.
@@ -1250,9 +1302,45 @@ def baseline(p, value):
     return "applied"
 
 
+def attest_commit(p, value):
+    """The operator verifies the objects and the durable pass before the guest polls it."""
+    match = re.fullmatch(r"commit (work-([1-9][0-9]?)-([1-9][0-9]?)(?:-resume)?) "
+                         r"(?:missing|([0-9a-f]{40,64}) ([0-9a-f]{40,64}))", value)
+    require(match)
+    key, number, ordinal, base, head = match.groups()
+    require(base is None or valid_range(base, head))
+    n, attempt = int(number), int(ordinal)
+    task, run = p.tasks.get(n), p.pending.get(key)
+    if (not task or not run or run["kind"] != "work" or run["state"] == "missing"
+            or run["task"] != n or run["ordinal"] != attempt or task["n"] != n
+            or task["ordinal"] != attempt or task["state"] != "running" or p.draft(task)
+            or task["index"] != 0 or task.get("run") != key or work_id(task) != key
+            or run["slot"] != task["owner"]):
+        return "stale"
+    slot = run["slot"]
+    session = p.meta["sessions"].get(str(slot))
+    if (not session or run["request"] != encode(dict(op="send", id=key, session=session, text=prompt(task, "work")))
+            or not p.db.execute("SELECT 1 FROM attempt WHERE task=? AND ordinal=? AND slot=? "
+                                "AND state='running' AND ended IS NULL", (n, attempt, slot)).fetchone()):
+        return "stale"
+    proof = (dict(commit_missing=key) if base is None
+             else dict(commit=dict(base=base, head=head, work=key)))
+    if "commit" in task or "commit_missing" in task:
+        existing = {k: task[k] for k in ("commit", "commit_missing") if k in task}
+        return "applied" if existing == proof else "stale"
+    require(base is None or commit_prompt_fits(task, base, head, catalog=p.meta["catalog"]))
+    version = checkpoint_version(p.db)
+    if version < 800:
+        p.db.execute(f"PRAGMA user_version={800 + version % 100}")
+    task.update(proof)
+    return "applied"
+
+
 def attest(p, event):
     value = event.get("value")
     require(isinstance(value, str))
+    if value.startswith("commit "):
+        return attest_commit(p, value)
     if value.startswith("condition "):
         match = re.fullmatch("condition ([0-9a-f]{32}) ([1-9][0-9]{0,11}) (met|failed)", value)
         require(match)
@@ -2310,6 +2398,9 @@ def full_task(ui):
     if "details" in t:
         ui.full_text("Details", t["details"])
     ui.row("Depends on", numbers(t["deps"]))
+    if "commit" in t:
+        pin = t["commit"]
+        ui.row(f"Git range / {pin['work']}", f"Base {pin['base']}  /  Head {pin['head']}")
     ui.row("Pipeline", t["pipeline"] + "  /  " + flow(p.stages(t)[1:])
            + ("  /  Lead may request one extra correction" if t.get("escalate") else "")
            + (f"  /  Standby slot {t['standby']}" if "standby" in t else ""))
@@ -2405,10 +2496,10 @@ def full_task(ui):
             m["preview"] = dict(index=0, ordinal=1, state="ready")
             p.goto("preview")
         ui.action("preview", "Preview workflow", preview)
-    # Prefer the exact instruction, wait and decision over optional hints.
+    # Keep the complete brief, dependencies, Git range, wait and decision.
     # Role and member controls remain reachable from Task settings.
     rows = ui.view["rows"]
-    for label in ("Catalog", "Roles", "Worker choice"):
+    for label in ("Catalog", "Roles", "Worker choice", "Priority", "Free mode", f"Urgent phase {t['phase']}"):
         if len(rows) > 12:
             rows[:] = [row for row in rows if row["label"] != label]
     ui.home()

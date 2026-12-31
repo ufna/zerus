@@ -52,6 +52,26 @@ class Queue(unittest.TestCase):
     def kinds(self):
         return {r["kind"]: r for r in attention.report(self.inputs)["rows"]}
 
+    def test_pinned_checkpoint_preserves_gate_read_without_exporting_objects(self):
+        self.click("add", PRIVATE)
+        self.team.use(1, "solo")
+        self.click("approve")
+        self.team.until(lambda r: "work-1-1" in r["pending"])
+        base, head = "a" * 40, "b" * 40
+        notice = dict(request=test_whitewh.token(), value=f"commit work-1-1 {base} {head}")
+        self.assertEqual(whitewh.notify(self.team.path, notice), {"status": "applied"})
+        self.team.state("waiting")
+        for version in (801, 802):
+            if version == 802:
+                whitewh.migrate(self.team.path, {"from": 1, "to": 2})
+            self.assertEqual(self.team.sql("PRAGMA user_version"), [(version,)])
+            before = self.team.path.read_bytes()
+            report = attention.report(self.inputs)
+            self.assertEqual([(r["kind"], r["task"]) for r in report["rows"]], [("decide", 1)])
+            self.assertEqual(self.team.path.read_bytes(), before)
+            for value in (base, head, PRIVATE):
+                self.assertNotIn(value, json.dumps(report))
+
     def test_owner_does_not_get_a_retry_action_while_a_delegated_correction_is_in_flight(self):
         self.click("add", PRIVATE)
         self.click("open", "1")
