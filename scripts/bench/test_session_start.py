@@ -6,12 +6,40 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 
 bench = runpy.run_path(str(Path(__file__).with_name("session-start.py")))
 
 
 class SessionStart(unittest.TestCase):
+    def test_only_absent_timing_is_optional(self):
+        observe = bench["service_observation"]
+        reports = Mock()
+        reports.get.side_effect = bench["Empty"]
+        with self.assertRaisesRegex(RuntimeError, "Missing Watch launch delta"):
+            observe(reports, 1, 0, False)
+        self.assertEqual(observe(reports, 1, 0, True), {"missing_watch_delta": True})
+        reports.get.side_effect = None
+        reports.get.return_value = dict(queue_us=1, write_us=1, end_us=4000, launch=1)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected launch delta"):
+            observe(reports, 1, 0, True)
+
+    def test_only_the_initial_agent_event_waits(self):
+        delay = bench["delay_first_event"]
+        script = 'event("SessionStart")\nfor line in sys.stdin:\n    event("SessionStart")\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "boot-delay-ms").write_text("250")
+            observed = []
+            from types import SimpleNamespace
+            exec(delay(script), dict(home=root, sys=SimpleNamespace(stdin=["again"]),
+                                     time=SimpleNamespace(sleep=observed.append), event=observed.append))
+            self.assertEqual(observed, [0.25, "SessionStart", "SessionStart"])
+        for invalid in ("", script + script):
+            with self.assertRaises(RuntimeError):
+                delay(invalid)
+
     def test_journal_hint_matches_only_the_new_session(self):
         hint = bench["journal_hint"]
         with contextlib.closing(sqlite3.connect(":memory:")) as db:

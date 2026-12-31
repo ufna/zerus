@@ -53,6 +53,96 @@ fn launch(fixture: &mut Fixture) -> Value {
     row
 }
 
+fn unconfirmed(row: &Value) -> Value {
+    let mut starting = row.clone();
+    starting["conversation_id"] = Value::Null;
+    starting["phase"] = json!("unknown");
+    starting["activity"] = json!("unknown");
+    starting
+}
+
+fn await_launch(fixture: &mut Fixture, starting: &Value) {
+    write(fixture, starting);
+    fixture.stage_next_point();
+    let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+    assert!(step.continuing && !step.complete && step.started.is_none());
+}
+
+#[test]
+fn slow_launch_keeps_absence_then_unknown_history_without_projecting_a_live_or_saved_row() {
+    let mut fixture = Fixture::new(0);
+    fixture.publish(0);
+    let cut = fixture.reader().active_cut().unwrap().unwrap();
+    let mut row = launch(&mut fixture);
+    let starting = unconfirmed(&row);
+    await_launch(&mut fixture, &starting);
+    let pending = fixture.publish_point(&cut);
+    let reader = fixture.reader();
+    let old = pages::Cursor::after_cut(&cut, "");
+    assert!(reader.page_limit(Some(&old), 1).unwrap().rows.is_empty());
+    let page = reader.page_limit(None, 1).unwrap();
+    let record = &page.rows[0].1["record"];
+    assert_eq!(record["phase"], "unknown");
+    assert_eq!(record["_listing"]["live_public"], false);
+    assert!(!watch_source::original_launch(&launches::folder_in(&fixture.state),
+        uuid::Uuid::parse_str(string(record, "session_id")).unwrap(), record));
+    drop(reader);
+    let applied = WatchCut::observe(&fixture.state).unwrap();
+    let walking = WatchWalk::start(&fixture.state, WatchAdmission::Initial).unwrap();
+    row["conversation_state"] = json!("active");
+    row["active_tools"] = json!({});
+    row["subagents"] = json!({});
+    row["main_done"] = json!(true);
+    write(&fixture, &row);
+    fixture.publish_point(&pending);
+    assert!(matches!(applied.saved_change(&fixture.state).unwrap(), watch::SavedChange::Rebuild));
+    let Err(error) = walking.finish(&fixture.state) else { panic!("pre-conversation walk accepted") };
+    assert!(publication_pending(&error));
+    let reader = fixture.reader();
+    let prior = reader.page_limit(Some(&pages::Cursor::after_cut(&pending, "")), 1).unwrap();
+    assert_eq!(prior.rows[0].1["record"]["phase"], "unknown");
+    let ready = reader.page_limit(None, 1).unwrap();
+    assert_eq!(ready.rows[0].1["record"]["conversation_id"], row["conversation_id"]);
+}
+
+#[test]
+fn slow_launch_rejects_unproven_start_and_conflicting_first_event() {
+    for case in ["unpinned", "approval", "missing", "pin", "duplicate", "moved", "history", "mixed"] {
+        let mut fixture = Fixture::new(1);
+        fixture.publish(0);
+        let cut = fixture.reader().active_cut().unwrap().unwrap();
+        let first = fixture.names.first().unwrap().clone();
+        let mut row = launch(&mut fixture);
+        let mut starting = unconfirmed(&row);
+        if case == "unpinned" { starting[pins::FIELD] = Value::Null; }
+        if case == "approval" { starting["pending_approval"] = json!({}); }
+        await_launch(&mut fixture, &starting);
+        if !matches!(case, "unpinned" | "approval") {
+            fixture.publish_point(&cut);
+            match case {
+                "missing" => fs::remove_file(launches::folder_in(&fixture.state)
+                    .join(format!("{}.json", string(&row, "launch_id")))).unwrap(),
+                "pin" => row[pins::FIELD]["boot"] = json!("another-boot"),
+                "duplicate" => {
+                    let other: Value = serde_json::from_slice(&fs::read(fixture.binding(&first)).unwrap()).unwrap();
+                    row["conversation_id"] = other["conversation_id"].clone();
+                }
+                "moved" => row["pane"] = json!("%9"),
+                "mixed" => fixture.replace_prompt(&first, "concurrent edit"),
+                _ => (),
+            }
+            write(&fixture, &row);
+            if case == "history" {
+                let writer = Store::open(&fixture.state).unwrap();
+                writer.db.execute("DELETE FROM source_changes", []).unwrap();
+            }
+        }
+        fixture.stage_next_point();
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(matches!(step.started, Some(accounting::Started::Clone(_))), "{case}: {step:?}");
+    }
+}
+
 #[test]
 fn launch_coalesces_startup_and_keeps_the_exact_predecessor_until_the_first_update() {
     let mut fixture = Fixture::new(8);
@@ -158,6 +248,43 @@ fn launches_charge_the_ordinary_listing_roster_limit_and_renew_the_active_proof(
 }
 
 #[test]
+fn late_launch_receipt_gets_one_fresh_admission_without_discarding_other_writes() {
+    for case in ["arrived", "absent", "changed", "another"] {
+        let mut fixture = Fixture::new(1);
+        fixture.publish(0);
+        let cut = fixture.reader().active_cut().unwrap().unwrap();
+        let first = fixture.names.first().unwrap().clone();
+        let row = launch(&mut fixture);
+        let path = launches::folder_in(&fixture.state).join(format!("{}.json", string(&row, "launch_id")));
+        let receipt = fs::read_to_string(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        write(&fixture, &row);
+        fixture.stage_next_point();
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(step.continuing && !step.complete && step.started.is_none());
+        assert_eq!(fixture.reader().active_cut().unwrap().unwrap(), cut);
+        if case != "absent" {
+            storage::atomic(&path, &receipt).unwrap();
+        }
+        if case == "arrived" {
+            fixture.publish_point(&cut);
+            continue;
+        }
+        if case == "changed" {
+            let mut changed = row.clone();
+            changed["launch_id"] = json!(uuid::Uuid::new_v4());
+            write(&fixture, &changed);
+        }
+        if case == "another" {
+            fixture.replace_prompt(&first, "concurrent edit");
+        }
+        fixture.stage_next_point();
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(matches!(step.started, Some(accounting::Started::Clone(_))), "{case}: {step:?}");
+    }
+}
+
+#[test]
 fn launch_without_complete_identity_membership_or_writer_proof_reconciles() {
     for case in ["pin", "receipt", "duplicate", "tombstone", "unsettled", "journal", "projection", "seed", "mixed"] {
         let mut fixture = Fixture::new(3);
@@ -168,7 +295,12 @@ fn launch_without_complete_identity_membership_or_writer_proof_reconciles() {
         let key = Key::at(&fixture.state, &path).unwrap();
         match case {
             "pin" => row[pins::FIELD] = Value::Null,
-            "receipt" => row["launch_id"] = json!(uuid::Uuid::new_v4()),
+            "receipt" => {
+                let path = launches::folder_in(&fixture.state).join(format!("{}.json", string(&row, "launch_id")));
+                let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                receipt["initial_run_id"] = json!(uuid::Uuid::new_v4());
+                storage::atomic(&path, &receipt.to_string()).unwrap();
+            }
             "duplicate" => {
                 let old: Value = serde_json::from_slice(&fs::read(fixture.binding(&first)).unwrap()).unwrap();
                 row["conversation_id"] = old["conversation_id"].clone();

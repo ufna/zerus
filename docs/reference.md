@@ -13257,9 +13257,11 @@ on the next pulse. A delivered identity needs no second lookup.
 
 Sometimes the receipt arrives first. If the ordinary scan sees more
 launch files, Watch checks the journal at 40 ms intervals while waiting
-for the scheduled listing. It stops on the first candidate batch, a read
-error or the next normal pulse. It skips checks within 20 ms of a listing
-or row refresh. Each check reads the data version and, only if different
+for the scheduled listing. An ordinary pulse can fall between the receipt
+and the first event. A check survives that pulse but ends on the first
+candidate batch, a read error or 750 ms after the observed increase.
+Empty checks never extend the window. Watch reserves 20 ms before a
+listing, row refresh or the end of the window. Each check reads the data version and, only if different
 from the ordinary poll, at most 128 recent names past the cursor. The
 ordinary pulse still processes the entire interval, including Activity
 and Git invalidations. File counts are hints only. Removal and creation
@@ -13549,8 +13551,29 @@ share 512 KiB of the next slice's input budget. A second key or a
 third binding event ends the wait. macOS uses the native idle wait. A
 macOS delivery retry can be the first opportunity to read the new
 binding. This still permits one launch wait if there is no staged
-certificate. A second unknown observation takes ordinary repair.
-See the [presence and launch trials](benchmarks/2026-12-30-presence-launch.md).
+certificate.
+
+After this wait a single unconfirmed launch with an original child and
+supervisor pin can enter the index as unknown. The initial receipt must
+match the name, session, launch and run. The same absence, uniqueness,
+delivery and shared publication checks apply. The row remains ineligible
+for early live delivery. The first idle event can replace it in place
+only with the same pin and ownership, a unique conversation and a fresh
+receipt and writer proof. Changes to other fields outside initial activity
+and conversation metadata require ordinary repair. This transition
+invalidates in-flight Watch membership just like an insertion. The prior
+page still describes the unconfirmed row.
+
+If a new live binding arrives before the launching terminal client has
+written its receipt, the worker may release the writer gate for a single
+retry. It checks for file arrival at most eleven times over 275 ms. Directory
+noise and repeated hints for the same key count against the next drain
+budget. A second key or feed loss ends the wait. The worker drains and
+verifies the whole batch again without retaining any staged proof. A
+malformed or mismatched receipt
+never qualifies. Missing evidence after the retry requires ordinary repair.
+See the [presence and launch trials](benchmarks/2026-12-30-presence-launch.md)
+and [delayed first event checks](benchmarks/2026-12-31-slow-launch.md).
 
 The certified worker can also publish a single [direct saved binding
 edit](benchmarks/2026-12-30-saved-membership.md) in place. The file must

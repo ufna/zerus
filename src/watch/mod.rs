@@ -2679,7 +2679,7 @@ impl<'a> Watch<'a> {
     }
 
     fn pulse(&mut self, now: Instant) {
-        self.launches.end_checks();
+        self.launches.expire_checks(now);
         self.sample_metrics(now);
         // Leave the journal and directory cursors untouched while a worker
         // is reading. The next pulse coalesces all intervening changes.

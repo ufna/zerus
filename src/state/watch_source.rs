@@ -633,19 +633,26 @@ pub(crate) fn launched_rows(ids: &[uuid::Uuid]) -> Option<(Vec<Value>, u64)> {
 }
 
 pub(super) fn original_launch(folder: &Path, id: uuid::Uuid, row: &Value) -> bool {
+    !string(row, "conversation_id").is_empty() && initial_receipt(folder, id, row) == Some(true)
+}
+
+// A receipt binds the launch to the original run even before its first
+// conversation. Only original_launch can qualify a live Watch candidate.
+// None means the file has not arrived. Invalid evidence is a hard mismatch.
+pub(super) fn initial_receipt(folder: &Path, id: uuid::Uuid, row: &Value) -> Option<bool> {
     let launch = string(row, "launch_id");
     let run = string(row, "run_id");
     let valid = |s: &str| uuid::Uuid::parse_str(s).is_ok_and(|id| !id.is_nil() && id.to_string() == s);
     if id.is_nil() || id.to_string() != string(row, "session_id")
-        || !valid(launch) || !valid(run) || string(row, "conversation_id").is_empty()
+        || !valid(launch) || !valid(run)
     {
-        return false;
+        return Some(false);
     }
     let path = folder.join(format!("{launch}.json"));
-    let Ok(Some(bytes)) = labels::read_file(&path, 4096) else { return false };
-    let Ok(receipt) = serde_json::from_slice::<Value>(&bytes) else { return false };
-    receipt["initial_run_id"] == row["run_id"] && receipt["launch_id"] == row["launch_id"]
-        && receipt["session_id"] == row["session_id"] && receipt["name"] == row["name"]
+    let Ok(bytes) = labels::read_file(&path, 4096) else { return Some(false) };
+    let Ok(receipt) = serde_json::from_slice::<Value>(&bytes?) else { return Some(false) };
+    Some(receipt["initial_run_id"] == row["run_id"] && receipt["launch_id"] == row["launch_id"]
+        && receipt["session_id"] == row["session_id"] && receipt["name"] == row["name"])
 }
 
 #[cfg(test)]
