@@ -7,6 +7,11 @@ graph, order, review decisions and command receipts in private SQLite state.
 It uses only the [session operator](../../docs/provider-sessions.md) and
 [display callbacks](../../docs/provider-sdk.md#optional-methods).
 
+An owner with a paused built-in team can use the separate
+[handover tool](../team-handover/workroom.md) to review and lend
+eligible tasks to this module. The tool retains private history and
+translates the dependencies into Workroom task numbers.
+
 ## Check the example offline
 
 From the repository root run `python3 -IB -m unittest discover -s examples/workroom -v`.

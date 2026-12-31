@@ -1,5 +1,8 @@
 # Hand a reported task to an independent reviewer
 
+To preserve team history and give selected pending tasks to two workers
+and a reviewer, see [Workroom handover](workroom.md).
+
 For a scheduler that takes pending work and hands back a partial queue,
 see [the queue exercise](queue.md). To replace the worker on an active task,
 see [the replacement exercise](replacement.md). To change scheduling
