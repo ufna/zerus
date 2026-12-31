@@ -336,6 +336,21 @@ update.upgrade(host, sys.argv[4], sys.argv[5])
         self.send(h, "next")
         h.remove()
 
+    def test_resume_rechecks_every_owner_pin_before_the_first_revoke(self):
+        h = self.install()
+        self.send(h, "first")
+        self.assertEqual(update.upgrade(h, self.two, digest(self.two)), "pending")
+        previous = self.current.copy()
+        # A staged checkpoint cannot override a durable owner restriction.
+        with h.db:
+            h.db.execute("UPDATE owners SET pinned=1 WHERE machine=?", (self.b,))
+        with self.assertRaisesRegex(update.ProtocolError, "pinned"):
+            self.settle(self.reopen(), 1)
+        self.assertEqual(self.current, previous)
+        self.assertEqual(h._status(), "active")
+        self.assertEqual(update.cancel(h), "active")
+        self.assertTrue(h.active(h.generation))
+
     def test_cancel_damaged_rollback_preserves_prior_version_and_inflight_request(self):
         h = self.install()
         self.assertEqual(update.upgrade(h, self.two, digest(self.two)), "active")

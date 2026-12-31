@@ -1,0 +1,428 @@
+"use strict";
+// This file has no bridge. The only output is a local, human-reviewed JSON proposal.
+const $ = id => document.getElementById(id);
+const plan = JSON.parse($("data").textContent);
+const roles = plan.roles.map(r => r.label);
+const phases = plan.phases;
+const originals = plan.tasks;
+const drafts = phases.map((p, i) => p.state === "Draft" ? i + 1 : 0).filter(Boolean);
+let tasks = originals.slice();
+let current = (tasks.find(t => status(t) === "attention") || tasks.find(t => t.state === "Draft") || tasks[0])?.id;
+let zoom = 1, automatic = true, saved = true, bounds, criticalPath;
+const undo = [];
+const element = (parent, tag, content, cls) => {
+  const node = document.createElement(tag);
+  if (content !== undefined) node.textContent = content;
+  if (cls) node.className = cls;
+  parent.append(node);
+  return node;
+};
+const button = (parent, label, handler, cls) => {
+  const b = element(parent, "button", label, cls);
+  b.onclick = handler;
+  return b;
+};
+const style = (node, props) => Object.assign(node.style, props);
+const px = n => n + "px";
+const pressed = id => $(id).getAttribute("aria-pressed") === "true";
+function toggle(id, value = !pressed(id)) {
+  $(id).setAttribute("aria-pressed", String(value));
+}
+function status(t) {
+  if (t.state === "Accepted") return "accepted";
+  if (t.state === "Draft") return "draft";
+  if (/Held|Build review|Broker evidence|Your decision|missing|unknown/.test(t.state)) return "attention";
+  if (/Wait|Ready|Output/.test(t.state)) return "queued";
+  return "active";
+}
+function compute() {
+  const waves = new Map(), costs = new Map(), chains = new Map();
+  let end = 0, peak = 0;
+  // Match WhiteWh's phase order. A barrier contributes earlier tasks to
+  // scheduling but does not insert extra editable dependencies.
+  for (const t of tasks.slice().sort((a,b) => a.phase - b.phase || a.id - b.id)) {
+    const deps = phases[t.phase - 1].barrier ?
+      tasks.filter(p => p.phase < t.phase || t.deps.includes(p.id)).map(p => p.id) : t.deps;
+    const wave = 1 + Math.max(0, ...deps.map(n => waves.get(n)));
+    waves.set(t.id, wave);
+    peak = Math.max(peak, wave);
+    const prev = deps.reduce((best,n) => costs.get(n) > (costs.get(best) || 0) ? n : best, 0);
+    const cost = t.minutes + (costs.get(prev) || 0);
+    costs.set(t.id, cost);
+    chains.set(t.id, [...(chains.get(prev) || []), t.id]);
+    if (cost > (costs.get(end) || 0)) end = t.id;
+  }
+  return { waves, peak, duration: costs.get(end) || 0, chain: chains.get(end) || [] };
+}
+const content = t => t ? { title: t.title, deps: t.deps, minutes: t.minutes } : null;
+const changed = t => JSON.stringify(content(t)) !== JSON.stringify(content(originals[t.id - 1]));
+function proposal() {
+  const {generation, project, program, revision} = plan;
+  return { format: "whitewh.draft/1", generation, project, program, revision,
+    changes: tasks.filter(changed).map(t => ({ id: t.id, phase: t.phase,
+      before: content(originals[t.id - 1]), after: content(t) })) };
+}
+function drawSummary(analysis) {
+  $("snapshot").textContent = "Offline   /   Rev " + plan.revision;
+  $("team").textContent = plan.team + "   /   " + plan.state;
+  $("goal").textContent = plan.goal || "Team plan";
+  $("phases").replaceChildren();
+  phases.forEach((phase,i) => {
+    const tag = element($("phases"), "span");
+    element(tag,"b","P" + (i + 1));
+    tag.append(phase.name + "  /  " + phase.state);
+    if (i) tag.append(phase.barrier ? "  /  Barrier" : "  /  Parallel");
+  });
+  const done = tasks.filter(t => t.state === "Accepted").length;
+  $("metrics").replaceChildren();
+  const values = [["Accepted",done+" / "+tasks.length],["Returned",plan.returns],
+    ["Waves",analysis.peak],["Critical path",analysis.duration+" min"]];
+  values.forEach(([label,value],i) => {
+    const box = element($("metrics"),"div",undefined,"metric");
+    element(box,"small",label);
+    element(box,"strong",value);
+    if (!i) progress(box,done, tasks.length);
+    if (i===3) box.title = "Estimates including phase barriers. " + analysis.chain.map(n => "#"+n).join(" → ");
+  });
+}
+function progress(parent,value,total) {
+  const bar = element(parent,"div",undefined,"track");
+  element(bar,"i").style.width = (100 * value / Math.max(1,total)) + "%";
+}
+function select(n, reveal = false) {
+  const keyboard = document.activeElement?.classList.contains("card");
+  current = n;
+  graph();
+  inspect();
+  if (keyboard) $("task-"+n)?.focus({preventScroll:true});
+  if (reveal) $("task-"+n)?.scrollIntoView({block:"nearest",inline:"center"});
+}
+function update(task) {
+  undo.push(tasks);
+  if (undo.length > 64) undo.shift();
+  tasks = tasks.slice();
+  tasks[task.id-1] = task;
+  current = task.id;
+  saved = false;
+  render();
+  $("task-"+current)?.scrollIntoView({block:"nearest",inline:"nearest"});
+}
+function graph() {
+  const {waves, peak, chain} = criticalPath;
+  const nodes = $("nodes"), svg = $("edges");
+  nodes.replaceChildren();
+  svg.replaceChildren();
+  const width=184, height=106, pitch=244, left=118, top=51, gap=26;
+  const positions = new Map(), routes = [];
+  let y=top;
+  for (const role of roles) {
+    const members = tasks.filter(t => t.owner === role);
+    if (!members.length) continue;
+    const counts = new Map();
+    const row = element(nodes,"div",undefined,"lane");
+    const label = element(row,"div");
+    element(label,"small","Slot " + (roles.indexOf(role)+1));
+    element(label,"strong",role);
+    element(label,"small",members.reduce((sum,t) => sum + t.minutes,0) + " min");
+    for (const t of members) {
+      const col = waves.get(t.id)-1, level = counts.get(col) || 0;
+      counts.set(col,level+1);
+      positions.set(t.id, {x:left+col*pitch,y:y+gap+level*(height+16),level,col});
+    }
+    const size = Math.max(...counts.values())*(height+16)+gap*2-16;
+    style(row,{top:px(y),height:px(size)});
+    y += size;
+  }
+  bounds = { width:left + Math.max(1,peak)*pitch - 24, height:y+12 };
+  style($("scene"),{width:px(bounds.width),height:px(bounds.height)});
+  for (let i=0;i<peak;i++) {
+    const label=element(nodes,"div","Wave "+String(i+1).padStart(2,"0"),"wave");
+    label.style.left=px(left+i*pitch-14);
+  }
+  if (!tasks.length) {
+    const p=element(nodes,"p","This plan is empty. Add a task to begin.");
+    style(p,{padding:"24px"});
+  }
+  const query = $("search").value.trim().toLowerCase();
+  const direct = (a,b) => tasks[b-1].deps.includes(a);
+  for (const t of tasks) {
+    const p = positions.get(t.id);
+    const buttonNode = button(nodes,"",()=>select(t.id),"card "+status(t));
+    buttonNode.id = "task-"+t.id;
+    buttonNode.title = t.title + " / " + t.state + " / " + t.route;
+    buttonNode.setAttribute("aria-pressed",String(t.id===current));
+    buttonNode.setAttribute("aria-label", "#"+t.id+" "+t.title+", "+t.state+", "+t.owner);
+    buttonNode.classList.toggle("edited",changed(t));
+    buttonNode.classList.toggle("dim",t.id!==current && ((pressed("finished") && t.state==="Accepted") ||
+      (query && !("#"+t.id+" "+t.title).toLowerCase().includes(query))));
+    style(buttonNode,{left:px(p.x),top:px(p.y),width:px(width),height:px(height)});
+    const header=element(buttonNode,"span",undefined,"row");
+    element(header,"span","#"+t.id);
+    element(header,"span",undefined,"grow");
+    element(header,"span",t.state,"status");
+    element(buttonNode,"strong",t.title);
+    const line=element(buttonNode,"span",undefined,"row");
+    element(line,"span","P"+t.phase+"  /  "+t.pipeline);
+    element(line,"span",undefined,"grow");
+    element(line,"span",t.minutes+" min");
+    let deps=t.deps;
+    const index=chain.indexOf(t.id), prev=chain[index-1];
+    if (pressed("critical") && prev && !deps.includes(prev)) deps=[...deps,prev];
+    deps.forEach((d,i)=>{
+      const start=positions.get(d);
+      const x=start.x+width, a=start.y+height/2, z=p.x-1;
+      const b=p.y+height/2+(i-(deps.length-1)/2)*8;
+      const critical=pressed("critical") && d===prev;
+      const lit=d===current || t.id===current;
+      const color=critical?"#ffcd80":lit?"#74e3be":"#5f7591";
+      const dx=21+((d+t.id)%5)*4, tail=z-17-i*2;
+      let path;
+      if (p.col-start.col===1) {
+        const mid=x+dx;
+        path="M"+x+" "+a+" H"+(mid-12)+" Q"+mid+" "+a+" "+mid+" "+(a+Math.sign(b-a)*Math.min(12,Math.abs(b-a)/2))+
+          " V"+(b-Math.sign(b-a)*Math.min(12,Math.abs(b-a)/2))+" Q"+mid+" "+b+" "+(mid+12)+" "+b+" H"+z;
+      } else {
+        const track=p.y-8-(i%4)*3;
+        path="M"+x+" "+a+" H"+(x+dx)+" V"+track+" H"+tail+" V"+b+" H"+z;
+      }
+      routes.push({path,z,b,color,lit,critical,hidden:!direct(d,t.id)});
+    });
+  }
+  for(const item of routes.sort((a,b)=>a.critical-b.critical || a.lit-b.lit)) {
+    const {path,z,b,color,lit,critical,hidden}=item;
+    const edge=document.createElementNS(svg.namespaceURI,"path");
+    edge.setAttribute("d",path);
+    edge.setAttribute("fill","none");
+    edge.setAttribute("stroke",color);
+    edge.setAttribute("stroke-width",critical||lit?"2.15":"1.45");
+    edge.setAttribute("stroke-linejoin","round");
+    if (hidden) edge.setAttribute("stroke-dasharray","5 4");
+    const arrow=document.createElementNS(svg.namespaceURI,"path");
+    arrow.setAttribute("d","M"+z+" "+b+" l-7 -4 v8 z");
+    arrow.setAttribute("fill",color);
+    svg.append(edge,arrow);
+  }
+  $("edgeCount").textContent=tasks.reduce((n,t)=>n+t.deps.length,0)+" links";
+  scale();
+}
+function scale() {
+  const vp=$("viewport");
+  if (automatic && vp.clientWidth) zoom=Math.min(1.1, vp.clientWidth/bounds.width, vp.clientHeight/bounds.height);
+  zoom=Math.max(.48,Math.min(1.6,zoom));
+  $("scene").style.zoom=String(zoom);
+  $("fit").textContent=Math.round(zoom*100)+"%";
+}
+function load() {
+  const area=$("workload");
+  area.replaceChildren();
+  element(area,"h2","Work by owner");
+  element(area,"p","Planned time covers work. Finished stages include checks and waiting in the original snapshot.");
+  const sums=roles.map(role=>tasks.filter(t=>t.owner===role).reduce((sum,t)=>sum+t.minutes,0));
+  roles.forEach((role,i)=>{
+    const row=element(area,"article");
+    const caption=element(row,"div",undefined,"row");
+    element(caption,"strong",role);
+    element(caption,"span",undefined,"grow");
+    element(caption,"strong",sums[i]+" min");
+    progress(row,sums[i],Math.max(...sums));
+    element(row,"small",plan.roles[i].value.replace(/^.*? planned, /,"").replace(/^1 finished stages/,"1 finished stage"));
+    const list=element(row,"div");
+    for (const t of tasks.filter(t=>t.owner===role)) button(list,"#"+t.id+" "+t.title,()=>select(t.id));
+  });
+  element(area,"h3","Estimated critical path");
+  for (const n of criticalPath.chain) button(area,"#"+n+" "+tasks[n-1].title,()=>select(n));
+  element(area,"p","A dashed connection marks the longest wait across a phase barrier. Output locks and resource contention are excluded.");
+}
+function field(parent,label,value,type="text") {
+  const box=element(parent,"label",label);
+  const input=element(box,"input");
+  input.type=type;
+  input.value=value;
+  return input;
+}
+function form(parent,t) {
+  const title=field(parent,"Assignment",t.title);
+  const minutes=field(parent,"Estimate in minutes",t.minutes,"number");
+  minutes.min=1; minutes.max=1440;
+  const earlier=tasks.filter(p=>p.id<t.id && p.phase<=t.phase);
+  const boxes=[];
+  if (earlier.length) {
+    element(parent,"h3","Prerequisites");
+    const list=element(parent,"div",undefined,"dependencies");
+    for (const p of earlier) {
+      const label=element(list,"label");
+      const check=element(label,"input");
+      check.type="checkbox";
+      check.checked=t.deps.includes(p.id);
+      check.value=p.id;
+      label.append("#"+p.id+"  "+p.title);
+      boxes.push(check);
+    }
+  }
+  const message=element(parent,"p");
+  const save=button(parent,"Update draft",()=>update({...t,...read()}),"primary");
+  function read() {
+    return {title:title.value,minutes:minutes.valueAsNumber,deps:boxes.filter(b=>b.checked).map(b=>Number(b.value))};
+  }
+  function validate() {
+    const data=read();
+    const text=data.title;
+    const remaining = 108-t.reserved-new TextEncoder().encode(text).length;
+    const valid=!!text && text.trim()===text && [...text].length<=96 && remaining>=0 &&
+      !/[\p{C}\p{Zl}\p{Zp}]/u.test(text) && (originals[t.id-1] || !text.startsWith("["));
+    message.textContent=!valid?"Use plain text within 96 characters and the message budget.":
+      data.deps.length>8?"Choose up to eight prerequisites.":
+      !minutes.value || !minutes.validity.valid?"Use 1 to 1440 whole minutes.":remaining+" bytes available";
+    save.disabled=!valid || data.deps.length>8 || !minutes.value || !minutes.validity.valid ||
+      JSON.stringify(data)===JSON.stringify({title:t.title,minutes:t.minutes,deps:t.deps});
+  }
+  for(const input of [title,minutes,...boxes])input.oninput=validate;
+  validate();
+}
+function inspect() {
+  const area=$("inspector");
+  area.replaceChildren();
+  area.scrollTop=0;
+  const t=tasks[current-1];
+  if (!t) {
+    element(area,"h2","Task details");
+    element(area,"p","Choose a task in the graph or add one to a draft phase.");
+    return;
+  }
+  const row=element(area,"div",undefined,"row");
+  element(row,"strong","TASK #"+t.id,"eyebrow");
+  element(row,"span",t.state,"status "+status(t));
+  element(area,"h2",t.title);
+  element(area,"small",phases[t.phase-1].name+"  /  Wave "+criticalPath.waves.get(t.id)+"  /  "+t.minutes+" min");
+  if (t.issue) element(area,"p",t.issue,"issue");
+  element(area,"h3","Workflow");
+  element(area,"p",t.route,"context");
+  if (t.lock) element(area,"p","Output lock  /  "+t.lock);
+  if (t.acceptance) {
+    element(area,"h3","Acceptance");
+    element(area,"p",t.acceptance);
+  }
+  if (t.state==="Draft") {
+    element(area,"h3",changed(t)?"Edited offline":"Edit draft");
+    form(area,t);
+  } else {
+    element(area,"h3","Prerequisites");
+    if (!t.deps.length) element(area,"p","No direct links");
+    for(const n of t.deps) button(area,"#"+n+" "+tasks[n-1].title,()=>select(n,true),"tag");
+    element(area,"h3","History   /   Attempt "+t.attempt);
+    for(const item of t.history) {
+      const row=element(area,"div",undefined,"stage"+(/failed|held/.test(item.label)?" failed":""));
+      element(row,"strong",item.label);
+      element(row,"small",item.value);
+    }
+    if (!t.history.length) element(area,"p","No stages recorded");
+  }
+  const next=tasks.filter(x=>x.deps.includes(t.id));
+  if (next.length) {
+    element(area,"h3","Unlocks");
+    for(const p of next) button(area,"#"+p.id+" "+p.title,()=>select(p.id,true),"tag");
+  }
+}
+function dialog(title,action) {
+  $("contents").replaceChildren();
+  element($("contents"),"h2",title);
+  $("confirm").textContent=action;
+  $("confirm").disabled=false;
+  $("dialog").showModal();
+  return $("contents");
+}
+$("cancel").onclick=()=>$("dialog").close();
+$("add").onclick=()=>{
+  const area=dialog("New draft task","Add to graph");
+  const label=element(area,"label","Phase"), phase=element(label,"select");
+  for(const n of drafts) element(phase,"option",phases[n-1].name).value=n;
+  const title=field(area,"Assignment","");
+  element(area,"p","New tasks use the team's current default pipeline. Set dependencies and an estimate on the card.");
+  const n=tasks.length+1;
+  $("confirm").disabled=true;
+  title.oninput=()=>{
+    const s=title.value;
+    $("confirm").disabled=!s || s.trim()!==s || [...s].length>96 || s.startsWith("[") ||
+      /[\p{C}\p{Zl}\p{Zp}]/u.test(s) || new TextEncoder().encode(s).length>108;
+  };
+  title.focus();
+  $("confirm").onclick=()=>{
+    $("dialog").close();
+    update({id:n,title:title.value,phase:Number(phase.value),minutes:15,owner:roles[n%2?1:2],
+      state:"Draft",deps:[],reserved:0,route:"Team default on import",pipeline:"default"});
+  };
+};
+$("review").onclick=()=>{
+  const area=dialog("Review draft changes","Download JSON");
+  const patch=proposal();
+  const json=JSON.stringify(patch,null,2);
+  element(area,"p","Review this proposal with designer.py before importing it. No session will start.");
+  const changes=element(area,"section",undefined,"changes");
+  function links(data) { return data.deps.map(n=>"#"+n).join(", ") || "None"; }
+  for (const {id,phase,before,after} of patch.changes) {
+    const item=element(changes,"article");
+    element(item,"h3","Phase "+phase+"  /  Task #"+id+(before?"":"  /  New"));
+    if (before && before.title!==after.title) element(item,"del",before.title);
+    element(item,"strong",after.title);
+    const duration=before && before.minutes!==after.minutes ? before.minutes+" → "+after.minutes : after.minutes;
+    const deps=before && links(before)!==links(after)?links(before)+" → "+links(after):links(after);
+    element(item,"p",duration+" min   /   Prerequisites   "+deps);
+  }
+  const details=element(area,"details");
+  element(details,"summary","Inspect JSON");
+  element(details,"pre",json);
+  $("confirm").onclick=()=>{
+    const url=URL.createObjectURL(new Blob([json],{type:"application/json"}));
+    const a=element(area,"a");
+    a.href=url;
+    a.download="whitewh-draft-"+plan.revision+".json";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);
+    saved=true;
+    $("dialog").close();
+  };
+};
+$("undo").onclick=()=>{
+  tasks=undo.pop();
+  saved=false;
+  current=Math.min(tasks.length,current);
+  render();
+};
+for(const id of ["critical","finished"]) $(id).onclick=()=>{toggle(id);graph()};
+$("search").oninput=graph;
+$("search").onkeydown=e=>{
+  if(e.key!=="Enter")return;
+  const q=$("search").value.trim().toLowerCase();
+  const match=tasks.find(t=>String(t.id)===q || "#"+t.id===q) || tasks.find(t=>t.title.toLowerCase().includes(q));
+  if(match)select(match.id,true);
+};
+for(const id of ["flow","load"]) $(id).onclick=()=>{
+  toggle("flow",id==="flow"); toggle("load",id==="load");
+  $("viewport").hidden=$("scale").hidden=$("search").hidden=$("critical").hidden=$("finished").hidden=id==="load";
+  $("workload").hidden=id==="flow";
+  scale();
+};
+for(const [id,delta] of [["minus",-.1],["plus",.1],["fit",0]])$(id).onclick=()=>{
+  automatic=delta===0;
+  zoom+=delta;
+  scale();
+};
+function render() {
+  criticalPath=compute();
+  const count=tasks.filter(changed).length;
+  $("add").disabled=tasks.length>=64 || !drafts.length;
+  $("undo").disabled=!undo.length;
+  $("review").disabled=!count;
+  $("review").textContent=count?"Review changes ("+count+")":"Review changes";
+  $("note").textContent=count?"Edited offline. Download the proposal for review. The installed plan is unchanged.":
+    "Offline copy. Only a separate operator approval can change the team plan.";
+  drawSummary(criticalPath);
+  graph();
+  inspect();
+  load();
+}
+window.addEventListener("resize",scale);
+window.addEventListener("beforeunload",e=>{
+  if(!saved && tasks.some(changed)){e.preventDefault();e.returnValue=true;}
+});
+render();

@@ -93,7 +93,7 @@ pub(in crate::desktop) fn inherit_pinned(
 /// anything else runs, and the variable naming it is removed. A malformed
 /// value refuses with `invalid`, an unusable descriptor with `unavailable`,
 /// before the child starts anything.
-pub(in crate::desktop) fn adopt(var: &str, invalid: &str, unavailable: &str) -> Result<(), String> {
+pub(crate) fn adopt(var: &str, invalid: &str, unavailable: &str) -> Result<(), String> {
     let Some(value) = std::env::var_os(var) else {
         return Ok(());
     };

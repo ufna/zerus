@@ -6,8 +6,9 @@ use crate::state::live_checkout::DirectoryId;
 use serde::Serialize;
 
 mod actions;
+mod attachment;
 mod first;
-pub(super) use actions::dispatch;
+pub(super) use actions::{answered, dispatch};
 pub(super) use first::{bind_first, check_first, resolved, verify_first};
 
 const SESSION_SCHEMA: &str = "
@@ -20,6 +21,7 @@ CREATE TABLE IF NOT EXISTS delegations(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS by_approval ON delegations(owner_id,package_id,project_id,seq);
 CREATE INDEX IF NOT EXISTS by_page ON delegations(owner_id,seq);
+CREATE INDEX IF NOT EXISTS by_root ON delegations(root,seq);
 CREATE TABLE IF NOT EXISTS destinations(
  root TEXT NOT NULL, target TEXT NOT NULL, slot INTEGER NOT NULL, specification TEXT NOT NULL,
  directory TEXT NOT NULL, launch TEXT UNIQUE, allocation TEXT, worker TEXT,
@@ -31,6 +33,17 @@ CREATE TABLE IF NOT EXISTS admissions(
  outcome TEXT
 ) STRICT;
 CREATE INDEX IF NOT EXISTS by_interval ON admissions(root,admitted);
+CREATE INDEX IF NOT EXISTS unsettled_by_root ON admissions(root) WHERE outcome IS NULL;
+CREATE TABLE IF NOT EXISTS session_claims(
+ launch TEXT PRIMARY KEY, root TEXT NOT NULL REFERENCES delegations(grant_id),
+ session_id TEXT, run_id TEXT
+) STRICT;
+CREATE INDEX IF NOT EXISTS by_run ON session_claims(run_id);
+CREATE INDEX IF NOT EXISTS by_session ON session_claims(session_id);
+CREATE INDEX IF NOT EXISTS by_project ON delegations(project_id,root);
+CREATE TABLE IF NOT EXISTS pinned_roots(
+ root TEXT PRIMARY KEY REFERENCES delegations(grant_id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS suspended(
  owner TEXT NOT NULL, package TEXT NOT NULL, project TEXT NOT NULL, grant_id TEXT UNIQUE NOT NULL,
  PRIMARY KEY(owner,package,project)
@@ -55,6 +68,13 @@ pub(super) struct Slot {
     expected_directory: Option<(u64, u64)>,
     pub(super) account: Option<String>,
     pub(super) model: Option<String>,
+    /// Omission requests a fresh process. An explicit null must never do so.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "attachment::present"
+    )]
+    existing: Option<Origin>,
 }
 
 fn valid_target(target: &str) -> bool {
@@ -135,7 +155,12 @@ fn latest(db: &Connection, machine: &str, package: &str, project: &str) -> Resul
         params![machine,package,project],|r|r.get(0)).optional().map_err(|_|"store")
 }
 
-pub(super) fn authorize(db: &Connection, machine: &str, bytes: &[u8]) -> Result<Value> {
+pub(super) fn authorize(
+    db: &Connection,
+    machine: &str,
+    bytes: &[u8],
+    gate: &mut crate::session_control::Admission<'_>,
+) -> Result<Value> {
     let a: Approval = decode(bytes)?;
     let hourly = a.per_hour.unwrap_or(a.limit);
     if a.owner != machine
@@ -202,12 +227,12 @@ pub(super) fn authorize(db: &Connection, machine: &str, bytes: &[u8]) -> Result<
             |r| r.get::<_, bool>(0),
         )
         .map_err(|_| "store")?;
-    let result = grant(
+    let mut result = grant(
         db,
         machine,
         Grant {
             package: a.package.clone(),
-            sha256: a.sha256,
+            sha256: a.sha256.clone(),
             project: a.project.clone(),
             generation: a.generation,
             expires: a.expires,
@@ -215,24 +240,73 @@ pub(super) fn authorize(db: &Connection, machine: &str, bytes: &[u8]) -> Result<
             key: Some(a.key),
         },
     )?;
-    let grant = result["grant"].as_str().ok_or("store")?;
+    let grant_id = result["grant"].as_str().ok_or("store")?.to_owned();
+    let grant = grant_id.as_str();
     if existing {
         // An existing result-only grant can never acquire a session port.
         let same=db.query_row("SELECT EXISTS(SELECT 1 FROM delegations WHERE grant_id=? AND spec=? AND hourly=? AND parent IS ?)",
             params![grant,spec,hourly,parent],|r|r.get::<_,bool>(0)).map_err(|_|"store")?;
-        return if same { Ok(result) } else { Err("authority") };
+        if !same {
+            return Err("authority");
+        }
+        if db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pinned_roots WHERE root=?)",
+                [grant],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| "store")?
+        {
+            result["pinned"] = json!(true);
+        }
+        return Ok(result);
     }
     if parent.is_some() && latest(db, machine, &a.package, &a.project)?.as_deref() != parent {
         return Err("stale");
     }
     let root = root.as_deref().unwrap_or(grant);
+    if parent.is_some()
+        && db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pinned_roots WHERE root=?)",
+                [root],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| "store")?
+    {
+        return Err("authority");
+    }
+    for slot in &a.slots {
+        if let Some(origin) = &slot.existing {
+            if origin.machine_id != machine
+                || origin.conversation_id.is_empty()
+                || (parent.is_none() && !native::check_worker(slot, origin))
+            {
+                return Err("origin");
+            }
+            gate.check(origin, &a.project, &a.sha256)?;
+        }
+    }
     db.execute(
         "INSERT INTO delegations(grant_id,parent,root,spec,remaining,hourly,owner_id,package_id,project_id) VALUES(?,?,?,?,?,?,?,?,?)",
         params![grant, parent, root, spec, a.limit, hourly,machine,a.package,a.project],
     )
     .map_err(|_| "generation")?;
     if parent.is_none() {
+        if gate.pinned() {
+            db.execute("INSERT INTO pinned_roots VALUES(?)", [root])
+                .map_err(|_| "store")?;
+            result["pinned"] = json!(true);
+        }
         for (slot, pin) in a.slots.iter().zip(pins) {
+            if let Some(origin) = &slot.existing {
+                attachment::claim(db, root, &origin.launch_id)?;
+                db.execute(
+                    "UPDATE session_claims SET session_id=?,run_id=? WHERE launch=? AND root=?",
+                    params![origin.session_id, origin.run_id, origin.launch_id, root],
+                )
+                .map_err(|_| "store")?;
+            }
             db.execute("INSERT INTO destinations(root,target,slot,specification,directory) VALUES(?,?,?,?,?)",
                 params![root,slot.target,slot.slot,serde_json::to_string(slot).map_err(|_|"slot")?,serde_json::to_string(&pin).map_err(|_|"folder")?]).map_err(|_|"slot")?;
         }

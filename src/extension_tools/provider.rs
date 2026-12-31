@@ -101,6 +101,82 @@ fn id(s: &str) -> bool {
 fn fresh() -> String {
     Uuid::new_v4().to_string()
 }
+
+// Keep a live sender visible across the entire gap from admission to
+// settlement. A process stopped before spawning its CLI still holds the lock.
+// The lock never authorizes a send or release with positive credit.
+struct Sender {
+    path: std::path::PathBuf,
+    guard: std::sync::Arc<zerus_client_core::run::custody::InheritedLock>,
+}
+
+impl Sender {
+    fn acquire(db: &Connection, state: &Path, request: &str) -> Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        if !id(request) {
+            return Err("request");
+        }
+        let path = state
+            .join("provider-inbox-v1")
+            .join(format!("send-{request}.lock"));
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+            .map_err(|_| "store")?;
+        let token = sender_identity(&file).ok_or("store")?;
+        let guard =
+            zerus_client_core::run::custody::InheritedLock::try_lock(file).map_err(|_| "busy")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS send_guards(request TEXT PRIMARY KEY,identity TEXT NOT NULL) STRICT;").map_err(|_|"store")?;
+        db.execute(
+            "INSERT INTO send_guards VALUES(?,?)",
+            params![request, token],
+        )
+        .map_err(|_| "store")?;
+        Ok(Self { path, guard })
+    }
+}
+
+fn sender_identity(file: &fs::File) -> Option<String> {
+    let m = file.metadata().ok()?;
+    // SAFETY: geteuid has no preconditions.
+    (m.is_file()
+        && m.nlink() == 1
+        && m.uid() == unsafe { libc::geteuid() }
+        && m.mode() & 0o077 == 0)
+        .then(|| format!("{}:{}", m.dev(), m.ino()))
+}
+
+fn inactive(db: &Connection, state: &Path, request: &str, admitted: i64) -> bool {
+    use std::os::unix::fs::OpenOptionsExt;
+    // The grace period is additional to proving release of the original
+    // inherited lock. Wall time alone cannot establish exit across sleep.
+    if !id(request) || admitted <= 0 || !now().is_ok_and(|t| t.saturating_sub(admitted) > 65) {
+        return false;
+    }
+    let path = state
+        .join("provider-inbox-v1")
+        .join(format!("send-{request}.lock"));
+    match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Err(_) => false,
+        Ok(f) => sender_identity(&f).is_some_and(|identity| {
+            db.query_row(
+                "SELECT identity FROM send_guards WHERE request=?",
+                [request],
+                |r| r.get::<_, String>(0),
+            )
+            .is_ok_and(|expected| identity == expected)
+                && zerus_client_core::run::custody::InheritedLock::try_lock(f).is_ok()
+        }),
+    }
+}
 fn hash(key: &str) -> String {
     hex::encode(Sha256::digest(key.as_bytes()))
 }
@@ -407,6 +483,11 @@ fn result(
     {
         return Err("store");
     }
+    // The matching live recipient answered its own one-use ticket. Preserve
+    // this evidence even if the submitting process never got a terminal reply.
+    if !initial {
+        authority::answered(db, &r.ticket, &expected)?;
+    }
     Ok(json!({"status":"confirmed"}))
 }
 
@@ -423,14 +504,15 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
     }
     let mut db = open(state, matches!(op, "grant" | "authorize" | "close"))?;
     if matches!(op, "start" | "send" | "action") {
-        return authority::dispatch(&mut db, machine, op, bytes);
+        return authority::dispatch(&mut db, state, machine, op, bytes);
     }
+    let mut gate = crate::session_control::Admission::new(state);
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "busy")?;
     let report = match op {
         "grant" => grant(&tx, machine, decode(bytes)?)?,
-        "authorize" => authority::authorize(&tx, machine, bytes)?,
+        "authorize" => authority::authorize(&tx, machine, bytes, &mut gate)?,
         "close" => authority::close(&tx, machine, bytes)?,
         "access" => authority::access(Some(&tx), machine, bytes)?,
         "suspend" | "unblock" => authority::local(&tx, machine, op, bytes)?,
@@ -458,10 +540,89 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
         _ => return Err("usage"),
     };
     tx.commit().map_err(|_| "unknown")?;
+    drop(gate);
     if report["error"] == "conflict" {
         return Err("conflict");
     }
     Ok(report)
+}
+
+/// A linked controller holds its own writer while consulting this index.
+/// Never wait for the other writer or create a missing store from here.
+#[cfg(feature = "bundled-workflows")]
+pub(crate) fn released(
+    state: &Path,
+    resource: crate::session_control::Resource<'_>,
+) -> Result<bool> {
+    use crate::session_control::Resource;
+    if fs::symlink_metadata(state.join("provider-inbox-v1"))
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(true);
+    }
+    let db = open(state, false)?;
+    db.busy_timeout(Duration::ZERO).map_err(|_| "store")?;
+    let present = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_claims')",
+        [], |r|r.get::<_,bool>(0)
+    ).map_err(|_|"store")?;
+    if !present {
+        return Ok(true);
+    }
+    if let Resource::Discard(project) = resource {
+        // A person can exit without credit. Do not rewrite unknown outcomes
+        // as refusals or free their session claims. No new approval for a
+        // parked member can commit while the caller holds its writer.
+        let open = db.query_row("SELECT EXISTS(SELECT 1 FROM delegations d JOIN scopes s USING(grant_id) WHERE d.project_id=? AND s.revoked=0)",
+            [project],|r|r.get::<_,bool>(0)).map_err(|_|"store")?;
+        if open {
+            return Ok(false);
+        }
+        let mut query = db
+            .prepare(
+                "SELECT a.request,a.operation,a.admitted FROM admissions a
+            JOIN delegations d ON d.grant_id=a.grant_id
+            WHERE d.project_id=? AND a.outcome IS NULL LIMIT 65",
+            )
+            .map_err(|_| "store")?;
+        let mut rows = query.query([project]).map_err(|_| "store")?;
+        for _ in 0..64 {
+            let Some(row) = rows.next().map_err(|_| "store")? else {
+                return Ok(true);
+            };
+            let request: String = row.get(0).map_err(|_| "store")?;
+            let operation: String = row.get(1).map_err(|_| "store")?;
+            if operation != "send"
+                || !inactive(&db, state, &request, row.get(2).map_err(|_| "store")?)
+            {
+                return Ok(false);
+            }
+        }
+        return Ok(rows.next().map_err(|_| "store")?.is_none());
+    }
+    let (keys, lookup) = match resource {
+        Resource::Discard(_) => unreachable!(),
+        Resource::Project(id) => ("SELECT root FROM delegations WHERE project_id=?1", id),
+        Resource::Launch(id) => (
+            "SELECT root FROM session_claims WHERE launch=?1
+                                  UNION SELECT root FROM destinations WHERE launch=?1",
+            id,
+        ),
+        Resource::Run(id) => ("SELECT root FROM session_claims WHERE run_id=?1", id),
+        Resource::Session(id) => ("SELECT root FROM session_claims WHERE session_id=?1", id),
+    };
+    db.query_row(
+        &format!(
+            "WITH roots AS ({keys})
+         SELECT NOT EXISTS(SELECT 1 FROM roots r
+             WHERE EXISTS(SELECT 1 FROM delegations d JOIN scopes s USING(grant_id)
+                          WHERE d.root=r.root AND s.revoked=0)
+                OR EXISTS(SELECT 1 FROM admissions a WHERE a.root=r.root AND a.outcome IS NULL))"
+        ),
+        [lookup],
+        |r| r.get(0),
+    )
+    .map_err(|_| "store")
 }
 
 fn command(args: &[OsString]) -> Result<Value> {
@@ -470,7 +631,7 @@ fn command(args: &[OsString]) -> Result<Value> {
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
             "sessionAuthority":{"api":"session.owner/1","authorizeBytes":262144,"sendBytes":16384,
               "grant":"authorize","operations":["start","first","send","action","close"],"management":["access","suspend","unblock"],
-              "firstMessage":true,"first":["name","session_id"]},
+              "firstMessage":true,"first":["name","session_id"],"existingSession":true},
             "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",
             "optionalGrantKey":"persist a random UUIDv4 before issue to recover an identical active grant","limit":[1,10000],
             "value":"unsigned 32-bit operator result","ids":"canonical lowercase non-nil UUIDs",

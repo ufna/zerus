@@ -134,7 +134,15 @@ fn eligible(
     origin: &Origin,
     wire: &str,
 ) -> Result<bool> {
-    if d.launch.as_ref() != Some(&origin.launch_id)
+    let assigned = match &d.slot.existing {
+        Some(pin) => {
+            pin == origin
+                && d.worker.as_ref() == Some(&pin.fingerprint)
+                && attachment::owns(db, &d.root, &pin.launch_id)?
+        }
+        None => d.launch.as_ref() == Some(&origin.launch_id),
+    };
+    if !assigned
         || d.allocation.as_deref() != Some(&format!("{}/{}", origin.session_id, origin.run_id))
         || d.worker.as_ref().is_some_and(|p| p != &origin.fingerprint)
         || wire.len() > 4096
@@ -185,7 +193,8 @@ fn reserve(
     op: &str,
     a: &Action,
     signature: &str,
-    live: impl FnOnce(&Slot, &Origin) -> bool,
+    live: impl Fn(&Slot, &Origin) -> bool,
+    gate: &mut crate::session_control::Admission<'_>,
 ) -> Result<Decision> {
     let (revoked, expires) =
         authenticated(db, machine, &a.grant, &a.key, &a.request, &a.input_sha256)?;
@@ -232,13 +241,42 @@ fn reserve(
         return refused();
     }
     match (op, &a.origin, &a.wire) {
-        ("start", None, None)
-            if d.launch.is_none() && std::env::var_os("HGS_TRACKING").is_none_or(|v| v != "0") => {}
+        ("start", None, None) if d.launch.is_none() && d.allocation.is_none() => {
+            if let Some(origin) = &d.slot.existing {
+                if origin.machine_id != machine
+                    || origin.conversation_id.is_empty()
+                    || !attachment::owns(db, &d.root, &origin.launch_id)?
+                    || !live(&d.slot, origin)
+                {
+                    return refused();
+                }
+            } else if std::env::var_os("HGS_TRACKING").is_some_and(|v| v == "0") {
+                return refused();
+            }
+        }
         ("send", Some(origin), Some(wire))
             if origin.machine_id == machine
                 && eligible(db, &d, a, origin, wire)?
                 && live(&d.slot, origin) => {}
         _ => return refused(),
+    }
+    if let Some(origin) = &d.slot.existing {
+        let (project, digest): (String, String) = db
+            .query_row(
+                "SELECT project,digest FROM scopes WHERE grant_id=?",
+                [&a.grant],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| "store")?;
+        match gate.check(origin, &project, &digest) {
+            Err("busy") => {
+                return Ok(Decision::Reply(
+                    json!({"status":"busy","owner":machine,"request":a.request}),
+                ))
+            }
+            Err(_) => return refused(),
+            Ok(()) => (),
+        }
     }
     // Preserve the hourly window across updates. Even uncertain actions
     // cost one unit and consume their launch slot. A refusal costs no rate.
@@ -257,25 +295,48 @@ fn reserve(
     {
         return refused();
     }
-    let changed = if let Some(origin) = &a.origin {
-        if origin.conversation_id.is_empty() {
-            first::reserve_first(db, &a.grant, &a.request, a.wire.as_deref().ok_or("input")?)?;
+    if let ("start", Some(origin)) = (op, &d.slot.existing) {
+        let reply =
+            json!({"status":"attached","owner":machine,"request":a.request,"origin":origin});
+        let allocation = format!("{}/{}", origin.session_id, origin.run_id);
+        if db
+            .execute(
+                "UPDATE destinations SET allocation=?,worker=? WHERE root=? AND target=? AND slot=?
+             AND allocation IS NULL AND launch IS NULL AND worker IS NULL",
+                params![allocation, origin.fingerprint, d.root, a.target, a.slot],
+            )
+            .map_err(|_| "store")?
+            != 1
+        {
+            return Err("conflict");
         }
         db.execute(
-            "UPDATE destinations SET worker=? WHERE root=? AND target=? AND slot=? AND launch=?",
-            params![
-                origin.fingerprint,
-                d.root,
-                a.target,
-                a.slot,
-                origin.launch_id
-            ],
-        )
-    } else {
-        db.execute("UPDATE destinations SET launch=? WHERE root=? AND target=? AND slot=? AND launch IS NULL",
-            params![a.request,d.root,a.target,a.slot])
-    };
-    if changed.map_err(|_| "store")? != 1 {
+            "INSERT INTO admissions(request,grant_id,root,input,operation,fingerprint,admitted,outcome)
+             VALUES(?,?,?,?,'attach',?,?,?)",
+            params![a.request,a.grant,d.root,a.input_sha256,signature,stamp,reply.to_string()]
+        ).map_err(|_|"store")?;
+        return Ok(Decision::Reply(reply));
+    }
+    if let Some(origin) = &a.origin {
+        let wire = a.wire.as_deref().ok_or("input")?;
+        if origin.conversation_id.is_empty() {
+            first::reserve_first(db, &a.grant, &a.request, wire)?;
+        }
+        // A pre-existing slot is already bound. A new launch has a launch
+        // request to promote on its first send.
+        if d.slot.existing.is_none() && db.execute(
+                "UPDATE destinations SET worker=? WHERE root=? AND target=? AND slot=? AND launch=?",
+                params![origin.fingerprint,d.root,a.target,a.slot,origin.launch_id],
+            ).map_err(|_| "store")? != 1 {
+            return Err("conflict");
+        }
+        db.execute_batch("CREATE TABLE IF NOT EXISTS delivery_pins(
+            request TEXT PRIMARY KEY, digest TEXT NOT NULL
+        ) STRICT;").map_err(|_| "store")?;
+        db.execute("INSERT INTO delivery_pins VALUES(?,?)", params![a.request,hash(wire)])
+            .map_err(|_|"store")?;
+    } else if db.execute("UPDATE destinations SET launch=? WHERE root=? AND target=? AND slot=? AND launch IS NULL",
+            params![a.request,d.root,a.target,a.slot]).map_err(|_| "store")? != 1 {
         return Err("conflict");
     }
     db.execute(
@@ -329,6 +390,7 @@ fn settle(db: &mut Connection, a: &Action, signature: &str, reply: &Value) -> Re
 
 pub(in super::super) fn dispatch(
     db: &mut Connection,
+    state: &Path,
     machine: &str,
     op: &str,
     bytes: &[u8],
@@ -339,8 +401,20 @@ pub(in super::super) fn dispatch(
             return Err("input");
         }
         authenticated(db, machine, &r.grant, &r.key, &r.request, &r.input_sha256)?;
-        return Ok(lookup(db, &r.grant, &r.request, &r.input_sha256, None)?
-            .unwrap_or_else(|| json!({"status":"absent"})));
+        reconcile(db, state, machine, &r.grant, &r.request, &r.input_sha256);
+        let mut reply = lookup(db, &r.grant, &r.request, &r.input_sha256, None)?
+            .unwrap_or_else(|| json!({"status":"absent"}));
+        if reply["status"] == "unknown" {
+            let stamp:Option<i64> = db.query_row(
+                "SELECT admitted FROM admissions JOIN scopes USING(grant_id)
+                   WHERE request=? AND grant_id=? AND operation='send' AND revoked=1 AND outcome IS NULL",
+                params![r.request,r.grant],|r|r.get(0)
+            ).optional().map_err(|_|"store")?;
+            if stamp.is_some_and(|at| inactive(db, state, &r.request, at)) {
+                reply["inactive"] = json!(true);
+            }
+        }
+        return Ok(reply);
     }
     let a: Action = decode(bytes)?;
     let signature = hash(
@@ -350,25 +424,123 @@ pub(in super::super) fn dispatch(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "busy")?;
-    let decision = reserve(&tx, machine, op, &a, &signature, native::check_worker)?;
+    let mut gate = crate::session_control::Admission::new(state);
+    let decision = reserve(
+        &tx,
+        machine,
+        op,
+        &a,
+        &signature,
+        native::check_worker,
+        &mut gate,
+    )?;
+    let sender = if op == "send" && matches!(&decision, Decision::Admit(_)) {
+        Some(Sender::acquire(&tx, state, &a.request)?)
+    } else {
+        None
+    };
     tx.commit().map_err(|_| "unknown")?;
+    drop(gate);
     let d = match decision {
         Decision::Reply(reply) => return Ok(reply),
         Decision::Admit(d) => d,
     };
     let outcome = match (&a.origin, &a.wire) {
-        (None, None) => native::start(machine, &d.slot, &a.request, d.directory).map(|(name,session_id,run_id)| {
+        (None, None) if d.slot.existing.is_none() => native::start(machine, &d.slot, &a.request, d.directory).map(|(name,session_id,run_id)| {
             json!({
                 "status":"started","owner":machine,"request":a.request,"name":name,"session_id":session_id,"run_id":run_id
             })
         }),
-        (Some(origin), Some(wire)) => native::send(machine, origin, wire, &a.request),
+        (Some(origin), Some(wire)) => native::send(machine, origin, wire, &a.request,sender.as_ref().ok_or("unknown")?),
         _ => Err("unknown"),
     };
     if let Ok(reply) = outcome {
         if settle(db, &a, &signature, &reply).is_ok() {
+            if let Some(sender) = sender {
+                let _ = fs::remove_file(sender.path);
+            }
             return Ok(reply);
         }
     }
-    Ok(json!({"status":"unknown"}))
+    reconcile(db, state, machine, &a.grant, &a.request, &a.input_sha256);
+    let reply = lookup(db, &a.grant, &a.request, &a.input_sha256, Some(&signature))?
+        .unwrap_or_else(|| json!({"status":"unknown"}));
+    if reply["status"] != "unknown" {
+        if let Some(sender) = sender {
+            let _ = fs::remove_file(sender.path);
+        }
+    }
+    Ok(reply)
+}
+
+pub(in super::super) fn answered(db: &Connection, ticket: &str, origin: &Origin) -> Result<()> {
+    // Result-only stores and older owners need no session tables.
+    if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_pins')",[], |r|r.get::<_,bool>(0)).map_err(|_|"store")? {
+        return Ok(());
+    }
+    let found = db
+        .query_row(
+            "SELECT a.request,p.digest FROM requests r JOIN admissions a USING(grant_id,request)
+           JOIN delivery_pins p USING(request)
+           WHERE r.ticket=? AND a.operation='send' AND a.outcome IS NULL
+             AND a.input=r.digest AND a.admitted IS NOT NULL AND r.value IS NOT NULL",
+            [ticket],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()
+        .map_err(|_| "store")?;
+    if let Some((request, digest)) = found {
+        let reply = submitted_evidence(origin, &request, &digest);
+        db.execute(
+            "UPDATE admissions SET outcome=? WHERE request=? AND outcome IS NULL",
+            params![reply.to_string(), request],
+        )
+        .map_err(|_| "store")?;
+    }
+    Ok(())
+}
+
+fn submitted_evidence(origin: &Origin, request: &str, digest: &str) -> Value {
+    json!({"status":"submitted","name":origin.name,"request_id":request,
+        "conversation_id":origin.conversation_id,"run_id":origin.run_id,
+        "transport":"terminal","digest":digest})
+}
+
+/// Pre-upgrade or incomplete pins provide no evidence. Only a native terminal
+/// outcome settles this admission, including after revocation. Keep the read
+/// outside the writer transaction. The original sender may settle concurrently.
+fn reconcile(
+    db: &Connection,
+    state: &Path,
+    machine: &str,
+    grant: &str,
+    request: &str,
+    input: &str,
+) {
+    let Ok((binding, digest)) = db.query_row(
+        "SELECT r.binding,p.digest FROM admissions a
+            JOIN requests r USING(grant_id, request) JOIN delivery_pins p USING(request)
+            WHERE a.request=? AND a.grant_id=? AND a.input=? AND r.digest=a.input
+            AND a.operation='send' AND a.admitted IS NOT NULL AND a.outcome IS NULL",
+        params![request, grant, input],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    ) else {
+        return;
+    };
+    let Ok(origin) = serde_json::from_str::<Origin>(&binding) else {
+        return;
+    };
+    if origin.machine_id != machine {
+        return;
+    }
+    let reply = match provider_origin::delivery(state, &origin, request, &digest) {
+        Some(true) => submitted_evidence(&origin, request, &digest),
+        Some(false) => json!({"status":"not_offered","proof":"native_input_lock"}),
+        None => return,
+    };
+    let _ = db.execute(
+        "UPDATE admissions SET outcome=? WHERE request=? AND grant_id=?
+        AND input=? AND operation='send' AND outcome IS NULL",
+        params![reply.to_string(), request, grant, input],
+    );
 }

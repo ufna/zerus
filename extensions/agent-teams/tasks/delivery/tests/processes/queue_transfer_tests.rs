@@ -282,6 +282,62 @@ impl Queue {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn owner_admission_and_reclaim_serialize_on_the_exact_parked_queue() {
+    use crate::{session_control::Admission, state::provider_origin::Origin};
+    use uuid::Uuid;
+    let mut q = Queue::new();
+    let origin = |member| {
+        let binding = q.h.store.member_session(TEAM, member).unwrap().unwrap();
+        Origin {
+            machine_id: binding.machine,
+            launch_id: binding
+                .session_id
+                .strip_prefix("launch_id:")
+                .unwrap()
+                .into(),
+            session_id: Uuid::new_v4().to_string(),
+            run_id: Uuid::new_v4().to_string(),
+            conversation_id: Uuid::new_v4().to_string(),
+            name: format!("codex/example/{member}"),
+            fingerprint: "fe".repeat(32),
+        }
+    };
+    let lead = origin("lead");
+    let worker = origin("m1");
+    let digest = "ab".repeat(32);
+    let state = q.h.temp.path().to_owned();
+    let allowed = |person: &Origin, id: &str, hash: &str| {
+        Admission::new(&state).check(person, id, hash).is_ok()
+    };
+    for member in [&lead, &worker] {
+        assert!(!allowed(member, &Uuid::new_v4().to_string(), &digest));
+    }
+    q.h.run(&person(), Pause).unwrap();
+    let park = q.park();
+    assert!(!allowed(&worker, &park.request_id, &digest));
+    q.apply(&park);
+    assert!(!allowed(&lead, &park.request_id, &digest));
+    assert!(!allowed(&worker, &Uuid::new_v4().to_string(), &digest));
+    assert!(!allowed(&worker, &park.request_id, &"cd".repeat(32)));
+    let mut gate = Admission::new(&state);
+    gate.check(&worker, &park.request_id, &digest).unwrap();
+    assert!(gate.pinned());
+    // No writer can change the loan during admission. No SQLite lock is
+    // carried through an agent invocation.
+    let db = q.h.store.db.as_ref().unwrap();
+    db.busy_timeout(std::time::Duration::ZERO).unwrap();
+    assert!(db.execute_batch("BEGIN IMMEDIATE").is_err());
+    drop(gate);
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(!allowed(&worker, &park.request_id, &digest));
+    db.execute_batch("ROLLBACK").unwrap();
+    let reclaim = q.reclaim(&park, vec![]);
+    q.apply(&reclaim);
+    assert!(!allowed(&worker, &park.request_id, &digest));
+}
+
 #[test]
 fn returned_results_hold_only_their_own_tasks_across_restarts() {
     let mut q = Queue::new();

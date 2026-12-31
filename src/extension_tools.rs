@@ -17,6 +17,10 @@ mod plan;
 mod propose;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod provider;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const SENDER_CUSTODY: &str = "HGS_PROVIDER_SENDER_CUSTODY_FD";
+#[cfg(all(feature = "bundled-workflows", any(target_os = "linux", target_os = "macos")))]
+pub(crate) use provider::released;
 mod publish;
 mod runner;
 mod service;

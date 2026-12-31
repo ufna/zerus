@@ -44,6 +44,30 @@ pub(crate) fn root() -> Option<PathBuf> {
     storage::existing_absolute_root().ok()
 }
 
+/// Read a single original, owner-local delivery. The operator cannot supply
+/// a verdict, a different worker, or a replacement for the admitted bytes.
+pub(crate) fn delivery(
+    state: &Path,
+    origin: &Origin,
+    request: &str,
+    native_digest: &str,
+) -> Option<bool> {
+    let query: super::receipt_index::DeliveryQuery = serde_json::from_value(serde_json::json!({
+        "schema":2, "request_id":Uuid::new_v4().to_string(), "message_request_id":request,
+        "expected_machine_id":origin.machine_id, "expected_session_id":origin.session_id,
+        "expected_run_id":origin.run_id, "expected_conversation_id":origin.conversation_id,
+        "provider":origin.name.split_once('/')?.0, "native_digest":native_digest
+    }))
+    .ok()?;
+    query.validate(&origin.name).ok()?;
+    let evidence = super::receipt_index::delivery_receipt(state, &origin.name, &query);
+    match (evidence["status"].as_str()?, evidence["proof"].as_str()?) {
+        ("not_offered", "native_input_lock") => Some(false),
+        ("submitted", "original_receipt") => Some(true),
+        _ => None,
+    }
+}
+
 fn uuid(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|value| !value.is_nil() && value.to_string() == id)
 }

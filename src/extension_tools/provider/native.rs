@@ -3,6 +3,7 @@
 use super::authority::Slot;
 use super::*;
 use crate::state::live_checkout::DirectoryId;
+use std::os::fd::AsRawFd;
 use std::sync::{atomic::AtomicBool, Arc};
 use zerus_client_core::{run::run_owned, Invocation};
 
@@ -22,7 +23,12 @@ enum Guard {
     Idle,
 }
 
-fn invoke(args: Vec<String>, stdin: &[u8], guard: Guard) -> Result<Vec<u8>> {
+fn invoke(
+    args: Vec<String>,
+    stdin: &[u8],
+    guard: Guard,
+    sender: Option<&Sender>,
+) -> Result<Vec<u8>> {
     // This one-shot CLI must own the child wait throughout timeout cleanup.
     // SAFETY: a null action reads the current signal disposition.
     let mut policy: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -45,6 +51,8 @@ fn invoke(args: Vec<String>, stdin: &[u8], guard: Guard) -> Result<Vec<u8>> {
         timeout: Duration::from_secs(24),
         request_id: None,
     };
+    let lock = sender.map(|s| s.guard.clone());
+    let resources = Arc::new(lock.clone());
     run_owned(
         &image,
         &call,
@@ -66,9 +74,16 @@ fn invoke(args: Vec<String>, stdin: &[u8], guard: Guard) -> Result<Vec<u8>> {
                 }
                 Guard::Idle => {}
             }
+            if let Some(lock) = lock {
+                command.env(
+                    crate::extension_tools::SENDER_CUSTODY,
+                    lock.as_raw_fd().to_string(),
+                );
+                lock.inherit(command)?;
+            }
             input.spawn(command)
         },
-        Arc::new(()),
+        resources,
     )
     .map_err(|_| "unknown")
 }
@@ -100,7 +115,7 @@ pub(super) fn start(
         args.extend(["--".into(), "--model".into(), model.clone()]);
     }
     let name = started(
-        &invoke(args, &[], Guard::Launch(directory))?,
+        &invoke(args, &[], Guard::Launch(directory), None)?,
         &slot.agent,
         &tag,
     )?;
@@ -135,7 +150,13 @@ fn started(output: &[u8], agent: &str, tag: &str) -> Result<String> {
     Ok(name.into())
 }
 
-pub(super) fn send(machine: &str, origin: &Origin, wire: &str, request: &str) -> Result<Value> {
+pub(super) fn send(
+    machine: &str,
+    origin: &Origin,
+    wire: &str,
+    request: &str,
+    sender: &Sender,
+) -> Result<Value> {
     let args = vec![
         "--expect-machine".into(),
         machine.into(),
@@ -152,7 +173,7 @@ pub(super) fn send(machine: &str, origin: &Origin, wire: &str, request: &str) ->
         Guard::Idle
     };
     submitted(
-        &invoke(args, wire.as_bytes(), guard)?,
+        &invoke(args, wire.as_bytes(), guard, Some(sender))?,
         origin,
         wire,
         request,

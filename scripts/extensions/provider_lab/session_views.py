@@ -64,7 +64,7 @@ def _identity(host):
 def _member_origin(host, handle):
     # Starts survive approved program changes within this installation. A send
     # can share the handle but cannot establish membership.
-    rows = host.db.execute("""SELECT state,request,target,origin FROM effects
+    rows = host.db.execute("""SELECT state,request,target,slot,origin FROM effects
                               WHERE op='start' AND handle=? LIMIT 2""", (handle,)).fetchall()
     views._check(len(rows) == 1 and rows[0]["state"] == "confirmed")
     row = rows[0]
@@ -74,9 +74,15 @@ def _member_origin(host, handle):
         raise channel.ProtocolError("invalid start origin") from error
     target = host.targets.get(row["target"])
     views._check(type(origin) is dict and type(target) is dict)
+    slots = target.get("slots")
+    views._check(type(slots) is list and type(row["slot"]) is int and 0 <= row["slot"] < len(slots))
+    slot = slots[row["slot"]]
+    views._check(type(slot) is dict and _valid_uuid(row["request"]))
     identity = {key: origin.get(key + "_id") for key in ("machine", "launch", "run", "conversation")}
-    views._check(all(map(_valid_uuid, identity.values())) and identity["launch"] == row["request"]
-                 and identity["machine"] == target.get("machine"))
+    views._check(all(map(_valid_uuid, identity.values())) and identity["machine"] == target.get("machine"))
+    # An attachment has a fresh admission request and retains its earlier
+    # launch. Compare every approved field before projecting that identity.
+    views._check(origin == slot["existing"] if "existing" in slot else identity["launch"] == row["request"])
     return identity
 
 

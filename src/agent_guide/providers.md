@@ -8,7 +8,8 @@ no session control. Install in Settings > Extensions > Local providers.
 The person approves execution in a native dialog. Never simulate consent.
 
 To use ordinary sessions from a local file, start with
-examples/workroom/workroom.py. Use provider.session/1 and a targets string
+examples/workroom/workroom.py or examples/whitewh/whitewh.py.
+Use provider.session/1 and a targets string
 from "1" to "4". Targets are ordered. Enable starts with local Codex.
 In Choose agents and computers the person can select Codex or Claude,
 a computer and an optional account for each session. One approval covers
@@ -19,7 +20,11 @@ and finish disabling. See docs/provider-sdk.md for recovery.
 
 The source SDK offers the same session/1 operations in
 docs/provider-sessions.md. A trusted Linux operator can approve an exact
-program and fresh launch slots once. The native_step entry point uses
+program and selected or fresh launch slots once. With
+sessionAuthority.existingSession on the owner, a selected slot attaches
+only the reviewed live conversation. It cannot fall back to a new launch.
+The session retains its history and normal permissions. Neither the module
+nor its messages can select a session. The native_step entry point uses
 targets, start, send and receipt. The result inbox alone grants no control.
 Check sessionAuthority.api for session.owner/1 in hgs extension provider
 --describe on every executing computer. Never fall back to direct launches

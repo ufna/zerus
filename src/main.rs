@@ -33,6 +33,8 @@ mod project_launcher;
 mod screen;
 mod self_exec;
 mod session_reference;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod session_control;
 mod speech;
 mod ssh_bytes;
 mod sqlite_file;
@@ -94,6 +96,14 @@ fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     let entered = std::time::Instant::now();
     zerus_client_core::quit_origin::capture_process_entry();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Err(error) = desktop::adopt_child_custody(
+        extension_tools::SENDER_CUSTODY, "Invalid provider sender descriptor",
+        "Cannot retain provider sender custody",
+    ) {
+        eprintln!("hgs: {error}");
+        std::process::exit(2);
+    }
     // A creation launch child keeps the desktop actor's custody lock for its
     // own lifetime only: marked close-on-exec before anything else starts;
     // after the pure raw-input capture, which reads the unmodified

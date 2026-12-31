@@ -1,0 +1,369 @@
+"""Trusted local source-archive check for WhiteWh's external build gate.
+
+Run separately from the installed provider. Only the operator's notify API
+can deliver a verdict. No session actions, source hooks or project code run.
+"""
+
+import argparse
+from contextlib import closing, ExitStack
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import stat
+import sys
+import tarfile
+import tempfile
+
+CHECKOUT = Path(__file__).resolve().parents[2]
+PROGRAM = Path(__file__).resolve().with_name("whitewh.py")
+sys.path[:0] = [str(CHECKOUT), str(CHECKOUT / "examples/provider-build")]
+try:
+    from provider_build import ReviewError, _pin, _read, _require, _sha, git
+    from review_git import identity_of, repository
+    from scripts.extensions.provider_lab import channel, session_host, session_update
+finally:
+    del sys.path[:2]
+
+
+RECIPE = "whitewh.source-tar/1"
+MAX_BLOB = 16 << 20
+MAX_TOTAL = 256 << 20
+MAX_ARCHIVE = 320 << 20
+MAX_FILES = 16384
+SCHEMA = """CREATE TABLE IF NOT EXISTS whitewh_archives(
+ ticket TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, scope BLOB NOT NULL,
+ scope_digest TEXT NOT NULL, receipt BLOB, payload TEXT)"""
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def validate_ticket(ticket):
+    _require(isinstance(ticket, str) and re.fullmatch("[0-9a-f]{32}", ticket), "invalid_ticket")
+
+
+def manifest(repo, head):
+    """Describe committed files only. No checkout filters or archive attributes."""
+    _require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head), "invalid_head")
+    _, identity = repository(repo)
+    selected = git(repo, "rev-parse", "--verify", "HEAD").strip()
+    _require(selected == head.encode() and git(repo, "cat-file", "-t", head) == b"commit\n",
+             "changed_head")
+    tree = git(repo, "rev-parse", "--verify", head + "^{tree}").strip()
+    _require(re.fullmatch(b"[0-9a-f]+", tree) and len(tree) == len(head), "invalid_tree")
+    listing = git(repo, "ls-tree", "-rlz", "--full-tree", tree.decode(), limit=8 << 20)
+    entries, seen, size = [], set(), 0
+    for line in listing.split(b"\0"):
+        if not line:
+            continue
+        meta, _, raw = line.partition(b"\t")
+        fields = meta.split()
+        _require(len(fields) == 4 and fields[0] in (b"100644", b"100755") and fields[1] == b"blob"
+                 and len(fields[2]) == len(head) and re.fullmatch(b"[0-9a-f]+", fields[2])
+                 and fields[3].isdigit(), "unsupported_entry")
+        name = raw.decode("utf-8")
+        parts = name.split("/")
+        _require(name.isprintable() and len(raw) <= 1024 and len(parts) <= 32 and "\\" not in name
+                 and all(part.lower() not in ("", ".", "..", ".git") for part in parts)
+                 and name not in seen, "unsafe_path")
+        seen.add(name)
+        length = int(fields[3])
+        size += length
+        _require(length <= MAX_BLOB and size <= MAX_TOTAL and len(seen) <= MAX_FILES, "source_limit")
+        entries.append((name, int(fields[0][-3:], 8), fields[2], length))
+    _require(entries, "empty_source")
+    source = dict(repository=identity, checkout=identity_of(repo, repo.stat()), head=head,
+                  tree=tree.decode(), files=len(entries), sourceBytes=size, listingSha256=_sha(listing))
+    return source, entries
+
+
+def verify_blob(data, oid, length):
+    algorithm = "sha1" if len(oid) == 40 else "sha256"
+    digest = hashlib.new(algorithm)
+    digest.update(b"blob %d\0" % length)
+    digest.update(data)
+    _require(len(data) == length and digest.hexdigest().encode() == oid, "changed_blob")
+
+
+def checkout(repo, entries, destination):
+    """Materialize an independent tree. Never register or move a source worktree."""
+    start = 0
+    while start < len(entries):
+        end, size = start, 0
+        while end < len(entries) and end - start < 512 and size < (4 << 20):
+            size += entries[end][3]
+            end += 1
+        batch = entries[start:end]
+        response = git(repo, "cat-file", "--batch", data=b"".join(row[2] + b"\n" for row in batch),
+                       limit=size + len(batch) * 128, timeout=20)
+        pos = 0
+        for name, mode, oid, length in batch:
+            header = oid + b" blob %d\n" % length
+            _require(response.startswith(header, pos), "wrong_blob")
+            pos += len(header)
+            data = response[pos:pos + length]
+            pos += length
+            verify_blob(data, oid, length)
+            _require(response[pos:pos + 1] == b"\n", "truncated_blob")
+            pos += 1
+            path = destination / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(data)
+        _require(pos == len(response), "unexpected_blob")
+        start = end
+
+
+class ArchiveSink:
+    """Hash the writer's intended bytes, including headers and trailing blocks."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def tell(self):
+        return self.stream.tell()
+
+    def write(self, data):
+        _require(self.tell() + len(data) <= MAX_ARCHIVE, "archive_limit")
+        self.digest.update(data)
+        return self.stream.write(data)
+
+
+def archive(entries, folder, artifact):
+    with artifact.open("xb") as stream:
+        sink = ArchiveSink(stream)
+        with tarfile.open(fileobj=sink, mode="w:", format=tarfile.PAX_FORMAT) as output:
+            for name, mode, oid, length in entries:
+                data = _read(folder / name, MAX_BLOB)
+                verify_blob(data, oid, length)
+                info = tarfile.TarInfo(name)
+                info.mode, info.size = mode, length
+                output.addfile(info, io.BytesIO(data))
+        stream.flush()
+        return sink.digest.hexdigest(), os.fstat(stream.fileno())
+
+
+def artifact_digest(path, pin):
+    digest = hashlib.sha256()
+    with open(path, "rb", opener=lambda name, flags: os.open(
+            name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        info = os.fstat(stream.fileno())
+        _require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and os.path.samestat(info, pin)
+                 and info.st_ctime_ns == pin.st_ctime_ns and 0 < info.st_size <= MAX_ARCHIVE,
+                 "changed_artifact")
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+        _require(stream.tell() == info.st_size and path.lstat().st_ctime_ns == pin.st_ctime_ns
+                 and os.path.samestat(path.lstat(), pin), "changed_artifact")
+    return digest.hexdigest()
+
+
+def verify(entries, folder, artifact, pin, digest):
+    """Read back ordered paths, modes, lengths and every archived byte."""
+    _require(artifact_digest(artifact, pin) == digest, "changed_artifact")
+    with tarfile.open(artifact, mode="r:") as result:
+        for name, mode, oid, length in entries:
+            item = result.next()
+            _require(item is not None and item.type == tarfile.REGTYPE and item.name == name
+                     and item.mode == mode and item.size == length, "unexpected_member")
+            with result.extractfile(item) as stream:
+                data = stream.read(length + 1)
+            verify_blob(data, oid, length)
+            _require(_read(folder / name, MAX_BLOB) == data, "changed_checkout")
+        _require(result.next() is None, "extra_member")
+    _require(artifact_digest(artifact, pin) == digest, "changed_artifact")
+
+
+def gate(host, ticket):
+    """Inspect this exact known provider under the host lease. Never call step."""
+    validate_ticket(ticket)
+    host._current()
+    active = host.active(host.generation)
+    _require(active and not session_update.pending(host) and not host.unsettled(), "inactive_operator")
+    install = host.control(limit=1)
+    _require(install and install[0]["action"] == "install" and
+             install[0]["package"] == "whitewh.teams", "wrong_installation")
+    program = host.db.execute("SELECT program FROM installation").fetchone()[0]
+    _require(active["digest"] == _sha(program) == _sha(PROGRAM.read_bytes()), "unreviewed_program")
+    checkpoint = host.state_dir / "checkpoint"
+    _require(checkpoint.is_file() and not checkpoint.is_symlink() and
+             checkpoint.with_name("checkpoint.initialized").is_file(), "missing_gate")
+    with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        _require(db.execute("PRAGMA user_version").fetchone()[0] in (1, 2), "unsupported_checkpoint")
+        current = json.loads(db.execute("SELECT data FROM team").fetchone()[0])["gate"]
+        _require(current and current["kind"] == "build" and current["ticket"] == ticket, "stale_gate")
+        n, ordinal = current["task"], current["ordinal"]
+        key = f"build-{n}-{ordinal}"
+        run = db.execute("SELECT id,task,ordinal,kind,state FROM stage_run WHERE ticket=?", (ticket,)).fetchone()
+        task = json.loads(db.execute("SELECT data FROM task WHERE number=?", (n,)).fetchone()[0])
+        _require(run == (key, n, ordinal, "build", "gate") and current["id"] == key
+                 and task["state"] == "gate" and task["ordinal"] == ordinal and task["run"] == key,
+                 "changed_gate")
+    return dict(installation=install[0]["generation"], project=install[0]["project"],
+                generation=host.generation, program=active["digest"], ticket=ticket,
+                task=n, attempt=ordinal, taskSha256=_sha(canonical(task)))
+
+
+def proposal(host, repo, head, ticket):
+    """Preview a specific source check without running the scheduler or reserving work."""
+    source, entries = manifest(repo, head)
+    with host._lock(seconds=1):
+        scope = dict(gate(host, ticket), source=source, recipe=RECIPE)
+    return dict(scope=scope, scopeSha256=_sha(canonical(scope))), entries
+
+
+def _row(db, ticket):
+    validate_ticket(ticket)
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='whitewh_archives'").fetchone():
+        return None
+    return db.execute("SELECT * FROM whitewh_archives WHERE ticket=?", (ticket,)).fetchone()
+
+
+def read_result(db, ticket):
+    """Historical evidence only. A missing notification never permits another send."""
+    row = _row(db, ticket)
+    if not row:
+        return dict(status="missing")
+    scope = json.loads(row["scope"])
+    _require(_sha(row["scope"]) == row["scope_digest"] and scope["ticket"] == ticket,
+             "changed_scope")
+    installation = db.execute("SELECT generation,project FROM control ORDER BY seq LIMIT 1").fetchone()
+    _require(installation and tuple(installation) == (scope["installation"], scope["project"]),
+             "wrong_installation")
+    request = row["request"]
+    validate_ticket(request)
+    result = dict(status="unconfirmed", request=request, scope=scope, scopeSha256=row["scope_digest"])
+    if row["receipt"] is None:
+        _require(row["payload"] is None, "changed_receipt")
+        return result
+    receipt = json.loads(row["receipt"])
+    evidence = _sha(row["receipt"])
+    _require(receipt["scope"] == scope and receipt["request"] == request
+             and row["payload"] == f"{ticket} pass {evidence}", "changed_receipt")
+    result.update(receipt=receipt, evidenceSha256=evidence)
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='notifications'").fetchone():
+        note = db.execute("SELECT * FROM notifications WHERE request=?", (request,)).fetchone()
+        if note:
+            _require(note["activation"] == scope["generation"] and note["digest"] == _sha(row["payload"].encode()),
+                     "changed_notification")
+            result["status"] = note["status"]
+    return result
+
+
+def status(root, ticket):
+    """No executable loading, activation change or repository access."""
+    session_host._private(root)
+    path = root / "operator.db"
+    session_host._private(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        return read_result(db, ticket)
+
+
+def recover(host, ticket):
+    """Look up only a notification the operator already durably admitted."""
+    with host._lock(seconds=1):
+        result = read_result(host.db, ticket)
+        if result["status"] != "unknown":
+            return result
+        _require(result["scope"]["generation"] == host.generation, "stale_generation")
+        row = _row(host.db, ticket)
+    # Host.notify uses outcome for a prior request. It cannot deliver it again.
+    host.notify(row["request"], row["payload"])
+    return status(host.root, ticket)
+
+
+def run(host, repo, head, ticket, expected):
+    proposed, entries = proposal(host, repo, head, ticket)
+    _require(proposed["scopeSha256"] == expected, "different_proposal")
+    scope = proposed["scope"]
+    request = secrets.token_hex(16)
+    with host._lock(seconds=1), host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        _require(dict(gate(host, ticket), source=scope["source"], recipe=RECIPE) == scope, "changed_gate")
+        host.db.execute(SCHEMA)
+        _require(_row(host.db, ticket) is None, "already_reserved")
+        host.db.execute("INSERT INTO whitewh_archives VALUES(?,?,?,?,NULL,NULL)",
+                        (ticket, request, canonical(scope), expected))
+    # No lease on the operator during the expensive checkout and build.
+    with tempfile.TemporaryDirectory(prefix="whitewh-source-") as scratch, ExitStack() as stack:
+        folder = Path(scratch) / "checkout"
+        folder.mkdir()
+        artifact = Path(scratch) / "source.tar"
+        checkout(repo, entries, folder)
+        digest, written = archive(entries, folder, artifact)
+        pin = _pin(stack, artifact)
+        _require(os.path.samestat(pin, written) and pin.st_ctime_ns == written.st_ctime_ns, "changed_artifact")
+        verify(entries, folder, artifact, pin, digest)
+        source, _ = manifest(repo, head)
+        _require(source == scope["source"], "changed_source")
+        receipt = canonical(dict(scope=scope, request=request, artifactSha256=digest, artifactBytes=pin.st_size))
+        payload = f"{ticket} pass {_sha(receipt)}"
+        with host._lock(seconds=1), host.db:
+            host.db.execute("BEGIN IMMEDIATE")
+            _require(dict(gate(host, ticket), source=source, recipe=RECIPE) == scope, "changed_gate")
+            saved = host.db.execute("""UPDATE whitewh_archives SET receipt=?,payload=?
+                WHERE ticket=? AND request=? AND scope=? AND scope_digest=? AND receipt IS NULL""",
+                (receipt, payload, ticket, request, canonical(scope), expected))
+            _require(saved.rowcount == 1, "changed_reservation")
+        _require(artifact_digest(artifact, pin) == digest, "changed_artifact")
+        _require(git(repo, "rev-parse", "--verify", "HEAD").strip() == head.encode(), "changed_head")
+        # Host fences expired, disabled and switched activations. WhiteWh
+        # consumes only the exact pending gate ticket in its own transaction.
+        host.notify(request, payload)
+    return status(host.root, ticket)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("plan", "run", "status", "recover"):
+        cmd = commands.add_parser(name)
+        cmd.add_argument("--operator", type=Path, required=True)
+        cmd.add_argument("--ticket", required=True)
+        if name in ("plan", "run"):
+            cmd.add_argument("--repo", type=Path, required=True)
+            cmd.add_argument("--head", required=True)
+        if name == "run":
+            cmd.add_argument("--scope", required=True)
+    args = parser.parse_args(argv)
+    try:
+        root = args.operator.absolute()
+        _require(root.resolve(strict=True) == root, "noncanonical_operator")
+        if args.action == "status":
+            result = status(root, args.ticket)
+        else:
+            # No CLI operation is needed for either notify or outcome.
+            with closing(session_host.Host(root, cli="/usr/bin/false")) as host:
+                if args.action == "recover":
+                    result = recover(host, args.ticket)
+                else:
+                    repo = args.repo.resolve(strict=True)
+                    if args.action == "plan":
+                        result, _ = proposal(host, repo, args.head, args.ticket)
+                    else:
+                        result = run(host, repo, args.head, args.ticket, args.scope)
+    except ReviewError as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return 2
+    except (OSError, sqlite3.Error, tarfile.TarError, ValueError, RuntimeError,
+            TypeError, KeyError, EOFError, channel.ProtocolError):
+        print('{"error":"operator_or_source_unavailable"}', file=sys.stderr)
+        return 2
+    print(json.dumps(result, sort_keys=True))
+    return 0 if args.action == "plan" or result["status"] == "applied" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

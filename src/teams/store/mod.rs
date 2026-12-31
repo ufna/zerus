@@ -27,6 +27,9 @@ pub(crate) mod rework;
 pub(crate) use holder::{hand_back_return, holder_of, return_without_holder, NOT_RECEIVED};
 pub(crate) mod member_readability;
 mod member_sessions;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../../../extensions/agent-teams/actor/session_control.rs"]
+pub(crate) mod session_control;
 mod native_floor;
 mod native_person;
 pub(in crate::teams) mod non_delivery;

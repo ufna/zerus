@@ -82,7 +82,9 @@ four keys on the first line.
 ```
 
 The target count is a **string** from `"1"` to `"4"`. Each target is one
-fresh launch. Document what the order means to your module. The operator
+session. The owner chooses a fresh launch or one exact live conversation.
+The same `start` call acquires the corresponding handle in either case.
+Document what the order means to your module. The operator
 returns the handles in that order. Both ID labels
 must start with a lowercase ASCII letter, contain at most 40 characters
 and end with a letter or digit. The combined limit stays at 64. The
@@ -99,8 +101,15 @@ prefixes `studio`, `zerus` and `review` are reserved.
    For each slot choose Codex or Claude, a computer and an account.
    **Automatic at launch** follows the computer's current account settings
    and project priorities. Selecting a profile pins its ID. Enter one
-   existing absolute folder per remote computer. Choose **Review and
-   enable…**. If any slot is local, select the local folder in the picker.
+   existing absolute folder per remote computer for new sessions.
+   To keep a running session, select its agent and computer, then
+   **Use an existing session**. Search by name and select the session.
+   The native dialog shows its current folder, account and session ID.
+   Check these carefully. Instructions enter the existing conversation.
+   A resumed or replaced process requires a fresh approval. A failed
+   attachment cannot fall back to launching a replacement.
+   Choose **Review and enable…**. If any new session is local, select
+   the local folder in the picker.
    Review the ordered slots and folders in the native dialog.
    Confirm only if you trust the module to issue
    instructions to agents running with your account and OS permissions.
