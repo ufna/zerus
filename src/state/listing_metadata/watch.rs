@@ -518,6 +518,15 @@ pub(super) fn require_bound_store<T>(result: anyhow::Result<T>) -> anyhow::Resul
 }
 
 impl WatchCut {
+    // For Watch scheduling tests only. No database can satisfy this cut.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn unpublished_for_test() -> Self {
+        Self {
+            cut: coverage::Cut { epoch: String::new(), generation: 0, high_water: 0, database: (0, 0) },
+            writes: 0,
+        }
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn retired_in(&self, store: &Store) -> anyhow::Result<bool> {
         if point::retired_through(store)? <= self.cut.high_water {

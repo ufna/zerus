@@ -255,7 +255,7 @@ pub(crate) fn run(config: &Config, args: &[String], dry: bool) -> Result<i32> {
             // subscription invalidations and Git writers for the next pulse.
             watch.update_mode(now);
             if watch.revision_retry.is_some() {
-                watch.check_publication(now, Journal::Unchanged);
+                watch.check_publication(now, Journal::Unchanged, Vec::new());
             }
         } else if watch.launch_check_due(now).is_some_and(|due| now >= due) {
             watch.check_launch_hint(now);
@@ -2337,13 +2337,29 @@ impl<'a> Watch<'a> {
             return;
         }
         let candidates = self.launches.next(&journal);
-        self.check_publication(now, journal);
+        self.check_publication(now, journal, candidates);
+    }
+
+    fn check_publication(&mut self, now: Instant, journal: Journal, candidates: Vec<uuid::Uuid>) {
+        self.schedule_publication(now, journal);
+        // A launch has only its original hint and one retry. A saved
+        // prompt can be checked again on every pending pulse. Don't let
+        // that optional read occupy the worker on both launch attempts.
         if !candidates.is_empty() {
             self.start_launches(candidates);
         }
+        #[cfg(target_os = "linux")]
+        if self.catalog_idle() && self.indexed
+            && (self.point_pending_since.is_some() || self.publication_retry_until.is_some())
+            && self.listing_due.is_none_or(|due| due > now) && self.refresh_due.is_none()
+            && self.snapshot_sent && !self.pending && !self.catalog_resync
+            && self.out.writer.backlog() <= DEFER_BYTES
+        {
+            self.start_progress();
+        }
     }
 
-    fn check_publication(&mut self, now: Instant, journal: Journal) {
+    fn schedule_publication(&mut self, now: Instant, journal: Journal) {
         #[cfg(target_os = "macos")]
         let previous = {
             if self.revision_retry.is_some() || !matches!(journal, Journal::Unchanged) {
@@ -2664,17 +2680,6 @@ impl<'a> Watch<'a> {
             && deadline.zip(self.listed_at).is_some_and(|(due, started)| started >= due);
         if !self.full_emit_pending && !retrying && deadline.is_none_or(|due| now >= due) {
             self.schedule(now, "safety_interval");
-        }
-        // Individually verified prompts can also bridge the first wait
-        // for a point publication or its replacement walk. Only a failed
-        // publication retry may move the deadline in apply_progress.
-        #[cfg(target_os = "linux")]
-        if (self.point_pending_since.is_some() || self.publication_retry_until.is_some())
-            && self.listing_due.is_none_or(|due| due > now) && self.refresh_due.is_none()
-            && self.snapshot_sent && !self.pending && !self.catalog_resync
-            && self.out.writer.backlog() <= DEFER_BYTES
-        {
-            self.start_progress();
         }
     }
 
