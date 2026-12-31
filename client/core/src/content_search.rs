@@ -32,19 +32,27 @@ pub struct Context {
     after: Vec<ContextRow>,
 }
 
-fn read_context<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Context>, D::Error> {
+fn read_context<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Context>, D::Error> {
     let value = Value::deserialize(deserializer)?;
     // Discard a malformed optional preview without hiding the match.
-    if ["before", "after"].iter().any(|side| value[*side].as_array().is_none_or(|rows| rows.len() > 2)) {
+    if ["before", "after"]
+        .iter()
+        .any(|side| value[*side].as_array().is_none_or(|rows| rows.len() > 2))
+    {
         return Ok(None);
     }
-    Ok(serde_json::from_value::<Context>(value).ok().filter(|context| {
-        !(context.before.is_empty() && context.after.is_empty())
-            && context.before.iter().chain(&context.after).all(|row| {
-                (0.0..=8.64e12).contains(&row.at)
-                    && !row.text.trim().is_empty() && row.text.chars().count() <= 1025
-            })
-    }))
+    Ok(serde_json::from_value::<Context>(value)
+        .ok()
+        .filter(|context| {
+            !(context.before.is_empty() && context.after.is_empty())
+                && context.before.iter().chain(&context.after).all(|row| {
+                    (0.0..=8.64e12).contains(&row.at)
+                        && !row.text.trim().is_empty()
+                        && row.text.chars().count() <= 1025
+                })
+        }))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -63,7 +71,11 @@ pub struct Hit {
     pub category: String,
     pub snippet: String,
     pub event: Value,
-    #[serde(default, deserialize_with = "read_context", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "read_context",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub context: Option<Context>,
     #[serde(default)]
     pub content_truncated: bool,
@@ -204,7 +216,8 @@ fn decode_results(query: &str, value: Value) -> Result<Reply, ReadError> {
         for hit in primary {
             if let Some(fresh) = reply.results.iter_mut().find(|row| same_hit(row, &hit)) {
                 if fresh.context.is_none()
-                    && fresh.role == hit.role && fresh.at == hit.at
+                    && fresh.role == hit.role
+                    && fresh.at == hit.at
                     && fresh.event["source"] == hit.event["source"]
                     && fresh.event["detail"] == hit.event["detail"]
                 {
@@ -614,7 +627,12 @@ pub fn read_progressive(
 ) -> Result<Reply, ReadError> {
     let mut request = invocation(computer, query)?;
     let encoded = scope.map(Scope::encode).transpose()?;
-    let Capabilities { indexed, scoped, progressive, context } = capabilities(hgs, &request, computer, cancel)?;
+    let Capabilities {
+        indexed,
+        scoped,
+        progressive,
+        context,
+    } = capabilities(hgs, &request, computer, cancel)?;
     if indexed {
         request
             .args
@@ -634,7 +652,8 @@ pub fn read_progressive(
     if staged {
         request.args.push("--index-preview".into());
     }
-    let mut value = crate::reads::decode(&Read::Recovery, execute(hgs, &request, MAX_REPLY, cancel)?)?;
+    let mut value =
+        crate::reads::decode(&Read::Recovery, execute(hgs, &request, MAX_REPLY, cancel)?)?;
     if staged && value["supplement"] == true {
         let mut first = decode(query, value.clone())?;
         if let Some(scope) = scope {
@@ -650,8 +669,8 @@ pub fn read_progressive(
         }
         request.args.pop();
         request.args.push("--index-supplement".into());
-        value["fallback"] = crate::reads::decode(&Read::Recovery,
-            execute(hgs, &request, MAX_REPLY, cancel)?)?;
+        value["fallback"] =
+            crate::reads::decode(&Read::Recovery, execute(hgs, &request, MAX_REPLY, cancel)?)?;
     }
     let mut reply = decode(query, value)?;
     if let Some(scope) = scope {
@@ -676,14 +695,34 @@ mod tests {
     fn neighbours_are_optional_bounded_text_only_and_stay_with_the_exact_hit() {
         let mut old = hit();
         old["context"] = json!({"before":[{"mine":true,"at":2,"text":"question","action":"private"}],"after":[]});
-        let reply = decode("needle", indexed(vec![old.clone()], json!({"query":"needle","results":[hit()]}))).unwrap();
-        assert_eq!(json!(reply.results[0].context), json!({"before":[{"mine":true,"at":2.0,"text":"question"}],"after":[]}));
+        let reply = decode(
+            "needle",
+            indexed(
+                vec![old.clone()],
+                json!({"query":"needle","results":[hit()]}),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            json!(reply.results[0].context),
+            json!({"before":[{"mine":true,"at":2.0,"text":"question"}],"after":[]})
+        );
         let mut revised = hit();
         revised["event"]["detail"] = json!("edited needle");
-        let reply = decode("needle", indexed(vec![old.clone()], json!({"query":"needle","results":[revised]}))).unwrap();
+        let reply = decode(
+            "needle",
+            indexed(
+                vec![old.clone()],
+                json!({"query":"needle","results":[revised]}),
+            ),
+        )
+        .unwrap();
         assert!(reply.results[0].context.is_none());
-        for bad in [json!([{"mine":false,"at":2,"text":"x".repeat(1026)}]),
-            json!([{}, {}, {}]), json!([{"type":"PreToolUse","detail":"tool"}])] {
+        for bad in [
+            json!([{"mine":false,"at":2,"text":"x".repeat(1026)}]),
+            json!([{}, {}, {}]),
+            json!([{"type":"PreToolUse","detail":"tool"}]),
+        ] {
             old["context"]["after"] = bad;
             let reply = decode("needle", indexed(vec![old.clone()], Value::Null)).unwrap();
             assert!(reply.results[0].context.is_none());
