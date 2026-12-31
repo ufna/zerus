@@ -24,6 +24,11 @@ below use the [source operator CLI](control.md) and its [session contract](../..
 
 ## Other behavior to check before moving work
 
+The [New team editor](new-team.md) prepares a Standard plan before
+installation. You can also give its JSON format to an ordinary Lead
+session. Both paths produce the same editable, unapproved draft. The
+offline editor does not issue instructions or bind real accounts.
+
 | Fork reference | Provider behavior and limits |
 | --- | --- |
 | **Roster and scheduling**<br>Guide lines 12–41, `models.rs:1–8`, `rights.rs:1–13`, `dispatcher_rebalance.rs:7–11` | [Configure](configure.py) 3–16 ordered Codex or Claude slots, four by default. [Desktop approval](../../docs/provider-sdk.md#install-a-session-provider) fixes up to four computers. Balancing can move an eligible first assignment to an already bound idle worker. A [standby](roster.md#choose-a-standby-before-release) can take a draft assignment once after a proven refusal before work. A [sub-team](subteams.md) routes decisions and the summary to its parent task's assignee within one approved phase and roster. No independent child installation, general roster swaps, automatic model or effort changes, launch-rights matching or model servers. |

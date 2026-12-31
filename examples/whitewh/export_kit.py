@@ -1,6 +1,7 @@
 """Export one reviewable source kit from a committed Zerus tree. No publication."""
 from pathlib import Path
 import argparse
+import base64
 import hashlib
 import os
 import posixpath
@@ -26,6 +27,8 @@ FILES = [
         "whitewh.py", "README.md", "designer.css", "designer.html",
         "designer.js", "designer.md", "designer.py", "source_archive.py",
         "guidebook.css", "guidebook.js", "test_standby.py", "test_standby_policy.py",
+        "new-team.md", "new_team.html", "new_team.css", "new_team.js", "new_program.js",
+        "test_new_team.py", "test_plan_lineage.py", "test_new_program.py",
         "checks.css", "checks.js", "measurements.py", "test_measurements.py",
         "workspace.py", "workspace.md", "test_stream.py", "test_workspace.py",
         "test_designer.py", "test_source_archive.py", "test_whitewh.py",
@@ -60,6 +63,22 @@ def git(*args):
                                     "-C", ROOT, *args])
 
 
+def wizard(data):
+    """Assemble from one Git revision. No imports or execution from that tree."""
+    def asset(name):
+        return data["examples/whitewh/" + name]
+
+    page = asset("new_team.html")
+    js = asset("new_program.js") + b"\n" + asset("new_team.js")
+    for key, value in ((b"/*NEW_TEAM_CSS*/", asset("new_team.css")),
+                       (b"/*NEW_TEAM_JS*/", js),
+                       (b"__WHITEWH_SOURCE__", base64.b64encode(asset("whitewh.py")))):
+        if page.count(key) != 1:
+            raise ValueError("Unexpected New team template")
+        page = page.replace(key, value)
+    return page
+
+
 def content(revision):
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise ValueError("Provide the complete Git commit ID")
@@ -82,6 +101,7 @@ def content(revision):
         if path.endswith(".md"):
             raw = re.sub(r"\]\(([^ )]+)\)", link, raw.decode()).encode()
         data[path] = raw
+    data["new-team.html"] = wizard(data)
     readme = git("cat-file", "blob", revision + ":examples/whitewh/handoff.md")
     data["README.md"] = (readme.replace(b"ZERUS_REVISION", revision.encode())
                         .replace(b"](../../docs/", b"](docs/")

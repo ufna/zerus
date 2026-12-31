@@ -18,10 +18,10 @@ import sys
 import uuid
 
 if __package__:
-    from .configure import recognized
+    from .configure import recognized, checkpoint_team
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from configure import recognized
+    from configure import recognized, checkpoint_team
     sys.path.pop(0)
 
 HERE = Path(__file__).resolve().parent
@@ -292,7 +292,7 @@ def apply_edits(pages, scope, patch, approval):
         pages.select(original)
 
 
-def include_timing(snapshot, checkpoint):
+def include_timing(snapshot, checkpoint, program):
     """Read structured fields at the exported revision. Never parse display labels or load messages."""
     check(checkpoint == checkpoint.resolve(strict=True) and checkpoint.is_file()
           and checkpoint.with_name("checkpoint.initialized").is_file(), "Missing plan checkpoint")
@@ -303,7 +303,7 @@ def include_timing(snapshot, checkpoint):
     with closing(sqlite3.connect(checkpoint.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        revision = json.loads(db.execute("SELECT data FROM team").fetchone()[0])["revision"]
+        revision = checkpoint_team(db, program)["revision"]
         check(revision == snapshot["revision"], "Team changed. Export again")
         ids = db.execute("SELECT number, data FROM task ORDER BY number LIMIT 65").fetchall()
         check(len(ids) == len(tasks) <= LIMIT)
@@ -383,7 +383,7 @@ def run(args):
         snapshot = pages.snapshot(scope)
         with host._lock(seconds=1):
             check(identity(host, scope["program"]) == scope, "Installation changed. Export again")
-            include_timing(snapshot, host.state_dir / "checkpoint")
+            include_timing(snapshot, host.state_dir / "checkpoint", program)
             if args.measurements:
                 sys.path.insert(0, str(HERE))
                 try:

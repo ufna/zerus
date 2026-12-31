@@ -228,13 +228,7 @@ def inspect(root, team, now, add):
             generation, program = install["generation"], install["program"]
             require(str(uuid.UUID(generation)) == generation == saved["generation"], "wrong_generation")
             require(control.recognized(program) and control.digest(program) == install["digest"], "unknown_program")
-            # The provider pins the decoded history, including any cutover plan.
-            transfer = re.search(rb"^TRANSFER = json\.loads\(([^\n]*)\)$", program, re.M)
-            history = None
-            if transfer:
-                obj = json.loads(json.loads(transfer[1]))
-                history = control.digest(json.dumps(obj, ensure_ascii=False, sort_keys=True,
-                                                    separators=(",", ":")).encode())
+            history = control.source_pin(program)
             host = SimpleNamespace(root=root, generation=generation, db=db)
             require(re.fullmatch("[a-f0-9]{64}", saved["scope_sha"]) and saved["binding"] == control.binding(
                 host, saved["cli"], saved["cli_sha"], saved["scope_sha"]), "wrong_binding")

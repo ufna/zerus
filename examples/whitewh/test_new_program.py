@@ -1,0 +1,46 @@
+"""The offline New team download and the CLI must yield the same reviewed program."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+import configure
+import test_new_team
+import whitewh
+
+
+class Download(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "JavaScript interoperability requires Node")
+    def test_program_bytes_and_budget_match_across_all_roster_sizes(self):
+        plans, expected = [], []
+        for count in range(3, 17):
+            members = ["Leader"] + [f"Worker {i}" for i in range(2, count)] + ["Reviewer"]
+            plan = dict(test_new_team.plan(), name="План 😺", members=members, phases=[dict(
+                name="Первая фаза", barrier=True,
+                tasks=[test_new_team.task("Literal $& and $' and </script> and " + chr(96) + " and 漢字",
+                                         owner=count-1, pipeline=key, criteria=r'Check \n and "\u007f"')
+                       for key in whitewh.CATALOG])])
+            plans.append(plan)
+            image = configure.render(count, plan=plan)
+            estimate = whitewh.validate_plan(plan)
+            expected.append([hashlib.sha256(image).hexdigest(),
+                             {k: estimate[k] for k in ("starts", "sends", "operations")}])
+        # Only the trusted generator runs. The fixtures are JSON data.
+        script = Path(__file__).with_name("new_program.js").read_text()
+        template = base64.b64encode(configure.BASE.read_bytes()).decode()
+        script = script.replace("__WHITEWH_SOURCE__", template)
+        script += """
+const hash = require("node:crypto").createHash;
+const plans = JSON.parse(process.argv[2]);
+console.log(JSON.stringify(plans.map(p =>
+  [hash("sha256").update(makeTeamProgram(p)).digest("hex"), onePass(p)])));
+"""
+        answer = subprocess.check_output(["node", "-", json.dumps(plans)], input=script.encode(), timeout=12)
+        self.assertEqual(json.loads(answer), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

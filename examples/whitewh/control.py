@@ -20,7 +20,7 @@ import time
 KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "examples/whitewh"), str(KIT)]
 try:
-    from configure import BASE, MAX_SIZE, recognized
+    from configure import BASE, MAX_SIZE, recognized, source_pin
     from import_fork import unique
     from source_archive import exportable
     from scripts.extensions.provider_lab import session_host, session_update, session_views

@@ -7,20 +7,22 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 BASE = Path(__file__).resolve().with_name("whitewh.py")
 MAX_SIZE = 524288
 if __package__:
     from .import_fork import read_snapshot, validate
-    from . import continuity
+    from . import continuity, whitewh
 else:
     sys.path.insert(0, str(BASE.parent))
     from import_fork import read_snapshot, validate
     import continuity
+    import whitewh
     sys.path.pop(0)
 
-MARKER = b"\nTRANSFER = None\n"
+PLAN_LIMIT = 65536
 
 
 def check(ok, reason="Invalid installation configuration"):
@@ -83,22 +85,48 @@ def validate_transfer(data):
             remap[key] = len(remap) + 1
 
 
-def render(count, transfer=None):
+def render(count, transfer=None, *, plan=None):
     check(type(count) is int and 3 <= count <= 16)
+    if plan is not None:
+        whitewh.validate_plan(plan)
+        check(transfer is None and len(plan["members"]) == count)
     source = BASE.read_bytes()
     for before, after in ((b'"targets":"4"', f'"targets":"{count}"'.encode()),
                           (b"\nTARGET_COUNT = 4\n", f"\nTARGET_COUNT = {count}\n".encode())):
         check(source.count(before) == 1, "Unknown kit version")
         source = source.replace(before, after)
-    if transfer is not None:
-        check(source.count(MARKER) == 1, "Missing transfer support")
+    for label, data in ((b"TRANSFER", transfer), (b"PLAN", plan)):
+        if data is None:
+            continue
+        marker = b"\n" + label + b" = None\n"
+        check(source.count(marker) == 1, "Missing draft support")
         # A JSON string literal is also an inert ASCII Python string. No template
         # expressions, coding cookies or source fragments are accepted.
-        inner = json.dumps(transfer, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        inner = json.dumps(data, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
         literal = json.dumps(inner, ensure_ascii=True).encode("ascii")
-        source = source.replace(MARKER, b"\nTRANSFER = json.loads(" + literal + b")\n")
+        source = source.replace(marker, b"\n" + label + b" = json.loads(" + literal + b")\n")
     check(len(source) <= MAX_SIZE, "Program exceeds the reviewed size limit")
     return source
+
+
+def _literal(source, name):
+    match = re.search(rb"^" + name + rb" = json\.loads\(([^\n]*)\)$", source, re.M)
+    return json.loads(json.loads(match[1])) if match else None
+
+
+def source_pin(source):
+    """Only call after exact recognition of a kit program."""
+    return whitewh.source_pin(_literal(source, b"TRANSFER"), _literal(source, b"PLAN"))
+
+
+def checkpoint_team(db, source, *, minimum=1):
+    """Direct readers need the same seed check as the guest after a program switch."""
+    check(whitewh.checkpoint_version(db) >= minimum, "Unsupported WhiteWh checkpoint")
+    item = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+    count = int(re.search(rb'"targets":"([0-9]+)"', source[:256])[1])
+    check(len(item["roles"]) == count and item.get("previous_team") == source_pin(source),
+          "Different WhiteWh installation")
+    return item
 
 
 def recognized(source):
@@ -109,12 +137,10 @@ def recognized(source):
         count = re.search(rb'"targets":"([0-9]{1,2})"', source[:256])
         if not count:
             return False
-        transfer = None
-        match = re.search(rb"^TRANSFER = json\.loads\(([^\n]*)\)$", source, re.M)
-        if match:
-            transfer = json.loads(json.loads(match[1]))
+        transfer = _literal(source, b"TRANSFER")
+        if transfer is not None:
             validate_transfer(transfer)
-        return source == render(int(count[1]), transfer)
+        return source == render(int(count[1]), transfer, plan=_literal(source, b"PLAN"))
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return False
 
@@ -136,9 +162,38 @@ def prepare(count, path, team, *, before=None, cutover=None):
     return review, program
 
 
+def prepare_plan(path):
+    """Accept inert UTF-8 data from a person or agent. Never execute plan input."""
+    def unique(pairs):
+        obj = dict(pairs)
+        check(len(obj) == len(pairs), "Duplicate plan key")
+        return obj
+
+    with open(path, "rb", opener=lambda name, flags: os.open(
+            name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as src:
+        before = os.fstat(src.fileno())
+        check(stat.S_ISREG(before.st_mode) and before.st_size <= PLAN_LIMIT,
+              "Use a regular plan file up to 65536 bytes")
+        raw = src.read(PLAN_LIMIT + 1)
+        after = path.lstat()
+        check(len(raw) == before.st_size and os.path.samestat(before, after)
+              and before.st_ctime_ns == after.st_ctime_ns, "Plan changed while reading")
+    try:
+        plan = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except (RecursionError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError("Invalid UTF-8 plan JSON") from error
+    estimate = whitewh.validate_plan(plan)
+    count = len(plan["members"])
+    program = render(count, plan=plan)
+    return dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),
+                plan=plan, onePass=estimate, overBudget=estimate["operations"] > estimate["limit"]), program
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--slots", type=int, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--slots", type=int)
+    mode.add_argument("--plan", type=Path, help="New team draft in whitewh.team/1 format")
     parser.add_argument("--snapshot", type=Path, help="Closed, standalone copy of teams.sqlite3")
     parser.add_argument("--team", help="Exact team ID in the snapshot")
     parser.add_argument("--before", type=Path, help="Earlier independent backup for draft transfer")
@@ -147,12 +202,18 @@ def main():
     parser.add_argument("--expect", help="Reviewed sha256, required when writing a new file")
     args = parser.parse_args()
     try:
-        review, program = prepare(args.slots, args.snapshot, args.team, before=args.before, cutover=args.cutover)
+        if args.plan is not None:
+            check(all(arg is None for arg in (args.snapshot, args.team, args.before, args.cutover)),
+                  "A new plan cannot include a transfer")
+            review, program = prepare_plan(args.plan)
+        else:
+            review, program = prepare(args.slots, args.snapshot, args.team, before=args.before, cutover=args.cutover)
         if args.output is None:
             check(args.expect is None, "--expect requires --output")
             print(json.dumps(review, ensure_ascii=True, indent=2))
             return
         check(review["sha256"] == args.expect, "Review this exact program before writing")
+        check(not review.get("overBudget"), "Split the plan to fit the installation operation limit")
         with os.fdopen(os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
             stream.write(program)
             stream.flush()

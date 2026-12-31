@@ -11,6 +11,7 @@ from contextlib import closing, contextmanager
 
 
 TRANSFER = None
+PLAN = None
 API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notify": 1, "migrate": 1, "graph.edit": 1}
 # Match the number of ordered, single-use settings targets in the header.
 TARGET_COUNT = 4
@@ -109,8 +110,16 @@ def initial():
                 error="", templates={}, proposal=None)
 
 
+def source_pin(transfer, plan):
+    """Keep the original lineage field so older programs also refuse a different seed."""
+    if plan is not None:
+        require(transfer is None)
+        return "plan/" + hashlib.sha256(encode(plan).encode()).hexdigest()
+    return hashlib.sha256(encode(transfer).encode()).hexdigest() if transfer else None
+
+
 def history_pin():
-    return hashlib.sha256(encode(TRANSFER).encode()).hexdigest() if TRANSFER else None
+    return source_pin(TRANSFER, PLAN)
 
 
 def marker(path):
@@ -167,13 +176,15 @@ def store(path):
         if not initialized:
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA)
             snapshot = initial()
-            if TARGET_COUNT != 4 or TRANSFER:
+            if TARGET_COUNT != 4 or TRANSFER or PLAN is not None:
                 enable_extended(db)
-            if TRANSFER:
+            if TRANSFER or PLAN is not None:
                 snapshot["previous_team"] = history_pin()
             db.execute("INSERT INTO team VALUES (?)", (encode(snapshot),))
             if TRANSFER and "cutover" in TRANSFER:
                 seed_drafts(db, TRANSFER["cutover"]["commands"])
+            elif PLAN is not None:
+                seed_plan(db, PLAN)
             db.commit()
             marker(path).touch(exist_ok=False)
         db.execute("BEGIN IMMEDIATE")
@@ -211,7 +222,7 @@ def migrate(path, event):
 def team(db):
     m = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
     if m.get("previous_team") != history_pin():
-        raise ValueError("Wrong WhiteWh snapshot. Use the original import.")
+        raise ValueError("Wrong WhiteWh snapshot. Use the original plan or import.")
     targets, sessions = m["targets"], m["sessions"]
     if (len(m["roles"]) != TARGET_COUNT or type(targets) is not list or
             (targets and not valid_targets(targets)) or
@@ -3167,3 +3178,74 @@ def seed_drafts(db, groups):
             and all(not item["released"] for item in project.meta["phases"]))
     project.meta.update(selected=1, page=0, focus=0)
     project.save(force=True)
+
+
+def validate_plan(data):
+    """Validate the data-only format in both the author tool and the installed program."""
+    def check(ok, field):
+        if not ok:
+            raise ValueError("Invalid team plan field " + field)
+
+    def fields(obj, names, path):
+        check(type(obj) is dict and obj.keys() == set(names.split()), path)
+
+    fields(data, "format name goal members phases", "root")
+    check(data["format"] == "whitewh.team/1", "format")
+    check(plain(data["name"], 48), "name")
+    check(plain(data["goal"]) and len(data["goal"].encode()) <= 120, "goal")
+    members = data["members"]
+    check(type(members) is list and 3 <= len(members) <= 16
+          and all(plain(name, 24) for name in members) and len(set(members)) == len(members), "members")
+    count = len(members)
+    phases = data["phases"]
+    check(type(phases) is list and 1 <= len(phases) <= PHASES, "phases")
+    number, sends, starts = 0, 0, set()
+    for i, group in enumerate(phases, 1):
+        path = f"phase {i}"
+        fields(group, "name barrier tasks", path)
+        check(plain(group["name"], 48), path + ".name")
+        check(type(group["barrier"]) is bool and (i > 1 or group["barrier"]), path + ".barrier")
+        tasks = group["tasks"]
+        check(type(tasks) is list and 1 <= len(tasks) <= TASKS - number, path + ".tasks")
+        for item in tasks:
+            number += 1
+            at = f"task {number}"
+            fields(item, "text criteria owner pipeline minutes deps", at)
+            check(plain(item["text"]), at + ".text")
+            check(item["criteria"] == "" or plain(item["criteria"]), at + ".criteria")
+            check(len((item["text"] + item["criteria"]).encode()) <= 108, at + ".text+criteria")
+            check(type(item["owner"]) is int and 2 <= item["owner"] < count, at + ".owner")
+            check(type(item["minutes"]) is int and 1 <= item["minutes"] <= 1440, at + ".minutes")
+            check(type(item["pipeline"]) is str and item["pipeline"] in CATALOG, at + ".pipeline")
+            deps = item["deps"]
+            check(type(deps) is list and len(deps) <= 8 and
+                  all(type(n) is int and 0 < n < number for n in deps)
+                  and deps == sorted(set(deps)), at + ".deps")
+            task = dict(item, routes=[0, 0, 0])
+            for kind in ("work", *CATALOG[item["pipeline"]]):
+                slot = executor(task, kind, count)
+                if slot:
+                    starts.add(slot)
+                    sends += 1
+    return dict(tasks=number, phases=len(phases), starts=len(starts), sends=sends,
+                operations=len(starts) + sends, limit=EFFECTS)
+
+
+def seed_plan(db, data):
+    """Create only unapproved drafts in the fresh installation's first transaction."""
+    validate_plan(data)
+    p = Project(db)
+    require(len(data["members"]) == TARGET_COUNT and not p.tasks and not p.pending
+            and not p.meta["effects"] and not p.meta["targets"])
+    p.meta.update(name=data["name"], goal=data["goal"], roles=data["members"].copy(), phases=[])
+    for group in data["phases"]:
+        p.meta["phases"].append(dict(phase(group["name"]), barrier=group["barrier"]))
+        p.meta["selected"] = len(p.meta["phases"])
+        for row in group["tasks"]:
+            # A leading bracket in a title is literal. Only deps carries edges.
+            item = p.add(row["text"], literal=True)
+            item.update(owner=row["owner"], criteria=row["criteria"], minutes=row["minutes"],
+                        pipeline=row["pipeline"], deps=row["deps"].copy())
+            require(not p.issue(item))
+    p.meta.update(selected=1, page=0, focus=0)
+    p.save(force=True)

@@ -97,7 +97,7 @@ class Designer(unittest.TestCase):
             db.execute("UPDATE stage_run SET started=115, ended=120 WHERE kind='work' AND ordinal=2")
             db.execute("UPDATE stage_run SET started=120, ended=128 WHERE kind='review'")
         snapshot = f.export()
-        d.include_timing(snapshot, f.path)
+        d.include_timing(snapshot, f.path, d.PROGRAM.read_bytes())
         value = snapshot["tasks"][0]["timing"]
         self.assertEqual((value["work"], value["checks"], value["rework"]), (20, 16, 15))
         self.assertEqual((value["gates"], value["pending"]), (0, 1))
@@ -111,7 +111,7 @@ class Designer(unittest.TestCase):
         self.click("history")
         self.assertIn("20s against", str(whitewh.view(f.path, d.PAGE)))
         with self.assertRaises(d.Refused):
-            d.include_timing(snapshot, f.path)
+            d.include_timing(snapshot, f.path, d.PROGRAM.read_bytes())
 
     def test_paged_roster_projects_all_slots_and_assignments(self):
         from test_roster import provider

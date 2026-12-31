@@ -14,7 +14,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from import_fork import unique
-    from source_archive import (ReviewError, _require, _sha, canonical, channel, identity_of,
+    from source_archive import (ReviewError, _require, _sha, canonical, channel, checked_team, identity_of,
                                 recognized, session_host, session_update, validate_ticket)
     from review_git import run_bounded
 finally:
@@ -89,7 +89,7 @@ def _review(host, task, until, target):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
-        _require(db.execute("PRAGMA user_version").fetchone()[0] in (401, 402, 501, 502, 601, 602), "wrong_schema")
+        checked_team(db, row["program"], minimum=401)
         row = db.execute("SELECT data FROM task WHERE number=?", (task,)).fetchone()
         _require(row, "missing_task")
         item = json.loads(row[0], object_pairs_hook=unique)
