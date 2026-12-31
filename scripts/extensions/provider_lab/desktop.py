@@ -73,20 +73,25 @@ def _hex(value, size=32):
     return isinstance(value, str) and len(value) == size and re.fullmatch("[0-9a-f]+", value)
 
 
-def _manifest(source):
+def _header(source):
+    _check(isinstance(source, str))
     line = source.partition("\n")[0]
     _check(line.startswith(HEADER) and "\r" not in line.removesuffix("\r"))
-    data = _object(line[len(HEADER):])
+    return _object(line[len(HEADER):])
+
+
+def _manifest(source):
+    data = _header(source)
     _check(set(data) == {"api", "id", "name"} and data["api"] == "provider.view/1" and _package(data["id"]))
     name = data["name"]
     _check(isinstance(name, str) and 1 <= len(name) <= 64 and name.strip() == name and name.isprintable())
     return data["id"], name
 
 
-def _validate(source, manifest=_manifest):
+def _validate(source, manifest=_manifest, *, session=False):
     _check(isinstance(source, str))
     program = source.encode()
-    _check(len(program) <= 65536)
+    _check(len(program) <= (channel.SESSION_PROGRAM_BYTES if session else channel.PROGRAM_BYTES))
     package, name = manifest(source)
     try:
         # Importing the staged file must interpret these same UTF-8 bytes.
@@ -225,7 +230,7 @@ class _Program:
             source.write_bytes(program)
             try:
                 with closing(channel.Worker(self, root, self.token, source, isolate=True,
-                                            desktop=True, state_dir=work)) as child:
+                                            desktop=True, state_dir=work, session=self.session_preview)) as child:
                     reply = child.invoke(self, method, event)
                 # The guest can still change its files during Python teardown.
                 _check(child.process.returncode == 0, "unavailable")
@@ -425,12 +430,19 @@ def dispatch(root, request):
         return registry.catalog()
 
 
-def main(handler=dispatch):
+def main(handler=dispatch, *, session_installs=False):
     os.umask(0o077)
     try:
-        data = sys.stdin.buffer.read(MAX_INPUT + 1)
-        _check(len(data) <= MAX_INPUT and len(sys.argv) == 2)
-        reply = {"ok": handler(Path(sys.argv[1]), _object(data.decode()))}
+        # A JSON string can encode a single source byte as a six-byte
+        # escape. Allow this overhead only for the session installer.
+        limit = channel.SESSION_PROGRAM_BYTES * 6 + 128 if session_installs else MAX_INPUT
+        data = sys.stdin.buffer.read(limit + 1)
+        _check(len(data) <= limit and len(sys.argv) == 2)
+        request = _object(data.decode())
+        _check(len(data) <= MAX_INPUT or
+               (set(request) == {"op", "source"} and request["op"] == "add"
+                and _header(request["source"]).get("api") == "provider.session/1"))
+        reply = {"ok": handler(Path(sys.argv[1]), request)}
     except BlockingIOError:
         reply = {"error": "busy"}
     except Failure as error:

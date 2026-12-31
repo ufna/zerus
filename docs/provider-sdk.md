@@ -73,16 +73,19 @@ files and close SQLite connections before returning.
 
 ## Install a session provider
 
-Start with [Workroom](../examples/workroom/README.md). Keep the same
-source file, runtime and name limits as a display tool. Use exactly these
-four keys on the first line.
+Start with [Workroom](../examples/workroom/README.md). A session provider
+is one UTF-8 Python file up to 524,288 bytes (512 KiB), including the header.
+The runtime and name limits match those for a display tool. Use exactly
+these four keys on the first line.
 
 ```python
 # zerus-provider: {"api":"provider.session/1","id":"example.workroom","name":"Workroom","targets":"3"}
 ```
 
-The target count is a **string** from `"1"` to `"4"`. Each target is one
-session. The owner chooses a fresh launch or one exact live conversation.
+The target count is a **decimal string** from `"1"` to `"16"` without
+leading zeros, spaces or signs. Each target is one session. You can use
+up to four distinct computers, including the local computer if selected.
+The owner chooses a fresh launch or one exact live conversation.
 The same `start` call acquires the corresponding handle in either case.
 Document what the order means to your module. The operator
 returns the handles in that order. Both ID labels
@@ -110,7 +113,9 @@ prefixes `studio`, `zerus` and `review` are reserved.
    attachment cannot fall back to launching a replacement.
    Choose **Review and enable…**. If any new session is local, select
    the local folder in the picker.
-   Review the ordered slots and folders in the native dialog.
+   Review the ordered slots and folders in the native dialog. For custom
+   plans, **Next** shows up to four more slots. Only **Trust and enable**
+   on the last page grants access.
    Confirm only if you trust the module to issue
    instructions to agents running with your account and OS permissions.
    The folder sets the working directory. Agents can access other files.
@@ -132,6 +137,8 @@ prefixes `studio`, `zerus` and `review` are reserved.
    Remove the ended installation and add the file again for a new
    approval. Removal retains private operator records and receipts.
 
+The desktop upgrades its existing registry automatically, preserving
+approved program bytes, slot order, receipts and remaining budgets.
 The desktop runs its own operator on Linux and macOS. A remote computer
 must be live in Zerus, reachable using the same SSH alias with a verified
 host key, and support [owner admission](provider-sessions.md). Each owner
@@ -141,8 +148,10 @@ the same outputs. Use the source SDK below for program migration.
 
 ## Source SDK experiments
 
-Use one UTF-8 Python file up to 65,536 bytes, with the Python 3.9 standard
-library only. No imports from Zerus. The process gets a private working
+Use one UTF-8 Python file with the Python 3.9 standard library only.
+The simulator and display tools accept up to 65,536 bytes. The
+[session operator](provider-sessions.md) accepts up to 524,288 bytes.
+No imports from Zerus. The process gets a private working
 directory. It is read-only for `groups` and writable for ordinary steps. Use the supplied pathlib.Path as a SQLite database
 or other checkpoint. Keep the directory below 16 MiB and 128 entries.
 No network, shell, credentials, subprocesses, symlinks or external files.

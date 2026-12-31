@@ -56,6 +56,50 @@ class Operator(unittest.TestCase):
         self.targets = self.port({"op": "targets"})["targets"]
         return h
 
+    def test_expanded_scope_preserves_the_original_grant_bounds_and_order(self):
+        slot = self.review["targets"][0]["slots"][0]
+        targets = [dict(machine=self.machine, slots=[dict(slot, account=f"a{i}-{j}") for j in range(4)])
+                   for i in range(16)]
+        for bad in (targets + [targets[0]], targets[1:] + [dict(targets[0], slots=[slot] * 5)],
+                    [dict(targets[0], slots=[slot] * 9)],
+                    [dict(targets[0], machine=str(uuid.uuid4())) for _ in range(9)]):
+            with self.subTest(count=len(bad)), self.assertRaises(ValueError):
+                host.Host.prepare(self.root, self.program, dict(self.review, targets=bad), cli=self.cli)
+        self.assertFalse(self.calls)
+        self.assertFalse(self.root.exists())
+        self.review["targets"] = targets
+        self.program.write_bytes(self.program.read_bytes().ljust(524288))
+        self.review["sha256"] = sha256(self.program.read_bytes()).hexdigest()
+        with closing(host.Host.prepare(self.root, self.program, self.review, cli=self.cli)) as h:
+            for capability in ({}, {"maxTargets": 15}, {"maxTargets": "16"}, {"maxTargets": True}):
+                description = dict(sessionAuthority=dict(api="session.owner/1", **capability))
+                with patch.object(h, "_run", side_effect=[b"hgs", host._bytes(description)]), \
+                        self.assertRaisesRegex(ValueError, "unsupported owner target count"):
+                    h.enroll()
+                self.assertEqual(h.db.execute("SELECT attempted FROM owners").fetchone()[0], 0)
+            self.transport.side_effect = lambda args, data: (
+                b'{"sessionAuthority":{"api":"session.owner/1","maxTargets":16}}'
+                if args[-1] == "--describe" else self.fake(args, data))
+            h.enroll()
+            keys = h.connect(h.generation)({"op": "targets"})["targets"]
+            grant = json.loads(h.db.execute("SELECT approval FROM owners").fetchone()[0])
+            self.assertEqual(len(keys), 16)
+            self.assertEqual([(s["target"], s["slot"], s["account"]) for s in grant["slots"]],
+                             [(key, j, f"a{i}-{j}") for i, key in enumerate(keys) for j in range(4)])
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            self.assertEqual(list(reopened.targets), keys)
+            self.assertEqual(reopened.db.execute("SELECT program FROM installation").fetchone()[0],
+                             self.program.read_bytes())
+
+    def test_oversize_or_unapproved_session_code_never_enrolls(self):
+        for code, approved in ((b"x" * 524289, b"x" * 524289), (b"x" * 524288, b"y" * 524288)):
+            self.program.write_bytes(code)
+            self.review["sha256"] = sha256(approved).hexdigest()
+            with self.assertRaisesRegex(ValueError, "unapproved program"):
+                self.install()
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.calls)
+
     def start(self, n):
         return self.port(dict(op="start", id=str(n), target=self.targets[n]))
 

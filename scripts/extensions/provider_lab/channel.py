@@ -20,6 +20,9 @@ if __name__ != "__main__":
 
 MAX_BYTES = 4096
 VIEW_BYTES = 65536
+PROGRAM_BYTES = 64 * 1024
+SESSION_PROGRAM_BYTES = 512 * 1024
+SESSION_TARGETS = 16
 DESKTOP_METHODS = ("view", "command", "outcome")
 DISPLAY_METHODS = DESKTOP_METHODS + ("groups",)
 METHODS = DISPLAY_METHODS + ("migrate", "notify")
@@ -243,11 +246,14 @@ class Worker:
     """One child per installation. The parent chooses the grant before spawn."""
 
     def __init__(self, host, root, generation, fixture, isolate, *, state_dir=None,
-                 read_only=False, desktop=False):
+                 read_only=False, desktop=False, session=False):
+        # The trusted caller chooses the contract. A package cannot raise
+        # its own limit by declaring a method or supplying a header.
+        limit = SESSION_PROGRAM_BYTES if session else PROGRAM_BYTES
         with fixture.open("rb") as source:
-            program = source.read(65537)
+            program = source.read(limit + 1)
         grant = host.active(generation)
-        if not grant or len(program) > 65536 or sha256(program).hexdigest() != grant["digest"]:
+        if not grant or not 0 < len(program) <= limit or sha256(program).hexdigest() != grant["digest"]:
             raise ProtocolError("unapproved fixture")
         self.generation = generation
         self.read_only = read_only

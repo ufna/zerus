@@ -53,6 +53,34 @@ impl Fixture {
 }
 
 #[test]
+fn sixteen_distinct_targets_keep_the_original_slot_and_grant_limits() {
+    let mut f = Fixture::new();
+    let slot = f.approval["slots"][0].clone();
+    let plan = |count: usize| {
+        let rows: Vec<_> = (0..count)
+            .map(|n| {
+                let mut row = slot.clone();
+                row["target"] = json!(format!("{:032x}", (n % 16) + 1));
+                row["slot"] = json!(n / 16);
+                row
+            })
+            .collect();
+        Value::Array(rows)
+    };
+    f.approval["slots"] = plan(65);
+    assert_eq!(f.call("authorize", &f.approval), Err("scope"));
+    f.approval["slots"] = plan(17);
+    f.approval["slots"][16]["target"] = json!("f".repeat(32));
+    assert_eq!(f.call("authorize", &f.approval), Err("scope"));
+    f.approval["slots"] = plan(64);
+    let auth = f.grant();
+    assert_eq!(f.grant(), auth);
+    let mut reordered = f.approval.clone();
+    reordered["slots"].as_array_mut().unwrap().swap(0, 15);
+    assert_eq!(f.call("authorize", &reordered), Err("authority"));
+}
+
+#[test]
 fn enrollment_is_exact_and_result_inboxes_do_not_gain_authority() {
     let f = Fixture::new();
     let mut simple = f.approval.clone();

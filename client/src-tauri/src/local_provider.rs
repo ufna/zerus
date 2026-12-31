@@ -60,7 +60,9 @@ mod supported {
     static REVOKE: Semaphore = Semaphore::const_new(4);
     static DIALOG: Semaphore = Semaphore::const_new(1);
     const UNAVAILABLE: &str = "unavailable";
-    const MAX_SOURCE: u64 = 65_536;
+    // The picker bounds the file before reading. The embedded installer
+    // enforces the smaller display-only limit after validating the header.
+    const MAX_SOURCE: u64 = 512 * 1024;
     const PYTHON: &str = "/usr/bin/python3";
 
     mod sessions;

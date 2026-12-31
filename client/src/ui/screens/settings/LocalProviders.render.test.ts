@@ -611,11 +611,22 @@ it("validates the session projection and refuses extra fields, contradictory sta
   const previous = list(running.session)!;
   expect(previous.providers).toEqual([running]);
   expect(providerInventory(inventory(running), previous)?.providers[0]).toBe(previous.providers[0]);
-  for (const change of [{ phase: "ready" }, { phase: "other" }, { targets: 0 }, { targets: 5 }, { targets: 1.5 },
+  for (const change of [{ phase: "ready" }, { phase: "other" }, { targets: 0 }, { targets: 17 }, { targets: 1.5 },
     { expires: -1 }, { expires: 0 }, { expires: null }, { expires: "0" }, { expires: Infinity }, { folder: "private" }])
     expect(list({ ...running.session, ...change })).toBeUndefined();
   for (const value of [undefined, null, {}, [], running.session, { ...ready.session, expires: 1 }])
     expect(list(value, false)).toBeUndefined();
+});
+
+it("keeps all sixteen slots in approval order while bounding the number of owners", () => {
+  const plan = Array.from({ length: 16 }, (_, i) =>
+    ({ agent: i % 2 ? "claude" as const : "codex" as const, computer: "" }));
+  expect(checkedTargets(plan, 16)).toEqual(plan);
+  expect(checkedTargets([...plan, plan[0]], 17)).toBeUndefined();
+  const session = { ...running.session, targets: 16, placements: plan };
+  expect(providerInventory(inventory({ ...running, session }))?.providers[0].session).toEqual(session);
+  const placements = plan.map((slot, i) => ({ ...slot, computer: "node" + i % 5 }));
+  expect(providerInventory(inventory({ ...running, session: { ...session, placements } }))).toBeUndefined();
 });
 
 it("pauses surfaces and enable actions while retaining choices and allowing revocation", async () => {

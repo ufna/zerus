@@ -217,7 +217,7 @@ fn enroll(
         targets.insert(&slot.target);
         pins.push(slot.directory()?);
     }
-    if targets.len() > 8 {
+    if targets.len() > MAX_TARGETS {
         return Err("scope");
     }
     let spec = hash(&serde_json::to_string(&(&a.slots, &pins)).map_err(|_| "scope")?);

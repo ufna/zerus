@@ -118,18 +118,22 @@ def _scope(review):
            and type(review["limit"]) is int and 1 <= review["limit"] <= 10000
            and ("per_hour" not in review
                 or type(review["per_hour"]) is int and 1 <= review["per_hour"] <= 10000)
-           and isinstance(review["targets"], list) and 1 <= len(review["targets"]) <= 8,
+           and isinstance(review["targets"], list) and 1 <= len(review["targets"]) <= channel.SESSION_TARGETS,
            "invalid approval")
     owners = {}
     targets = {}
+    slots = 0
     for entry in review["targets"]:
         machine = entry["machine"]
         alias = entry.get("alias")
         _check(set(entry) <= {"machine", "alias", "slots"} and _id(machine)
                and (alias is None or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", alias))
-               and owners.setdefault(machine, alias) == alias
+               and owners.setdefault(machine, alias) == alias and len(owners) <= 8
                and isinstance(entry["slots"], list) and 1 <= len(entry["slots"]) <= 8,
                "invalid destination")
+        # The operator's recovery page covers every outstanding worker.
+        slots += len(entry["slots"])
+        _check(slots <= 64, "too many launch slots")
         for slot in entry["slots"]:
             pin = slot.get("expected_directory")
             _check(set(slot) <= {"agent", "folder", "model", "account", "expected_directory", "existing"}
@@ -312,8 +316,9 @@ class Host(_OwnerCLI):
         root = Path(root).absolute()
         targets, owners = _scope(review)
         with Path(program).open("rb") as source:
-            code = source.read(65537)
-        _check(0 < len(code) <= 65536 and _hash(code) == review["sha256"], "unapproved program")
+            code = source.read(channel.SESSION_PROGRAM_BYTES + 1)
+        _check(0 < len(code) <= channel.SESSION_PROGRAM_BYTES
+               and _hash(code) == review["sha256"], "unapproved program")
         generation = _uuid()
         approvals = [(m, alias, _approval(review, targets, generation, m)) for m, alias in owners.items()]
         root.mkdir(mode=0o700)
@@ -417,6 +422,9 @@ class Host(_OwnerCLI):
             description = self._call(row["machine"], ["extension", "provider", "--describe"])
             api = description.get("sessionAuthority")
             _check(isinstance(api, dict) and api.get("api") == "session.owner/1", "unsupported session owner")
+            count = len({slot["target"] for slot in data["slots"]})
+            capacity = api.get("maxTargets", 8)
+            _check(type(capacity) is int and count <= capacity, "unsupported owner target count")
             if any("existing" in slot for slot in data["slots"]):
                 _check(api.get("existingSession") is True, "unsupported existing session")
         with self.db:
@@ -596,7 +604,7 @@ class Host(_OwnerCLI):
                 # Polling before the first step must not initialize private state.
                 state = Path(tmp) / "empty"
             with closing(channel.Worker(self, Path(tmp), self.generation, fixture, True,
-                                        state_dir=state, read_only=read_only)) as worker:
+                                        state_dir=state, read_only=read_only, session=True)) as worker:
                 yield worker
 
     def step(self):
@@ -1004,13 +1012,16 @@ class Host(_OwnerCLI):
         self._record(row, "confirmed", result=proof["value"], delivery=row["delivery"] or "unknown",
                      promote=proof.get("origin"))
 
-    def pump(self, *, read_timeout=None):
+    def pump(self, *, read_timeout=None, read_budget=None):
         """One external effect at most. Keep slow session IO out of the guest step."""
         with self._lock(seconds=1):
             self._require()
             rows = self.db.execute("""SELECT * FROM effects WHERE op='start' AND state IN ('launched','reserved','unknown')
                                       UNION ALL SELECT * FROM effects WHERE op='send' AND result IS NULL
                                       AND state!='refused' ORDER BY seq LIMIT 64""").fetchall()
+        if rows and read_budget is not None:
+            share = read_budget / len(rows)
+            read_timeout = share if read_timeout is None else min(read_timeout, share)
         # Yield to the display between owner calls. Another pump may have
         # consumed the row while the lease was released.
         for row in rows:
