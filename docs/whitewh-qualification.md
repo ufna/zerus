@@ -5,8 +5,10 @@ implementation of selected workflows from the
 [WhiteWh fork](https://github.com/WhiteWh/zerus/tree/cefaef467a2131980cadfed8ef52fb7985e4953a).
 That revision is the comparison point throughout this page. The example
 uses the public session and display contracts. It owns a private plan,
-attempts, stage runs and decisions. It neither reads the fork's stores nor
-changes the bundled Teams scheduler or its project Tasks.
+attempts, stage runs and decisions. The [operator](../examples/whitewh/operator.md)
+can read selected history from an offline copy of the fork's store.
+The installed program has no database access to either the fork or
+the bundled Teams scheduler and Tasks.
 
 You can [assign an ordinary running Codex or Claude session](provider-sessions.md#use-an-existing-session)
 to a slot. Each selection identifies one live conversation on one computer.
@@ -19,8 +21,9 @@ conversation or infer a replacement from the name.
 ## What to check as an operator
 
 1. Follow [Install a session provider](provider-sdk.md#install-a-session-provider)
-   with the reviewed Python file. Check its digest and the four slots in
-   order. They are **Lead**, **Worker A**, **Worker B** and **Reviewer**.
+   with the reviewed Python file. Check its digest and ordered slots. The
+   [configurator](../examples/whitewh/roster.md) supports 3–16 slots.
+   The four defaults are **Lead**, **Worker A**, **Worker B** and **Reviewer**.
    For each slot, select its agent and computer. Choose **Use an existing
    session** to find a worker by name. Check the session ID, account and
    folder in the native dialog. Other slots can start fresh sessions.
@@ -51,24 +54,27 @@ disposable Git checkout. It makes no claim about the worker's project.
 
 ## Which fork features carry over?
 
-The [fork's team guide](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/docs/teams-guide.md)
-describes the product. The linked implementation files explain particular
-decisions. The middle column describes the example. The last column names
-work outside this implementation or evidence still needed for a comparable
-claim.
+Use the [scenario matrix](../examples/whitewh/compatibility.md) for
+source references and the outstanding differences. Test the programmable
+part of each scenario alongside its operator steps.
 
-| Fork capability | WhiteWh provider | Remaining difference |
-| --- | --- | --- |
-| [Tasks and attempts][tasks], [storage and migration][store] | A separate SQLite checkpoint per installation records tasks, attempts, stage results and decisions. The source operator migrates and rolls back an index. | No import of fork databases, native Tasks, existing team histories or in-flight assignments. A session grant transfers none of those records. |
-| [Roles, agents and computers][roles] | Four ordered slots. The trusted operator chooses computer, account and folder, plus either a fresh launch or one exact live session. Roles and stage routes belong to the provider. | The trial uses local Codex and Claude. No per-task model or effort switching, dynamic roster allocation or sub-teams. |
-| [Designer][designer] and [catalog][catalog] | The person edits a plan, roles, pipelines and templates. The lead can recommend a preset. The optional [offline graph](../examples/whitewh/designer.md) exports all phases and returns reviewed draft edits through the same view API. | The fork's catalog is shared and versioned. A numeric recommendation cannot supply a full plan, arbitrary graph changes or reviewed catalog proposals. |
-| [Approval, dependencies and barriers][plan], [rebalancing][rebalance] | Approval per draft, barriers or parallel phases, prerequisites, output labels, pause and queued reassignment. [Free mode](../examples/whitewh/README.md#keep-a-phase-open) accepts individual approvals in an open phase. Two interchangeable workers can opt into balancing before first assignment. Up to eight phases and 64 tasks. | Dependencies name earlier tasks. A matching output label is a scheduling rule and supplies no filesystem lock. No account-based rebalancing, external intake key or automatic draft approval. |
-| [Stage verdicts][pipeline] | A declined review opens a correction attempt within the configured limit. A numeric result can flag incomplete work, failing tests or a scope violation. | No free-text reports or lists of findings, arbitrary command stages, landing authority or proof of inspection. Held work needs attention. |
-| [Team views][views] and [profile][profile] | Paged board and layers, dependency graphs, member tabs, attempts, estimated critical path and elapsed stage times. Commands use revision-checked, single-use offers. | Graph edges on a page connect visible nodes. The fork also attributes time and tokens across models and computes losses and utilization. |
-| [Session Workflow][workflow] | A member tab can add draft steps for one session. Each step runs work and self-check there, then waits for the person's decision. | The fork has a separate chat attachment, canvas, designer and execution journal. Compatibility with its graph format and running workflows is unproven. |
-| [External waits][park] and [owner questions][queue] | An explicit gate waits for a decision or a trusted build notification. Native session prompts remain with their owner. | A waiting gate stops new assignments. No polling of CI, parked-member scheduling, cross-team inbox or automatic handling of permissions. |
-| [Member outbox][outbox] and [workspace][workspace] | A worker reports to its own Zerus owner. The operator retrieves that exact request's result. Existing and new sessions can share a reviewed folder. | No fork outbox protocol, automatic worktree or branch creation, checkout synchronization or qualification across a network partition. |
-| [Build snapshots][broker], [test runners][runners] and [merges][merge] | A separate [workspace tool](../examples/whitewh/workspace.md) takes up to 16 selected tracked files from a shared checkout and all other files from pinned HEAD. An operator can verify a build outside the provider and deliver the exact gate ticket, decision and evidence digest. | A snapshot is an input. It cannot grant an execution or a build verdict. No automatic checkout broker, compiler cache, remote runner pool, affected-test policy, merge queue or publication. |
+* Prepare linked [work areas](../examples/whitewh/operator.md#separate-work-areas)
+  in a private repository. Keep staged and untracked data in the
+  original checkout and check it afterwards.
+* Verify a shared-folder snapshot with one overlay and an unrelated
+  unfinished file. Inspect the [runner receipt](../examples/whitewh/runner.md)
+  and compare affected and full test selection.
+* Assign different writers and reviewers, reassign a returned task and
+  check that neither author can approve it.
+* Approve Free mode, issue a limited [intake key](../examples/whitewh/operator.md#give-a-monitor-one-urgent-action)
+  and interrupt the monitor before and after the provider's commit.
+  Only the original request may settle.
+* Queue a reviewed, accepted full build for a dedicated local branch.
+  Test a changed tip, an unanswered Git commit and rollback of the
+  provider generation. A fresh review cannot reuse an old landing ticket.
+
+These are separately exercised behaviors. They do not prove unattended
+orchestration across computers.
 
 ## Prepare a maintainer kit
 
@@ -158,22 +164,3 @@ receipt boundary. Test the reduced assembly separately. Measure complete
 change availability and actual review independently on the required 100-change
 corpus. Retain redacted identifiers and outcomes, excluding prompts, account
 details, grant keys and result tickets.
-
-[tasks]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/model.rs#L2438-L2559
-[store]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/store.rs#L566-L588
-[roles]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/docs/teams-guide.md#L12-L41
-[designer]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/client/src/ui/teams/TeamDesigner.tsx#L26-L45
-[catalog]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/catalog.rs#L1-L24
-[plan]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/plan.rs#L331-L365
-[rebalance]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/dispatcher_rebalance.rs#L1-L18
-[pipeline]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/pipeline.rs#L396-L445
-[views]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/docs/teams-guide.md#L122-L143
-[profile]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/profile.rs#L1-L23
-[workflow]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/client/src/ui/sessions/WorkflowTab.tsx#L1-L25
-[park]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/park.rs#L1-L17
-[queue]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/owner_queue.rs#L1-L25
-[outbox]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/member_outbox.rs#L1-L23
-[workspace]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/project_workspace.rs#L1-L25
-[broker]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/broker.rs#L1-L27
-[runners]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/test_runners.rs#L1-L12
-[merge]: https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/src/state/teams/merge_queue.rs#L1-L10
