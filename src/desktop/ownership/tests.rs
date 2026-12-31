@@ -1115,3 +1115,23 @@ fn registration_refresh_pins_its_checked_database_without_delete_sharing() {
     std::fs::rename(&path, &moved).unwrap();
     std::fs::rename(&moved, &path).unwrap();
 }
+
+#[test]
+fn live_grant_refuses_resized_image_even_when_modified_time_is_unchanged() {
+    let mut f = Fixture::new();
+    let request = f.request(Action::Grant);
+    assert!(f.apply(request).service_granted());
+    let grant = grant(&f.store, &f.location.configuration).unwrap().unwrap();
+    grant.revalidate_image().unwrap();
+    let image = &f.origin.image;
+    let modified = std::fs::metadata(image).unwrap().modified().unwrap();
+    std::fs::write(image, b"smaller").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(image)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert!(f.origin.current());
+    assert!(grant.revalidate_image().is_err());
+}

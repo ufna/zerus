@@ -259,6 +259,7 @@ impl Binding {
 // conversation still have to agree before any of these fields may be repaired.
 struct CachedRow {
     fingerprint: String,
+    status_hash: String,
     stamp: String,
     name: String,
     run: String,
@@ -501,7 +502,7 @@ impl Catalog {
         if create {
             sql(db.execute_batch("CREATE TABLE IF NOT EXISTS receipt_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS receipt_sources(source TEXT PRIMARY KEY,stamp TEXT NOT NULL DEFAULT '',complete INTEGER NOT NULL DEFAULT 0,indexed INTEGER NOT NULL DEFAULT 0,errors INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS receipt_rows(seq INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,request TEXT NOT NULL,name TEXT NOT NULL,run TEXT NOT NULL,conversation TEXT NOT NULL,agent TEXT NOT NULL,first_message INTEGER NOT NULL,at REAL NOT NULL,files INTEGER NOT NULL,binding TEXT NOT NULL,stamp TEXT NOT NULL DEFAULT '',change INTEGER NOT NULL DEFAULT 0,UNIQUE(source,request));
+                CREATE TABLE IF NOT EXISTS receipt_rows(seq INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,request TEXT NOT NULL,name TEXT NOT NULL,run TEXT NOT NULL,conversation TEXT NOT NULL,agent TEXT NOT NULL,first_message INTEGER NOT NULL,at REAL NOT NULL,files INTEGER NOT NULL,binding TEXT NOT NULL,stamp TEXT NOT NULL DEFAULT '',change INTEGER NOT NULL DEFAULT 0,status_hash TEXT NOT NULL DEFAULT '',UNIQUE(source,request));
                 CREATE INDEX IF NOT EXISTS receipt_exact ON receipt_rows(source,name,run,conversation,at DESC,request DESC);
                 CREATE INDEX IF NOT EXISTS receipt_scope ON receipt_rows(source,agent,conversation,at DESC,request DESC);
                 CREATE INDEX IF NOT EXISTS receipt_initial ON receipt_rows(source,agent,run,conversation,first_message,at DESC,request DESC);
@@ -573,11 +574,19 @@ impl Catalog {
                 false
             };
             let change_repair = !has_stamp || !has_change || unseeded || frontier_behind;
-            let schema_transaction = if upgrade.is_none() && change_repair {
+            let has_status = columns.iter().any(|column| column == "status_hash");
+            let schema_transaction = if upgrade.is_none() && (change_repair || !has_status) {
                 Some(sql(db.unchecked_transaction())?)
             } else {
                 None
             };
+            if !has_status {
+                // Older rows get one change on their first observed status.
+                // No original reads or sequence rewrites during this upgrade.
+                sql(db.execute_batch(
+                    "ALTER TABLE receipt_rows ADD COLUMN status_hash TEXT NOT NULL DEFAULT '';",
+                ))?;
+            }
             if !has_stamp {
                 sql(db.execute_batch(
                     "ALTER TABLE receipt_rows ADD COLUMN stamp TEXT NOT NULL DEFAULT '';",
@@ -741,7 +750,7 @@ impl Catalog {
     }
     fn cached_row(&self, source: Source, request: &str) -> Result<Option<CachedRow>> {
         let mut query = sql(self.db.prepare_cached(
-            "SELECT binding,stamp,name,run,conversation,agent,first_message,at,files
+            "SELECT binding,stamp,name,run,conversation,agent,first_message,at,files,status_hash
              FROM receipt_rows WHERE source=? AND request=?",
         ))?;
         sql(query
@@ -756,6 +765,7 @@ impl Catalog {
                     first: row.get(6)?,
                     at: row.get(7)?,
                     files: row.get(8)?,
+                    status_hash: row.get(9)?,
                 })
             })
             .optional())
@@ -767,6 +777,10 @@ impl Catalog {
             .ok_or("Invalid receipt name")?;
         let binding = Binding::parse(source, value, filename)?;
         let stamp = file_stamp(path)?;
+        // Mutable delivery status is outside the immutable binding. Two
+        // observed statuses can have identical file metadata, e.g. submitted
+        // and completed in one clock tick. Keep only a fixed-size witness.
+        let status_hash = hash(string(value, "status"));
         let mut proven_pin = false;
         if let Some(prior) = self.cached_row(source, &binding.id)? {
             let promoted = source == Source::Terminal && prior.fingerprint != binding.fingerprint
@@ -783,7 +797,11 @@ impl Catalog {
             // An empty cached conversation with an equally empty original is
             // unchanged: rewriting it would publish a change on every walk.
             let resolved = prior.conversation.is_empty();
-            if promoted || prior.stamp != stamp || !prior.matches(&binding) {
+            if promoted
+                || prior.stamp != stamp
+                || prior.status_hash != status_hash
+                || !prior.matches(&binding)
+            {
                 let proof = if resolved && !binding.conversation.is_empty() {
                     let original = self.state.join(source.directory()).join(filename);
                     let Some(proof) = pin::ProvenPin::read(source, &original, &binding, &stamp)
@@ -797,8 +815,8 @@ impl Catalog {
                 let change = self.bump()?;
                 let write = || {
                     self.db.execute(
-                    "UPDATE receipt_rows SET name=?,run=?,conversation=?,agent=?,first_message=?,at=?,files=?,stamp=?,change=?,binding=? WHERE source=? AND request=?",
-                    params![binding.name, binding.run, binding.conversation, binding.agent, binding.first, binding.at, binding.files, stamp, change, binding.fingerprint, source.key(), binding.id],
+                    "UPDATE receipt_rows SET name=?,run=?,conversation=?,agent=?,first_message=?,at=?,files=?,stamp=?,change=?,binding=?,status_hash=? WHERE source=? AND request=?",
+                    params![binding.name, binding.run, binding.conversation, binding.agent, binding.first, binding.at, binding.files, stamp, change, binding.fingerprint, status_hash, source.key(), binding.id],
                 )
                 };
                 if let Some(proof) = proof.filter(|_| prior.matches_except_conversation(&binding)) {
@@ -812,13 +830,16 @@ impl Catalog {
             }
         } else {
             let change = self.bump()?;
-            sql(self.db.execute("INSERT INTO receipt_rows(source,request,name,run,conversation,agent,first_message,at,files,binding,stamp,change) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",params![source.key(),binding.id,binding.name,binding.run,binding.conversation,binding.agent,binding.first,binding.at,binding.files,binding.fingerprint,stamp,change]))?;
+            sql(self.db.execute("INSERT INTO receipt_rows(source,request,name,run,conversation,agent,first_message,at,files,binding,stamp,change,status_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",params![source.key(),binding.id,binding.name,binding.run,binding.conversation,binding.agent,binding.first,binding.at,binding.files,binding.fingerprint,stamp,change,status_hash]))?;
         }
         // Clear a discrepancy only after verifying the actual stored row. A
         // failed write or another cache trigger must keep explicit unknownness.
         let verified = self.cached_row(source, &binding.id)?;
         if verified.is_none_or(|row| {
-            row.fingerprint != binding.fingerprint || row.stamp != stamp || !row.matches(&binding)
+            row.fingerprint != binding.fingerprint
+                || row.stamp != stamp
+                || row.status_hash != status_hash
+                || !row.matches(&binding)
         }) {
             return if proven_pin {
                 self.pin_conflict(source, filename)
