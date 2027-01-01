@@ -51,13 +51,16 @@ class SourceArchive(unittest.TestCase):
         self.owner = Operator()
         setup = (("designer", None), ("catalog", None), ("publication", "publish"),
                  ("home", None)) if self.pipeline == "publish" else ()
+        if self.pipeline == "preflight":
+            setup = (("designer", None), ("catalog", None), ("builder", None),
+                     ("append-gate", "command"), ("save", "preflight"), ("home", None))
         for key, value in (*setup, ("add", "Verify source archive"), ("open", "1"),
                            ("pipeline", self.pipeline), ("home", None), ("approve", None)):
             action = dict(PAGE, id=key, revision=whitewh.view(self.path, PAGE)["revision"], request=uuid.uuid4().hex)
             if value is not None:
                 action.update(value=value)
             self.assertEqual(whitewh.command(self.path, action), {"status": "applied"})
-        self.ticket = self.advance("build")["ticket"]
+        self.ticket = self.advance("waiting" if self.pipeline == "preflight" else "build")["ticket"]
         self.invocations = []
 
     def advance(self, status):

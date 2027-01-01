@@ -281,6 +281,26 @@ class Queue(unittest.TestCase):
             self.assertEqual([r["kind"] for r in result["rows"]], [gate])
             self.assertNotIn(current["ticket"], str(result))
 
+    def test_command_diagnostics_do_not_mask_an_unresolved_view_action(self):
+        self.click("designer")
+        self.click("catalog")
+        self.click("builder")
+        self.click("append-gate", "command")
+        self.click("save", "check-script")
+        self.click("home")
+        self.click("add", PRIVATE)
+        self.team.use(1, "check-script")
+        self.click("approve")
+        ticket = self.team.state("waiting")["ticket"]
+        with closing(sqlite3.connect(self.root / "operator.db")) as db, db:
+            attention.control.session_views.views.create_tickets(db)
+            db.execute("INSERT INTO view_tickets(token,activation,status) "
+                       "SELECT ?,generation,'unknown' FROM installation", (PRIVATE,))
+        rows = self.kinds()
+        self.assertIn("page command", rows["command"]["action"])
+        self.assertIn("script", rows["command_check"]["action"])
+        self.assertNotIn(ticket, str(rows))
+
     def test_lead_inbox_and_delayed_request_without_question_or_result_text(self):
         self.click("workflow")
         self.click("operations")

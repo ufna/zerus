@@ -46,6 +46,7 @@ ACTIONS = {
     "question": "Open the task by number in Plan, then choose Read question to answer or decline.",
     "parked": "Inspect the task's waiting condition before resuming.",
     "build": "Review the Build inputs with the operator for this attempt.",
+    "command_check": "Check the script, commit and exit map with the source operator.",
     "land": "Check the measured commit, local queue and original Git outcome.",
     "owner": "Review build evidence in Waiting for you before recording a verdict.",
     "decide": "Review the self-check and decide in Waiting for you.",
@@ -178,7 +179,7 @@ def checkpoint(db, team, targets, history, now, add):
     # Gate rows are separate. Read only the fields needed for current waits.
     elapsed, failures, gates = {}, {}, {}
     pending = set()
-    stages = ("start", "work", "review", "test", "lead", "verify", "build", "owner", "decide", "land")
+    stages = ("start", "work", "review", "test", "lead", "verify", "build", "owner", "decide", "land", "command")
     for i, row in enumerate(db.execute("SELECT task,ordinal,slot,kind,state,started,ended "
                                        "FROM stage_run ORDER BY rowid LIMIT 1025")):
         require(i < 1024, "size_limit")
@@ -196,7 +197,7 @@ def checkpoint(db, team, targets, history, now, add):
         if state in ("failed", "blocked", "refused", "invalid") and kind in stages:
             failures[task, attempt] = dict(stage=kind, outcome=state)
         if state == "gate":
-            require(kind in ("owner", "decide", "build", "land"))
+            require(kind in ("owner", "decide", "build", "land", "command"))
             gates[task, attempt] = kind
     require(len(data.get("budgets", {})) <= slots)
     for key, limit in data.get("budgets", {}).items():
@@ -232,7 +233,7 @@ def checkpoint(db, team, targets, history, now, add):
         elif state == "gate":
             require((gate["task"], gate["ordinal"]) == (n, attempt)
                     and gates.pop((n, attempt)) == gate["kind"])
-            add(gate["kind"], **fields)
+            add("command_check" if gate["kind"] == "command" else gate["kind"], **fields)
             gate = None
         else:
             require(state in ("queued", "starting", "running", "accepted"))

@@ -96,6 +96,28 @@ take place outside this file. Reading the guide leaves local edits intact.
 
 ## Find where time went
 
+### On the desktop
+
+Open **Workflow** → **Profile** to see the estimated critical path and the
+member totals. Plans follow the current work owner. Elapsed time stays with
+the slot that handled each stage, including checks and waits.
+
+Choose **Compare task estimates** on any member page. Use **Next** and
+**Previous** to browse seven tasks at a time in task number order across
+all phases. **Open task** leads to the full assignment and, for released
+tasks, the attempt history. **Back to member profile** returns to the slots.
+
+Each estimate covers Work. Recorded seconds run from reservation to result
+and include waits within that interval. Work includes earlier attempts.
+Checks and gates have separate totals. Pending stages have no duration yet.
+A dash means there is no valid finished measurement. A measured zero
+appears as **0s**. If a clock runs backwards, that span is unavailable.
+The comparison shows seconds over or under the estimate only for accepted
+tasks with complete timing. Missing final stages or overlapping stages
+on the same task leave the difference blank.
+
+### In the offline Designer
+
 Turn on **Heat** in **Graph**. Cards show elapsed Work across attempts.
 The scale runs from zero to the longest Work total in the whole snapshot.
 Warmer cards took longer. Dots still show task state and the critical

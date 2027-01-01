@@ -21,6 +21,7 @@ switching or native workflow canvas.
 | Import a team plan in a fresh desktop installation | [Open a JSON plan in Zerus](new-team.md#open-a-json-plan-in-zerus) |
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
 | Show that operator's team in Zerus and authorize a reviewed build or local branch update | [Connect its desktop console](console.md) |
+| Decide a pipeline stage by a committed script's exit code | [Review a Command stage](command-stage.md) |
 | Pass a reviewer's exact finding to the worker on a correction | [Choose whether to share notes](findings.md) |
 | Have a reviewer check an answer without a shared file | [Require and share the answer](findings.md#check-a-short-answer) |
 | Delegate ordering within a phase | [Let the Lead choose among ready tasks](roster.md#delegate-the-next-choice) |
@@ -132,7 +133,7 @@ sending a message or changing the task.
 
 If **Before approval** names an operator requirement, open the indicated
 draft and use **Change pipeline**. Select `desktop` for a manual build
-decision. A stage named **Build** or **Land** needs trusted evidence from
+decision. A stage named **Build**, **Command** or **Land** needs trusted evidence from
 the [private Linux operator](control.md). Run the entire plan there if
 you need those checks. This applies to custom pipelines and Free intake
 too. Installing the same file a second time cannot finish a pending check
@@ -181,7 +182,7 @@ open **Team report** in Plan. The report lists five tasks per page across
 phases. Each entry shows the final attempt and the actual member slots.
 **No checks** means the worker alone decided the outcome. **Self-check**
 uses that same member. **Decision** records your acceptance. **Manual
-build** uses the evidence you supplied. **Build** and **Land** show
+build** uses the evidence you supplied. **Build**, **Command** and **Land** show
 results recorded by the operator.
 
 The report uses the private team journal. It does not ask an agent to

@@ -309,7 +309,7 @@ class Operations(unittest.TestCase):
                 self.click("question", f"Question {i}?")
                 self.click("inbox")
             clock.return_value = 2200
-            self.assertIn("Over 20 min", str(self.view()))
+            self.assertIn("20 min or more", str(self.view()))
             self.assertNotIn("question", self.offers())
             self.click("next")
             self.click("prev")

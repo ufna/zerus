@@ -17,6 +17,15 @@ bounded history, a usage snapshot and one pre-reviewed local Build or
 Land proposal at a time. Source checkout preparation and operator
 configuration still require the kit.
 
+A custom pipeline can also use [Command](command-stage.md) to apply
+the exit code of a reviewed, committed Python script on Linux. No agent
+selects the executable. A custom pipeline allows one gate. The fork's
+general command strings and longer timeouts are outside this subset.
+The [source console](console.md) can surface a missing Build tool for one
+selected recipe. A [Lead delay](attention.md) measures the age of a request,
+including paused time. It cannot infer inactivity. [Profile](designer.md)
+compares task estimates and elapsed Work across attempts.
+
 ## Five scenarios
 
 | Fork scenario and source | How to exercise it here | What differs |
