@@ -1,7 +1,7 @@
 # Test a feature after the target branch advances
 
-Use the Linux source operator when a reviewed feature commit and the
-local integration branch have diverged. The candidate tool combines
+Use the candidate tool when a reviewed feature commit and the local
+integration branch have diverged. The candidate tool combines
 whole files and prepares a detached Git worktree. The original checkout,
 its index and every branch stay in place. The [release workflow](publication.md)
 requires a separate decision to move the target after a full passing run.
@@ -16,7 +16,7 @@ requires a separate decision to move the target after a full passing run.
   to the same path. Each comparison includes the executable bit and blob
   identity. At least one feature change must still contribute to the
   result. Divergent edits to one file, including deletion against an edit,
-  require manual resolution and fresh review.
+  require resolution on top of the target and review of a new direct child.
 * The tool rejects combinations with both added and deleted paths, even
   across sides. Those changes could represent a rename. Case, Unicode
   and file-versus-directory collisions across all three versions also
@@ -69,7 +69,12 @@ checkout through testing and the landing decision.
 ## Test and review the exact result
 
 Require `status=created` and confirm the predicted commit. Make the
-candidate available for review. At the Build gate set `HEAD_ID` to
+candidate available for review. On an installed team, use the candidate
+checkout for [Build and the local update](console.md#update-a-local-branch-after-a-merge)
+in Zerus. Verify the commit, both parents and the measured tree. No
+separate scheduler or second team is needed.
+
+For the Linux source operator, at the Build gate set `HEAD_ID` to
 `scope.head`, `TICKET` to the original Build ticket and use the approved
 operator and [recipe](runner.md). A new source candidate requires a
 fresh review and build.

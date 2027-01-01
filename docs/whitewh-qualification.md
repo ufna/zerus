@@ -275,7 +275,10 @@ cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib installed_
 The test drives three named teams through staged tool code. It scripts the
 pickers, approvals and owner responses. It uses real worker processes,
 a compiler and a private Git branch. It cancels the first measurement,
-checks the latest record after disable and verifies removal. The third
+then builds a [two-parent candidate](../examples/whitewh/console.md#update-a-local-branch-after-a-merge).
+An omitted or wrong feature ID must leave the branch and Build receipt
+intact. The reviewed pair must advance the local branch exactly once.
+The test checks the latest record after disable and verifies removal. The third
 team advances through independent desktop ticks while one tool action
 measures two attempts. Read both outcomes through the native controller.
 

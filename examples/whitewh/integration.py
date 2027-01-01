@@ -186,8 +186,8 @@ def _direct(repo, scope):
     return True
 
 
-def _proposal(host, repo, ticket, ref, merge_from=None, land_check=None):
-    """Only a measured direct child or an explicitly named, verified merge."""
+def _target(host, repo, ticket, ref, merge_from, land_check):
+    """Recheck the live gate, checkout, target and exact commit identities."""
     validate_ticket(ticket)
     admin = workspace._checkout(repo)
     check_update_hooks(repo)
@@ -203,17 +203,25 @@ def _proposal(host, repo, ticket, ref, merge_from=None, land_check=None):
         _require(parents == [head.encode(), old.encode()], "need_rebased_candidate")
     else:
         # Never infer the second parent from a candidate supplied at landing.
-        # Reconstruct the permitted changes even for an externally made merge.
         _require(isinstance(merge_from, str) and len(merge_from) == len(head)
                  and re.fullmatch("[0-9a-f]+", merge_from)
                  and parents == [head.encode(), old.encode(), merge_from.encode()], "wrong_merge_parents")
-        expected, details = combined(repo, old, merge_from)
-        _, actual = source.manifest(repo, head, require_head=False)
-        _require(expected == sorted(actual) and details["tree"] == proof["tree"], "unverified_merge_tree")
-        scope.update(mergeFrom=merge_from, merge=details)
+        scope["mergeFrom"] = merge_from
     _direct(repo, scope)
     if land_check is not None:
         scope["landCheck"] = landing_check.review(host.root, repo, scope, land_check)
+    return scope
+
+
+def _proposal(host, repo, ticket, ref, merge_from=None, land_check=None):
+    """Only a measured direct child or an explicitly named, verified merge."""
+    scope = _target(host, repo, ticket, ref, merge_from, land_check)
+    if merge_from is not None:
+        # Reconstruct the permitted changes even for an externally made merge.
+        expected, details = combined(repo, scope["old"], merge_from)
+        _, actual = source.manifest(repo, scope["head"], require_head=False)
+        _require(expected == sorted(actual) and details["tree"] == scope["build"]["tree"], "unverified_merge_tree")
+        scope["merge"] = details
     return approval(scope)
 
 
@@ -342,12 +350,17 @@ def advance(host, repo, ticket, *, land_check=None, custody=None):
             first = db.execute("SELECT ticket FROM whitewh_land WHERE state='queued' ORDER BY seq LIMIT 1").fetchone()
             _require(first[0] == ticket, "wait_for_earlier_ticket")
             scope = row["scope"]
+            # Verify all four trees before recording an uncertain write. The
+            # prepared Git transaction has a short deadline. Its checks bind
+            # this verification to the same repository, build, commit, tree
+            # and ordered parents without enumerating their files again.
+            args = host, repo, ticket, scope["branch"], scope.get("mergeFrom"), land_check
+            _require(_proposal(*args) == approval(scope), "changed_proposal")
+            pins = {k: v for k, v in scope.items() if k != "merge"}
 
             def recheck():
-                current = _proposal(host, repo, ticket, scope["branch"], scope.get("mergeFrom"), land_check)
-                _require(current == approval(scope), "changed_proposal")
-                # Tree validation can outlast the remaining approval. Check
-                # the deadline again while Git still has the update prepared.
+                _require(_target(*args) == pins, "changed_proposal")
+                # Check the deadline again while Git has the update prepared.
                 _require(runner.verified(host, ticket) ==
                          {k: v for k, v in scope["build"].items() if k != "landing"}, "changed_proposal")
                 return True

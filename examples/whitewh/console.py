@@ -461,6 +461,7 @@ def installed(argv):
         parser.add_argument("--" + field, type=Path)
     parser.add_argument("--head")
     parser.add_argument("--branch")
+    parser.add_argument("--merge-from", dest="feature", help="Exact second parent for a measured two-parent Land")
     parser.add_argument("--stage", choices=("build", "command", "land"))
     parser.add_argument("--task", type=int)
     parser.add_argument("--attempt", type=int)
@@ -480,6 +481,12 @@ def main(argv=None):
     except Exception as error:
         # Never disclose ticket contents, paths or tool diagnostics.
         code = str(error) if isinstance(error, control.Refused) else "unavailable"
+        if isinstance(error, console_gate.ReviewError) and str(error) in {
+            "need_rebased_candidate", "wrong_merge_parents", "unverified_merge_tree",
+            "not_direct_child", "need_divergent_tips", "path_conflict", "possible_rename",
+            "no_feature_change", "wrong_repository_or_tip", "branch_checked_out",
+        }:
+            code = str(error)
         print(json.dumps(dict(error=code)), file=sys.stderr)
         return 1
     return 0

@@ -130,7 +130,7 @@ def exercise(manifest, key):
                 team.assertEqual(result["status"], "done", result)
                 team.assertEqual(send("receipt")["operation"], "command")
             else:
-                branch, _ = team.publish()
+                branch, old, feature, head = team.publish_candidate()
                 form = dict(repo=True, head="", recipe=True, recheck=False)
                 paths = [team.repo, team.fixture.recipe]
                 team.assertEqual(run("build", paths=paths, values=form, accept=False)["status"], "cancelled")
@@ -139,10 +139,16 @@ def exercise(manifest, key):
                 team.assertIn("pass", result["message"])
                 team.assertEqual(send("receipt")["operation"], "build")
                 team.run_until("land")
-                form = dict(repo=True, head=team.fixture.head, branch=branch, policy=False)
+                form = dict(repo=True, head=head, branch=branch, feature=feature, policy=False)
+                for wrong in ("", old):
+                    result = run("land", paths=[team.repo], values=dict(form, feature=wrong), accept=False)
+                    team.assertEqual(result["status"], "refused", result)
+                    team.assertEqual(integration.tracked(team.repo, branch), old)
+                team.assertEqual(send("receipt")["operation"], "build")
                 result = run("land", paths=[team.repo], values=form)
+                team.assertEqual(result["status"], "done", result)
                 team.assertIn("confirmed", result["message"])
-                team.assertEqual(integration.tracked(team.repo, branch), team.fixture.head)
+                team.assertEqual(integration.tracked(team.repo, branch), head)
                 result = run("status", values=dict(stage="land", task="1", attempt="1"))
                 team.assertIn("confirmed", result["message"])
                 team.assertEqual(send("receipt")["operation"], "land")

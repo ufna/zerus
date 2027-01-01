@@ -45,7 +45,8 @@ def _arguments(request):
     require(type(values) is dict and set(values) == {f["id"] for f in spec["fields"]}, "invalid_request")
     args = argparse.Namespace(action=action, registry=_path(request["registry"]), program=request["digest"],
                               desktop_key=key, expect=request["expect"], repo=None, head=None, recipe=None,
-                              policy=None, branch=None, recheck=False, stage="land" if action == "cancel" else None,
+                              policy=None, branch=None, feature=None, recheck=False,
+                              stage="land" if action == "cancel" else None,
                               task=None, attempt=None)
     for field in spec["fields"]:
         name, kind = field["id"], field["kind"]
@@ -64,6 +65,8 @@ def _arguments(request):
             if name in ("task", "attempt"):
                 require(re.fullmatch("[1-9][0-9]?", value), "need_attempt")
                 value = int(value)
+            elif name == "feature" and not value:
+                continue
             elif name == "pairs":
                 pairs = value.split(" ")
                 require(2 <= len(pairs) <= 4, "invalid_policy_size")
@@ -185,6 +188,10 @@ def _review(args, summary, proposal):
         if "branch" in scope:
             rows["Local branch"] = scope["branch"]
             rows["Previous commit"] = scope["old"]
+            if "mergeFrom" in scope:
+                rows["Feature commit"] = scope["mergeFrom"]
+                rows["Merge base"] = scope["merge"]["base"]
+                rows["Measured tree"] = scope["merge"]["tree"]
     if "actionSha256" in summary:
         rows["Action SHA-256"] = summary["actionSha256"]
     result = [dict(label=k, value=v) for k, v in rows.items()]
@@ -332,7 +339,14 @@ MESSAGES = {
     "branch_checked_out": "The target branch is checked out. Choose a separate local branch.",
     "different_commit": "The commit must match the measured Build.",
     "wrong_repository_or_tip": "Check the measured repository and the current tip of the local branch.",
-    "need_rebased_candidate": "The measured commit must be a direct child of the target branch tip.",
+    "need_rebased_candidate": "Build a direct child of the target tip. For a measured merge, enter the original feature commit ID.",
+    "wrong_merge_parents": "The first parent must be the current target tip and the second the full feature commit ID.",
+    "unverified_merge_tree": "The measured files differ from the combined changes. Review and build a new candidate.",
+    "path_conflict": "Both branches changed the same path. Rebase the feature onto the target tip and build the resolved commit.",
+    "not_direct_child": "Use one feature commit on the merge base. Squash the feature, then prepare and build a new candidate.",
+    "need_divergent_tips": "Choose two divergent commits with one shared merge base.",
+    "possible_rename": "The changes add and remove paths. Rebase the feature onto the target tip and build that commit.",
+    "no_feature_change": "The feature contributes no new changes to this target. Check the branch and feature commit.",
     "invalid_recipe": "Check the version and steps in the selected build recipe.",
     "external_recipe_required": "Choose a build recipe outside the repository and team installation.",
     "invalid_land_policy": "Check the script, limits, output digest and exit map in the selected policy.",

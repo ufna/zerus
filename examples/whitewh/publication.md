@@ -26,7 +26,9 @@ The desktop registry is private to Zerus.
    work and commit it on a separate branch. The ordinary candidate is a
    direct single-parent child of the target. If both branches advanced,
    [prepare a combined candidate](candidate.md) first. Review and build
-   that exact commit, then pass `--merge-from "$FEATURE"` to both
+   that exact commit. For an installed team enter the original
+   [feature commit in the update form](console.md#update-a-local-branch-after-a-merge).
+   For the source operator pass `--merge-from "$FEATURE"` to both
    integration `plan` and `queue`. Preserve any unrelated work.
 3. Run until Build. Keep the **original Build ticket** in a private file.
    Run [the full recipe](runner.md) with `--full`, without overlay files.

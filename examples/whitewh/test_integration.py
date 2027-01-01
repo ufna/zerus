@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -181,22 +182,52 @@ class Landing(IntegrationBase):
         self.assertEqual(self.deliver()["status"], "applied")
         self.assertEqual(self.fixture.fixture.advance("done")["completed"], 1)
 
-    def test_approval_expires_during_the_final_tree_comparison(self):
+    def queued_merge(self):
         old, feature, _ = self.divergent()
         self.gate()
         args = self.host, self.repo, self.ticket, self.ref
         review = land.plan(*args, merge_from=feature)
         land.enqueue(*args, review["scopeSha256"], merge_from=feature)
+        return old
+
+    def test_slow_merge_comparison_finishes_before_the_git_deadline_starts(self):
+        self.queued_merge()
+        original = land.combined
+
+        def delayed(*args):
+            self.assertEqual(self.current()["status"], "queued")
+            time.sleep(5.1)  # Longer than the entire prepared Git transaction.
+            return original(*args)
+
+        with patch.object(land, "combined", side_effect=delayed) as compare:
+            self.assertEqual(self.advance()["status"], "confirmed")
+        compare.assert_called_once()
+
+    def test_expiry_during_tree_comparison_keeps_the_unspent_queue_entry(self):
+        old = self.queued_merge()
+        original = land.combined
+
+        def expire(*args):
+            result = original(*args)
+            self.host._until = 0
+            return result
+
+        with patch.object(land, "combined", expire), patch.object(land, "_publish") as publish:
+            with self.assertRaisesRegex(ReviewError, "stale_generation"):
+                self.advance()
+        publish.assert_not_called()
+        self.assertEqual(land.tracked(self.repo, self.ref), old)
+        self.assertEqual(self.current()["status"], "queued")
+
+    def test_approval_expires_with_the_ref_prepared(self):
+        old = self.queued_merge()
         publish = land._publish
 
         def delayed(repo, scope, verify):
-            def last_check(*args):
-                result = original(*args)
+            def last_check():
                 self.host._until = 0
-                return result
-            original = land.combined
-            with patch.object(land, "combined", last_check):
-                publish(repo, scope, verify)
+                return verify()
+            publish(repo, scope, last_check)
 
         with patch.object(land, "_publish", delayed), self.assertRaises(ReviewError):
             self.advance()

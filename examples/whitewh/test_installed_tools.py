@@ -1,5 +1,6 @@
 """One desktop schedule, isolated provider and real local gate tools. Synthetic agent inputs."""
 from contextlib import closing
+import io
 import json
 import os
 import sys
@@ -162,6 +163,45 @@ class InstalledWorkflow:
         self.click("approve")
         self.run_until("build")
         return target, ["--repo", self.repo, "--head", f.head]
+
+    def publish_candidate(self):
+        """Leave a divergent two-parent commit at HEAD for the pending Build."""
+        target, _ = self.publish()
+        base, feature = self.fixture.base, self.fixture.head
+        runner.git(self.repo, "switch", "--detach", base)
+        (self.repo / "release.txt").write_text("Release notes\n", encoding="utf-8")
+        runner.git(self.repo, "add", "release.txt")
+        runner.git(self.repo, "commit", "-m", "Record release notes on the target")
+        old = runner.git(self.repo, "rev-parse", "HEAD").strip().decode()
+        runner.git(self.repo, "update-ref", target, old, base)
+        runner.git(self.repo, "merge", "--no-ff", "-m", "Combine release notes and feature", feature)
+        head = runner.git(self.repo, "rev-parse", "HEAD").strip().decode()
+        return target, old, feature, head
+
+    def test_terminal_merge_review_and_receipt_name_the_measured_parents_and_tree(self):
+        target, old, feature, head = self.publish_candidate()
+        for action in ("attach", "build", "command", "status", "recover", "cancel"):
+            with self.subTest(action=action), self.assertRaisesRegex(control.Refused, "merge_requires_land"):
+                console.installed([action, *self.inputs, "--merge-from", feature])
+        inputs = ["--repo", self.repo, "--head", head]
+        self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.run_until("land")
+        land = [*inputs, "--branch", target, "--merge-from", feature]
+        for value, expected in ((old, "wrong_merge_parents"), (feature[:8], "wrong_merge_parents")):
+            with self.subTest(value=value), patch.object(sys, "stderr", new_callable=io.StringIO) as error:
+                cmd = ["installed", "land", *self.inputs, *map(str, land[:-1]), value]
+                self.assertEqual(console.main(cmd), 1)
+                self.assertEqual(json.loads(error.getvalue()), {"error": expected})
+        review = self.tool("land", *land)["scope"]
+        tree = runner.git(self.repo, "rev-parse", "HEAD^{tree}").strip().decode()
+        self.assertEqual((review["old"], review["commit"]), (old, head))
+        self.assertEqual(integration.tracked(self.repo, target), old)
+        self.assertEqual(self.tool("land", *land, approve=True)["decision"], "confirmed")
+        self.assertEqual(integration.tracked(self.repo, target), head)
+        for scope in (review, self.status("land")["scope"]):
+            self.assertEqual((scope["mergeFrom"], scope["mergeBase"], scope["mergeTree"]),
+                             (feature, self.fixture.base, tree))
+        self.run_until(None)
 
     def test_existing_installation_runs_to_a_measured_build_then_confirmed_local_update(self):
         f = self.fixture

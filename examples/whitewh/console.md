@@ -39,7 +39,7 @@ The desktop stays in charge of sessions. Do not start a second scheduler.
 | **Run Build** | Read the [recipe](runner.md) and check its digest, suite names, retries and limits. This runs a fresh full build of committed files. To release quarantine, fix the failure first and select **Recheck quarantined suites with zero retries** on a new Build attempt. |
 | **Run build series** | Review [two to four exact attempts](#approve-a-build-series) on one committed revision. |
 | **Run Command** | Read the committed script and [policy](command-stage.md). Verify the script path, output digest, exit decisions and limits. |
-| **Update local branch** | For [Land](publication.md), verify the measured commit, Build evidence and previous tip. Enter the full local ref such as `refs/heads/integration`. The branch must be free of checkouts. Select **Pre-update check policy** to require an additional script. The operation never pushes. |
+| **Update local branch** | For [Land](publication.md), verify the measured commit, Build evidence and previous tip. Enter the full local ref such as `refs/heads/integration`. The branch must be free of checkouts. For a [two-parent candidate](#update-a-local-branch-after-a-merge), supply the original feature commit as well. Select **Pre-update check policy** to require an additional script. The operation never pushes. |
 
 If **Attach tools** was interrupted, choose **Recover attachment** on
 the same team. Review the original attachment attempt and confirm the
@@ -62,6 +62,32 @@ To use a different kit version, disconnect and review the new version.
 Keep the original kit while resolving outstanding actions. The desktop
 and terminal can inspect the same attempt. Each uses its own review
 and confirmation.
+
+### Update a local branch after a merge
+
+Leave **Feature commit ID for a two-parent merge** blank for an ordinary
+commit directly on the target tip. If two branches have advanced, check
+[eligibility](candidate.md#check-eligibility) before Build. The feature
+must be one commit directly on the shared base. The other branch can
+have several commits. If the two sides changed one file differently,
+resolve the conflict on top of the target and review a new direct child.
+
+1. Prepare and review the [combined candidate](candidate.md) in a
+   separate checkout. Record the original feature commit independently.
+   Choose **Run Build** for the combined commit and wait for Lead.
+2. In **Update local branch**, use that checkout. Check **Full commit ID**
+   against the combined commit or leave it blank for the current HEAD.
+   Enter the destination ref and the full lowercase ID of the original
+   feature commit. Never take that ID from an unverified merge.
+3. Check **Previous commit** (first parent), **Feature commit** (second
+   parent), **Merge base**, **Measured tree** and the build evidence.
+   Keep the target free of checkouts until the update finishes. If it
+   moved, prepare, review and build a new candidate.
+
+Preparing a candidate still uses a separate tool. The installed action
+verifies an existing commit and moves only the selected local ref.
+After a lost reply check the original attempt. A confirmed update can
+be reported again with **Recover result** without another Git write.
 
 ### Approve a build series
 
@@ -179,6 +205,12 @@ installed_tool build --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE"
 installed_tool command --repo "$REPO" --head "$HEAD_ID" --policy "$CHECK"
 installed_tool land --repo "$REPO" --head "$HEAD_ID" --branch refs/heads/integration
 ```
+
+For a [combined candidate](#update-a-local-branch-after-a-merge), use
+the candidate checkout and its full commit ID. Add
+`--merge-from "$FEATURE"` to both the review and the approval of
+`installed_tool land`. Compare `old`, `mergeFrom`, `mergeBase` and
+`mergeTree` with the reviewed candidate. Other actions reject this flag.
 
 If a test fails and then passes on a retry, the Build fails and the
 runner quarantines the suite. A later Build that includes it returns
