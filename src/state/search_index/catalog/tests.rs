@@ -344,6 +344,82 @@ fn native_id_records_are_queued_and_unsupported_namespaces_never_mean_absence() 
     assert!(!super::super::legacy_sources(&fixture.state).unwrap().complete);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn same_tick_rename_invalidates_a_retained_walk() {
+    let fixture = Fixture::new(4);
+    let from = fixture.state.join("writer.tmp");
+    fs::write(&from, "temp").unwrap();
+    assert_eq!(fixture.discover(1).entries, 1);
+    fs::rename(from, fixture.state.join("moved.tmp")).unwrap();
+
+    // Model a filesystem returning exactly the same directory metadata on
+    // both sides of this rename, independently of the host clock resolution.
+    let stamp = directory_stamp(&roots(&fixture.state)).unwrap();
+    fixture.store.census.borrow_mut().as_mut().unwrap().stamp = stamp;
+    let pass = fixture
+        .store
+        .discover(
+            &fixture.state,
+            &Fixture::budget(100),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    assert!(pass.exhausted && pass.changed && !pass.complete);
+    assert_eq!(
+        fixture.store.catalog_status().unwrap()["discovery"],
+        "incomplete"
+    );
+
+    // A quiet retry must be able to publish the new generation.
+    let quiet = fixture.discover(100);
+    assert!(quiet.complete && quiet.staged == 4);
+    assert_eq!(fixture.discover(100).entries, 0);
+}
+
+#[test]
+fn a_deferred_binding_renamed_between_pages_invalidates_the_walk() {
+    let fixture = Fixture::new(1);
+    let cancel = AtomicBool::new(false);
+    let budget = DiscoveryBudget {
+        path_bytes: 1,
+        ..Fixture::budget(100)
+    };
+    let first = fixture
+        .store
+        .discover(&fixture.state, &budget, &cancel)
+        .unwrap();
+    assert!(first.entries > 0 && first.staged == 0 && !first.exhausted);
+    fs::rename(
+        fixture.state.join(format!("{:064x}.json", 0)),
+        fixture.state.join(format!("{:064x}.json", 9)),
+    )
+    .unwrap();
+    let pass = fixture
+        .store
+        .discover(&fixture.state, &Fixture::budget(100), &cancel)
+        .unwrap();
+    assert!(pass.exhausted && pass.changed && !pass.complete);
+    let quiet = fixture.discover(100);
+    assert!(quiet.complete && quiet.staged == 1);
+}
+
+#[test]
+fn an_incomplete_catalog_cannot_reuse_an_old_matching_stamp() {
+    let fixture = Fixture::new(4);
+    assert!(fixture.discover(100).complete);
+    fixture
+        .store
+        .index
+        .connection()
+        .execute("UPDATE meta SET value='0' WHERE key='catalog_complete'", [])
+        .unwrap();
+    let pass = fixture.discover(1);
+    assert_eq!(pass.entries, 1);
+    assert!(!pass.complete);
+    assert!(fixture.discover(100).complete);
+}
+
 #[test]
 fn a_hot_atomic_writer_does_not_starve_stable_late_paths() {
     let fixture = Fixture::new(0);
