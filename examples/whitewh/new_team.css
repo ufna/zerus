@@ -248,6 +248,11 @@ dialog.wide textarea { field-sizing: fixed }
 #provider { width: 100%; margin-top: 6px }
 #fingerprint { display: block; overflow-wrap: anywhere; font-size: 13px; margin-top: 8px }
 #stage.review .side details { margin: 10px 0 }
+.parallel summary { font-size: 14px; padding: 8px 0 }
+.parallel label { display: block; font-size: 13px; font-weight: 600; margin: 4px 0 }
+.parallel p, #identity { font-size: 13px; margin: 8px 0; overflow-wrap: anywhere }
+#identity:not(.warn) { color: var(--mint); font-weight: 600 }
+#identity code { display: block; font-size: 12px; font-weight: 400; margin-top: 2px }
 /*GUIDEBOOK_CSS*/
 #help { padding: 7px 8px; gap: 6px }
 #help kbd {

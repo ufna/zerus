@@ -13,6 +13,7 @@ try:
     import whitewh
     from attention import control, digest
     from control import PAGE, require, session_views
+    from source_archive import ReviewError, commit_requirement
 finally:
     sys.path.pop(0)
 
@@ -20,6 +21,9 @@ finally:
 FORMAT = "whitewh.decision/1"
 BLOCKED = {"command", "notification", "delivery", "missing", "pending", "git_unknown", "error"}
 APPROVALS = ("approve", "approve-plan")
+VERDICTS = ("accept", "return")
+HOME_SOURCES = ("Task", "Lead request", "Lead inbox", "Workflow", "Team operations", "Designer",
+                "Waiting for you", "Attempts")
 MAX_PAGES = 128
 REVIEW_BYTES = 1 << 20
 
@@ -28,6 +32,7 @@ def _decision(item, action, note):
     kind = item["kind"]
     require((kind == "draft" and item.get("mode") == "standard" and action == "approve")
             or (kind == "plan" and action == "approve-plan")
+            or (kind == "decide" and action in VERDICTS)
             or (kind == "held" and action == "retry") or (kind == "parked" and action == "unpark")
             or (kind == "inbox" and item["state"] == "ready" and item["topic"] in ("add", "pipeline", "retry")
                 and action in ("allow", "deny")), "unsupported_decision")
@@ -101,8 +106,97 @@ def _assignments(data, tasks, phases):
     return assignments
 
 
+def _passed(host, team, data, task, stage, run):
+    """Include only a completed check for the same attempt and the matching owner result."""
+    slot = whitewh.executor(task, stage, len(data["roles"]))
+    sent = json.loads(run["request"], object_pairs_hook=control.unique)
+    effect = host.db.execute("SELECT * FROM effects WHERE id=? AND op='send'", (run["id"],)).fetchone()
+    require(run["kind"] == stage and run["slot"] == slot and run["state"] == "passed" and run["result"] == "1"
+            and effect and effect["generation"] == host.generation and effect["program_digest"] == team["programSha256"]
+            and effect["state"] == "confirmed" and effect["delivery"] == "submitted" and effect["result"] == 1
+            and effect["target"] == data["targets"][slot - 1] and effect["slot"] == 0
+            and effect["handle"] == data["sessions"][str(slot)] == sent["session"]
+            and effect["body"] == run["request"].encode() and sent["op"] == "send" and sent["id"] == run["id"],
+            "unverified_stage")
+    text = effect["result_text"]
+    require(text == run.get("result_text"), "unverified_stage")
+    receipt = [effect["request"], control.digest(effect["body"]), effect["delivery"], effect["result"], text]
+    evidence = dict(id=run["id"], stage=stage, slot=slot, result=1, seconds=max(0, run["ended"] - run["started"]),
+                    receiptSha256=digest(receipt))
+    if text is not None:
+        require(stage != "work" and sent.get("resultTextBytes") == control.session_host.RESULT_TEXT_BYTES
+                and control.session_host._result_text(text), "unverified_stage")
+        evidence["untrustedText"] = text
+    return evidence
+
+
+def _gate(host, program, path, item, team, *, applying):
+    n, attempt = item["task"], item["attempt"]
+    with attention.snapshot(path) as db:
+        version, data, tasks = attention._draft(db)
+        task, gate = tasks[n], data["gate"]
+        rows = [dict(r) for r in db.execute("""SELECT * FROM stage_run WHERE task=? AND ordinal=?
+            AND kind!='start' ORDER BY rowid LIMIT 9""", (n, attempt))]
+        author = db.execute("SELECT slot,state FROM attempt WHERE task=? AND ordinal=?", (n, attempt)).fetchone()
+    require(data["revision"] == team["revision"] and data.get("previous_team") == control.source_pin(program)
+            and (version >= 1000) == bool(host.message_limits(program)[1])
+            and data["targets"] == list(host.targets) and len(data["roles"]) == len(host.targets)
+            and team["remaining"] == attention.one(host.db, "SELECT budget FROM installation")[0], "changed_item")
+    stages = ["work", *data["catalog"][task["pipeline"]]]
+    index = task["index"]
+    require(gate and gate["kind"] == item["kind"] == "decide" and (not applying or data["screen"] == "waiting")
+            and gate["id"] == task["run"] == f"decide-{n}-{attempt}" and gate["task"] == n
+            and gate["ordinal"] == task["ordinal"] == attempt and task["state"] == "gate"
+            and task["phase"] == item["phase"] and data["phases"][task["phase"] - 1]["released"]
+            and author and tuple(author) == (item["author"], "running") and task["owner"] == item["author"]
+            and 0 < index < len(stages) <= 6 and stages[index] == "decide"
+            and [s for s in stages if s in whitewh.GATES] == ["decide"] and len(rows) <= 8 and rows,
+            "changed_gate")
+    current = rows.pop()
+    require(current["id"] == gate["id"] and current["kind"] == "decide" and current["state"] == "gate"
+            and current["slot"] == 0 and current["result"] is None and current["ended"] is None
+            and current["ticket"] == gate["ticket"] and whitewh.valid_id(gate["ticket"]), "changed_gate")
+    evidence = []
+    for stage in stages[:index]:
+        key = f"{stage}-{n}-{attempt}"
+        if rows and rows[0]["state"] == "parked":
+            require(stage in ("work", "review") and rows[0]["id"] == key and rows[0]["result"] == "6",
+                    "unverified_stage")
+            rows.pop(0)
+            key += "-resume"
+        require(rows and rows[0]["id"] == key, "unverified_stage")
+        evidence.append(_passed(host, team, data, task, stage, rows.pop(0)))
+    require(not rows, "unverified_stage")
+    summary = dict(kind="decide", task=n, attempt=attempt, author=item["author"], phase=task["phase"],
+                   pipeline=task["pipeline"], rounds=task["rounds"], stages=stages, evidence=evidence,
+                   hasWork=True, hasVerify="verify" in stages[:index], gateSha256=digest(gate), taskSha256=digest(task),
+                   nextStage=stages[index + 1] if index + 1 < len(stages) else None,
+                   returnState="held" if attempt >= task["rounds"] or "baseline" in task else "queued")
+    try:
+        commit = commit_requirement(host, task)
+    except ReviewError:
+        raise control.Refused("unverified_commit") from None
+    if commit:
+        require(commit["work"] == evidence[0]["id"] and whitewh.valid_range(commit["base"], commit["head"]),
+                "unverified_commit")
+        summary["commit"] = task["commit"]
+    return dict(checkpointVersion=version, gate=summary)
+
+
+def _target_digest(target):
+    """Hash the public target from control.proposal, including its original origin pin."""
+    slot, = target["slots"]
+    if origin := slot.get("existing"):
+        public = dict(origin, originSha256=digest(origin))
+        del public["fingerprint"]
+        target = dict(target, slots=[dict(slot, existing=public)])
+    return digest(target)
+
+
 def _approval(host, program, path, item, team, *, applying=False):
     """Rebuild the permission and draft projection under the display lease, including on apply."""
+    if item["kind"] == "decide":
+        return _gate(host, program, path, item, team, applying=applying)
     with attention.snapshot(path) as db:
         version, data, tasks = attention._draft(db)
         require(attention._draft_sha(version, data, tasks) == item["draftSha256"]
@@ -142,7 +236,7 @@ def _approval(host, program, path, item, team, *, applying=False):
     for n, target in enumerate(host.targets.values(), 1):
         slot, = target["slots"]
         slots.append(dict(slot=n, role=data["roles"][n - 1], agent=slot["agent"],
-                          existing="existing" in slot, remote=bool(target.get("alias")), targetSha256=digest(target),
+                          existing="existing" in slot, remote=bool(target.get("alias")), targetSha256=_target_digest(target),
                           **{k: slot[k] for k in ("model", "effort") if k in slot}))
     maximum, result = host.message_limits(program)
     require((version >= 1000) == bool(result), "changed_installation")
@@ -249,12 +343,12 @@ class _Page(session_views.SessionViews):
                     require(self.checkpoint == pin, "changed_checkpoint")
                 self.checkpoint = pin
                 if self.approval:
-                    details = _approval(host, program, path, self.approval, self.team, applying=self.pages is not None)
+                    details = _approval(host, program, path, self.approval, self.team, applying=self.review_sha is not None)
                     if self.pages is not None:
                         _history(host, req["token"], self.pages)
                     require(self.details is None or digest(details) == digest(self.details), "different_review")
                     self.details = details
-                    if self.pages is not None:
+                    if self.review_sha is not None:
                         _admit_review(host, req["token"], self.review_sha)
             yield acquired
 
@@ -276,7 +370,18 @@ class _Page(session_views.SessionViews):
 def _route(view, item):
     """Return the next navigation action or None at the exact detail page."""
     screen = view["title"].rsplit(" / ", 1)[-1]
-    if item["kind"] == "inbox":
+    if item["kind"] == "decide":
+        if screen == "Waiting for you":
+            label = f"#{item['task']}  Attempt {item['attempt']}"
+            require(any(r["label"] == label for r in view["rows"]), "changed_gate")
+            for action in VERDICTS:
+                _offered(view, dict(id=action))
+            return None
+        if screen == "Workflow":
+            return dict(id="waiting")
+        if screen == "Plan":
+            return dict(id="workflow")
+    elif item["kind"] == "inbox":
         n = item["request"]
         if screen == "Lead request" and view["rows"][0]["label"] == f"Request #{n}  /  Ready":
             return None
@@ -296,8 +401,7 @@ def _route(view, item):
             return None
         if screen == "Plan":
             return dict(id="open", value=str(n))
-    require(screen in ("Task", "Lead request", "Lead inbox", "Workflow", "Team operations", "Phases", "Designer"),
-            "return_to_plan")
+    require(screen in HOME_SOURCES or screen == "Phases", "return_to_plan")
     return dict(id="home")
 
 
@@ -315,8 +419,7 @@ def _begin(view, item):
         return dict(id="phases"), False
     if screen == "Phases":
         return dict(id="select", value=str(item.get("phase", 1))), item["kind"] == "draft"
-    require(screen in ("Review whole plan", "Task", "Lead request", "Lead inbox", "Workflow", "Team operations",
-                       "Designer"), "return_to_plan")
+    require(screen in HOME_SOURCES or screen == "Review whole plan", "return_to_plan")
     return dict(id="home"), False
 
 
@@ -336,7 +439,7 @@ def review(operators, expected, row, decision, note=None):
     approval = item if decision in APPROVALS else None
     pages, collecting = [], False
     with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
-        page = _Page(host, team, storage, approval)
+        page = _Page(host, team, storage, item if decision in VERDICTS else approval)
         for n in range(5 + MAX_PAGES):
             frame = page.open()
             view, token = frame["view"], frame["token"]
@@ -371,6 +474,8 @@ def review(operators, expected, row, decision, note=None):
             scope.update(page.details, pages=pages)
             _check_pages(item, pages, view)
             require(0 < scope["authority"]["onePass"] <= team["remaining"], "insufficient_budget")
+        elif decision in VERDICTS:
+            scope.update(page.details)
         result = dict(scope=scope, scopeSha256=digest(scope))
         require(len(control.encode(result)) < (REVIEW_BYTES if approval else control.LIMIT), "oversize_review")
         return result
@@ -405,11 +510,14 @@ def resolve(operator, proposal, expected, *, outcome=False):
     _offered(view, command)
     _current(root, team, item, outcome=outcome)
     with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
-        page = _Page(host, team, scope["storageSha256"], approval)
+        page = _Page(host, team, scope["storageSha256"], item if command["id"] in VERDICTS else approval)
         if approval:
             page.pages = scope["pages"]
             page.review_sha = expected
             page.details = {k: scope[k] for k in ("phases", "assignments", "authority", "checkpointVersion")}
+        elif command["id"] in VERDICTS:
+            page.review_sha = expected
+            page.details = {k: scope[k] for k in ("gate", "checkpointVersion")}
         page.checkpoint = scope["checkpointSha256"]
         page.checkpoint_identity = scope["checkpointIdentitySha256"]
         require(all(re.fullmatch("[a-f0-9]{64}", s) for s in (page.checkpoint, page.checkpoint_identity)),
@@ -439,7 +547,8 @@ def main(argv=None):
         if name == "review":
             cmd.add_argument("--expect", required=True)
             cmd.add_argument("--row", type=int, required=True)
-            cmd.add_argument("--decision", choices=("retry", "unpark", "allow", "deny", *APPROVALS), required=True)
+            cmd.add_argument("--decision", choices=("retry", "unpark", "allow", "deny", *APPROVALS, *VERDICTS),
+                             required=True)
             cmd.add_argument("--note-file")
         else:
             cmd.add_argument("--scope", required=True)

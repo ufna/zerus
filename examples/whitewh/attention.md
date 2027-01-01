@@ -63,7 +63,8 @@ The queue grants no authority.
 | `plan` | Read [the complete initial Standard plan](decisions.md#release-a-plan-or-phase). One decision can release all its phases. |
 | `draft` | Review just the numbered phase. Only a Standard draft without balancing can use this queue action. Free intake requires its own separate review. |
 | `command`, `notification`, `delivery`, `missing`, `pending` | Look up the original private receipt. A pending reservation can be normal. Unknown delivery never authorizes replay. |
-| `owner`, `decide`, `build`, `land`, `git_unknown` | Open **Waiting for you**. Inspect the [build](runner.md) or [Git decision](publication.md) for the exact attempt. Never repeat an uncertain branch update. |
+| `decide` | [Review the report](decisions.md#decide-on-a-report) and the original work. Accept the current step, request a correction or leave it waiting. |
+| `owner`, `build`, `land`, `git_unknown` | Open **Waiting for you**. Inspect the [build](runner.md) or [Git decision](publication.md) for the exact attempt. Never repeat an uncertain branch update. |
 | `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. A delayed request has waited at least 20 minutes. |
 | `parked`, `budget` | Check the task's condition or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
 

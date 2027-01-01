@@ -6,7 +6,11 @@ function extendedMessages(plan) {
 }
 
 // The operator's choice is separate from the inert plan, even on import.
-function makeTeamProgram(plan, findings = false) {
+function validDesktopKey(key) {
+  return typeof key === "string" && /^[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(key);
+}
+
+function makeTeamProgram(plan, findings = false, desktopKey = "") {
   if (typeof findings !== "boolean") throw new Error("findings");
   const slots = plan.members.length;
   if (!Number.isInteger(slots) || slots < 3 || slots > 16) throw new Error("slots");
@@ -27,6 +31,11 @@ function makeTeamProgram(plan, findings = false) {
     replace("\nRESULT_TEXT_BYTES = 0\n", "\nRESULT_TEXT_BYTES = 384\n");
   }
   replace('"targets":"4"', '"targets":"' + slots + '"' + extra);
+  if (desktopKey !== "") {
+    if (!validDesktopKey(desktopKey)) throw new Error("desktop key");
+    replace('"id":"whitewh.teams","name":"WhiteWh Teams"',
+            '"id":"whitewh.teams-' + desktopKey + '","name":"WhiteWh Teams / ' + desktopKey + '"');
+  }
   replace("\nTARGET_COUNT = 4\n", "\nTARGET_COUNT = " + slots + "\n");
   replace("\nPLAN = None\n", "\nPLAN = json.loads(" + JSON.stringify(ascii) + ")\n");
   const bytes = new TextEncoder().encode(source);

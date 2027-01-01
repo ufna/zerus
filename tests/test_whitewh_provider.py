@@ -385,6 +385,62 @@ class WhiteWh(workflow.Workflow):
     def test_desktop_requires_exact_notice_for_a_team_with_findings(self):
         self.reviewed_import(findings=True)
 
+    def test_separate_desktop_teams_do_not_share_grants_or_approvals(self):
+        with patch.object(sys, "path", [str(workflow.test_pause.REPO), str(SOURCE.parent), *sys.path]):
+            from scripts.extensions.provider_lab import session_desktop
+            import configure
+
+        def dispatch(op, **args):
+            return session_desktop.dispatch(self.root / "providers", dict(op=op, **args), cli=self.cli)
+
+        def page(package):
+            return dispatch("display", request=dict(self.page, provider=package, op="view"))
+
+        folder = self.owner.project
+        self.enterContext(chdir(folder))
+        info = folder.stat()
+        targets = [dict(computer="", agent="codex", folder=str(folder), device=str(info.st_dev),
+                        inode=str(info.st_ino)) for _ in range(3)]
+        pins = {}
+        for key in ("docs", "ops"):
+            package = PACKAGE + "-" + key
+            plan = dict(format="whitewh.team/1", name=key, goal="Check the draft",
+                        members=["Lead", "Writer", "Reviewer"], phases=[
+                            dict(name="Check", barrier=True, tasks=[
+                                dict(text="Read one file", criteria="Explain", minutes=6, owner=2,
+                                     pipeline="docs", deps=[])])])
+            code = configure.desktop_variant(configure.render(3, plan=plan), key)
+            items = dispatch("add", source=code.decode())["providers"]
+            ready, = [v for v in items if v["id"] == package]
+            self.assertEqual(ready["name"], "WhiteWh Teams / " + key)
+            with self.assertRaises(session_desktop.Failure):
+                dispatch("add", source=code.decode())
+            active = dispatch("enable", id=package, generation=ready["generation"], digest=ready["digest"],
+                              scope=dict(targets=targets))["providers"]
+            enabled, = [v for v in active if v["id"] == package]
+            pins[package] = dict(id=package, generation=enabled["generation"])
+            self.assertTrue(dispatch("tick", **pins[package])["idle"])
+            self.assertEqual(page(package)["view"]["title"], key + " / Plan")
+        self.assertEqual(len(self.owner.cli("access", {})["entries"]), 2)
+        first, second = pins
+        offer = page(first)
+        wrong = dict(self.page, provider=second, op="command", token=offer["token"], id="approve")
+        self.assertEqual(dispatch("display", request=wrong), {"status": "stale"})
+        self.assertEqual(dispatch("display", request=dict(wrong, provider=first)), {"status": "applied"})
+        self.assertNotIn("approve", {a["id"] for a in page(first)["view"]["actions"]})
+        with self.assertRaises(session_desktop.Failure):
+            dispatch("disable", id=second, generation=pins[first]["generation"])
+        for package in pins:
+            ended = dispatch("disable", **pins[package])["providers"]
+            entry, = [v for v in ended if v["id"] == package]
+            remaining = dispatch("remove", id=package, generation=entry["generation"])["providers"]
+            if package == first:
+                self.assertEqual([x["id"] for x in remaining], [second])
+                self.assertTrue(dispatch("tick", **pins[second])["idle"])
+                self.assertIn("approve", {a["id"] for a in page(second)["view"]["actions"]})
+        self.assertFalse(remaining)
+        self.assertFalse(self.test.admissions)
+
     def reviewed_import(self, *, findings):
         with patch.object(sys, "path", [str(workflow.test_pause.REPO), str(SOURCE.parent), *sys.path]):
             from scripts.extensions.provider_lab import session_desktop

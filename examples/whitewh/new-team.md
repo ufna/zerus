@@ -26,6 +26,37 @@ outputs that must remain. For example, when task 1 created a summary,
 task 2 can require a new appendix and the unchanged summary. Requiring
 an otherwise empty folder would reject that valid result.
 
+## Keep several teams in the desktop
+
+On **Review**, open **Keep another team in Zerus**. Give each additional
+installation a short name such as `docs` or `ops`. Use 1–24 lowercase
+English letters, digits or hyphens. Start with a letter and finish with
+a letter or digit. Leave this blank to keep the default `whitewh.teams`.
+
+The name appears in the desktop and in the local access history. Choose
+a non-sensitive label. The name belongs to the installation and stays
+out of the plan JSON. Check it again after changing the draft. The same
+plan can be used to prepare two packages with separate identities. Each
+has its own history, permissions, session choices and approvals. Avoid
+giving two teams overlapping writable folders. Each team counts toward
+the four local providers allowed in the desktop, including disabled ones.
+Zerus refuses to add a duplicate ID. A different ID starts a fresh team.
+
+To prepare **WhiteWh Teams / docs** from the kit root, run
+
+```sh
+python3 -IB examples/whitewh/configure.py --plan team.json --desktop-key docs
+python3 -IB examples/whitewh/configure.py --plan team.json --desktop-key docs \
+  --output docs.py --expect "$REVIEWED_SHA256"
+```
+
+Set `REVIEWED_SHA256` to the digest from the first command after checking
+the draft, package ID `whitewh.teams-docs` and limits. Use **Add provider**
+and check that same ID and digest. Repeat with a different name for the
+second team. Choose the active team on the providers page.
+The [source operator](control.md) keeps the default package ID and separates
+teams by private operator directory. Omit `--desktop-key` for that workflow.
+
 ## Plan format for people and agents
 
 For example, save this as `team.json` in a private folder.

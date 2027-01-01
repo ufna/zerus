@@ -9,6 +9,8 @@ pages**. For example, the first row at offset 8 is row 9.
 |---|---|---|
 | Initial Standard plan | `approve-plan` | Release every reviewed phase, retaining dependencies and barriers. |
 | One Standard draft | `approve` | Release just that phase. A blocking earlier phase still prevents assignment. |
+| Manual report decision | `accept` | Pass the current decision step. Later checks still run. |
+| Manual report decision | `return` | Request a correction. A file check or the attempt limit can put the task on hold. |
 | Held task | `retry` | Authorize one new attempt with a correction of up to 32 UTF-8 bytes. |
 | Parked task | `unpark` | Resume without waiting for the condition. This makes no claim that it succeeded. |
 | Ready Lead proposal to add, change a pipeline or retry | `allow` | Apply the exact proposed change. Read the action label. A Free addition or retry can start work immediately. |
@@ -48,12 +50,16 @@ new tasks and later draft changes keep their separate controls.
 The private JSON includes all pages, phase barriers, task text, long
 instructions, constraints and stage assignments. Inspect models, effort
 and slot identities under `scope.authority.slots`. Match target hashes
-against the original installation. Session paths and account credentials
+against the targets in the original installation preview. For an existing
+session use the displayed target with `originSha256`. Regenerate any
+unsubmitted approvals made with an older target digest. Session paths and account credentials
 stay out of the slot summary. The full review can contain sensitive task
 text and must stay private.
 
 Check `onePass`, `remaining`, expiry and the hourly limit. The estimate
-uses the guest's scheduler calculation including unfinished releases.
+uses the guest's scheduler calculation including unfinished releases
+and possible automatic time notices to the Lead. Notices can share a
+single Lead start. This is an estimate, with no operations reserved.
 Retries may need more operations. A plan above the remaining budget is
 refused. Plan and phase reviews are bounded to 128 pages and 1 MiB.
 Other decisions keep their 128 KiB limit. Oversized reviews stop.
@@ -65,6 +71,27 @@ the command may not have reached the guest. The pin expires with the
 retained offer history. Never repeat an uncertain application. To cancel
 before applying, look up the unused offer's outcome to retire it.
 See [queue integration tests](test_queue_plans.py).
+
+## Decide on a report
+
+Select a `decide` row for a task in **Waiting for you**. Use
+`--decision accept` to approve the step or `--decision return` to request
+another attempt. Leave the item waiting if you want to decide later.
+Both actions open a private preview before applying anything.
+
+Read the assignment and acceptance criteria in `scope.view.rows`. Check
+`scope.gate` for the author, attempt, stage order, preceding receipts,
+next stage and the effect of a return. Inspect the work itself. The owner
+receipts establish which stages reported success. They cannot establish
+that a human inspected the work. Treat any `untrustedText` as a report
+from an agent. The `solo` pipeline asks the same author to verify the work.
+A custom pipeline can reach the decision without Verify. In that case
+`hasVerify` is false. Accepting a step before Review still requires Review.
+
+The queue requires matching receipts from the same installation, generation
+and program. Missing evidence, a changed attempt or a different offer stops
+the decision. It cannot certify a build, land a commit, answer a native
+question or act on a different team. See [the report tests](test_queue_reports.py).
 
 ## Open and review
 

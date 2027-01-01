@@ -173,7 +173,20 @@ def prepare(count, path, team, *, before=None, cutover=None, findings=False):
     return review, program
 
 
-def prepare_plan(path, *, findings=False):
+def desktop_variant(program, key):
+    """Give one generated desktop package its own registry entry. Never accept a key from the plan."""
+    check(type(key) is str and re.fullmatch(r"[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?", key),
+          "Use 1–24 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.")
+    header, separator, body = program.partition(b"\n")
+    marker = b'"id":"whitewh.teams","name":"WhiteWh Teams"'
+    check(separator and header.count(marker) == 1, "Unknown desktop header")
+    variant = f'"id":"whitewh.teams-{key}","name":"WhiteWh Teams / {key}"'.encode("ascii")
+    result = header.replace(marker, variant) + separator + body
+    check(len(result) <= MAX_SIZE, "Program exceeds the reviewed size limit")
+    return result
+
+
+def prepare_plan(path, *, findings=False, desktop_key=None):
     """Accept inert UTF-8 data from a person or agent. Never execute plan input."""
     with open(path, "rb", opener=lambda name, flags: os.open(
             name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as src:
@@ -184,7 +197,12 @@ def prepare_plan(path, *, findings=False):
         after = path.lstat()
         check(len(raw) == before.st_size and os.path.samestat(before, after)
               and before.st_ctime_ns == after.st_ctime_ns, "Plan changed while reading")
-    return plan_bytes(raw, findings=findings)
+    review, program = plan_bytes(raw, findings=findings)
+    if desktop_key is not None:
+        program = desktop_variant(program, desktop_key)
+        review.update(desktopPackage="whitewh.teams-" + desktop_key, bytes=len(program),
+                      sha256=hashlib.sha256(program).hexdigest())
+    return review, program
 
 
 def plan_bytes(raw, *, findings=False):
@@ -218,14 +236,16 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--findings", action="store_true",
                         help="Accept up to 384 bytes of check feedback per reply.")
+    parser.add_argument("--desktop-key", help="Create a separately installed desktop team from --plan.")
     parser.add_argument("--expect", help="Reviewed sha256, required when writing a new file")
     args = parser.parse_args()
     try:
         if args.plan is not None:
             check(all(arg is None for arg in (args.snapshot, args.team, args.before, args.cutover)),
                   "A new plan cannot include a transfer")
-            review, program = prepare_plan(args.plan, findings=args.findings)
+            review, program = prepare_plan(args.plan, findings=args.findings, desktop_key=args.desktop_key)
         else:
+            check(args.desktop_key is None, "--desktop-key requires --plan")
             review, program = prepare(args.slots, args.snapshot, args.team, before=args.before, cutover=args.cutover,
                                       findings=args.findings)
         if args.findings:
