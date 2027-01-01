@@ -9,8 +9,9 @@ import { publishInstalledProviders, validProviderId } from "./providerWorkspace"
 
 type SessionAccess = {
   targets: number;
-  phase: "ready" | "enrolling" | "active" | "closing" | "expired" | "ended" | "unavailable";
+  phase: "ready" | "enrolling" | "active" | "renewing" | "closing" | "expired" | "ended" | "unavailable";
   expires: number | null;
+  renewUntil?: number;
   placements?: readonly Placement[];
   resultTextBytes?: 384;
 };
@@ -27,14 +28,14 @@ type Inventory = {
   reason?: "operator" | "platform" | "runtime";
   providers: InstalledProvider[];
 };
-type Change = "enable" | "disable" | "remove";
+type Change = "enable" | "renew" | "disable" | "remove";
 type Request = { op: "list" | "add" } | { op: Change; id: string; generation: string; targets?: SessionTarget[] };
 export type ProviderIssue = "invalid" | "destination" | "duplicate" | "limit" | "stale" | "busy" | "unavailable" |
-  "store" | "read" | "unknown" | "enrolling" | "closing" | "recovered" | "settings_unsupported";
+  "store" | "read" | "unknown" | "enrolling" | "closing" | "recovered" | "settings_unsupported" | "renew_unsupported" | "renew_unavailable";
 export const providerLimit = 4;
 
-// Pending activations and incomplete revocations share a single way out.
-// Only a fresh installation can start a new session approval.
+// Disable remains available during a partial extension. Only a fresh
+// installation can start a new session approval.
 export function providerAction(item: InstalledProvider): "enable" | "disable" | undefined {
   switch (item.session?.phase) {
     case undefined: return item.enabled ? "disable" : "enable";
@@ -49,17 +50,26 @@ export function canRemoveProvider(item: InstalledProvider) {
   return !item.session || item.session.phase === "ready" || item.session.phase === "ended";
 }
 
+export function canRenewProvider(item: InstalledProvider) {
+  const access = item.session;
+  return (access?.phase === "active" || access?.phase === "renewing") &&
+    !!access.expires && access.expires * 1000 > Date.now();
+}
+
 function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const { targets, phase, expires, placements, resultTextBytes } = value as SessionAccess;
+  const { targets, phase, expires, renewUntil, placements, resultTextBytes } = value as SessionAccess;
   if (resultTextBytes !== undefined && resultTextBytes !== 384) return;
-  if (Object.keys(value).length !== 3 + Number(placements !== undefined) + Number(resultTextBytes !== undefined)) return;
+  if (Object.keys(value).length !== 3 + Number(placements !== undefined) + Number(resultTextBytes !== undefined) +
+      Number(phase === "renewing")) return;
   if (!Number.isInteger(targets) || targets < 1 || targets > sessionTargetLimit ||
-      !["ready", "enrolling", "active", "closing", "expired", "ended", "unavailable"].includes(phase) ||
+      !["ready", "enrolling", "active", "renewing", "closing", "expired", "ended", "unavailable"].includes(phase) ||
       enabled !== (phase === "active") ||
       (expires === null) !== (phase === "ready" || phase === "unavailable") ||
       (expires !== null && (!Number.isSafeInteger(expires) || expires <= 0 || expires > 253402300799))) return;
-  const access = { targets, phase, expires, ...(resultTextBytes && { resultTextBytes }) };
+  if (phase === "renewing" && (!expires || !renewUntil || !Number.isSafeInteger(renewUntil) ||
+      renewUntil <= expires || renewUntil > Math.min(253402300799, expires + 86400))) return;
+  const access = { targets, phase, expires, ...(renewUntil && { renewUntil }), ...(resultTextBytes && { resultTextBytes }) };
   if (placements === undefined) return access;
   if (expires === null || !Array.isArray(placements) || placements.length !== targets) return;
   const checked: Placement[] = [];
@@ -95,7 +105,8 @@ export function providerInventory(value: unknown, previous?: Inventory): Invento
     const same = previous?.providers.find(p => p.id === id && p.generation === generation &&
       p.digest === digest && p.name === name && p.enabled === enabled &&
       p.session?.phase === session?.phase && p.session?.targets === session?.targets &&
-      p.session?.expires === session?.expires && p.session?.resultTextBytes === session?.resultTextBytes &&
+      p.session?.expires === session?.expires && p.session?.renewUntil === session?.renewUntil &&
+      p.session?.resultTextBytes === session?.resultTextBytes &&
       p.session?.placements?.length === session?.placements?.length &&
       !session?.placements?.some((row, i) => row.agent !== p.session?.placements?.[i].agent ||
         row.computer !== p.session?.placements?.[i].computer || row.name !== p.session?.placements?.[i].name));
@@ -117,7 +128,7 @@ function scheduleExpiry(started: number) {
   clearTimeout(expiry);
   let deadline = Infinity;
   for (const item of inventory()?.providers ?? []) {
-    if (item.session?.phase !== "active" || !item.session.expires) continue;
+    if ((item.session?.phase !== "active" && item.session?.phase !== "renewing") || !item.session.expires) continue;
     const at = item.session.expires * 1000;
     if (at > started) deadline = Math.min(deadline, at);
   }
@@ -149,9 +160,17 @@ async function send(request: Request) {
       if (!("id" in request) || (request.op === "remove" && error !== "busy") ||
           !previous?.providers.some(item => item.id === request.id && item.session)) throw error;
       const fresh = await read({ op: "list" }).catch(() => { throw "unknown"; });
-      const phase = fresh.providers.find(item => item.id === request.id)?.session?.phase;
+      const refreshed = fresh.providers.find(item => item.id === request.id);
+      const phase = refreshed?.session?.phase;
       const reason = problemFor(error, request.op);
-      if (phase === "enrolling" && reason === "settings_unsupported") recovered = reason;
+      if (request.op === "renew") {
+        const before = previous.providers.find(item => item.id === request.id);
+        if (reason === "unavailable") recovered = phase === "active" && refreshed?.generation === request.generation &&
+          refreshed.session!.expires === before?.session?.expires ? "renew_unavailable" : "recovered";
+        else if (reason === "settings_unsupported") recovered = "renew_unsupported";
+        else if (reason === "unknown") recovered = "recovered";
+        else recovered = reason === "invalid" ? "stale" : reason;
+      } else if (phase === "enrolling" && reason === "settings_unsupported") recovered = reason;
       else if (phase === "enrolling" || phase === "closing") recovered = phase;
       else if ((request.op === "enable" && phase === "active") || (request.op === "disable" && phase === "ended") ||
           reason === "unknown") recovered = "recovered";
@@ -200,8 +219,8 @@ export const providerRegistry = {
   change(op: Change, item: InstalledProvider, choices?: SessionTarget[], catalogs?: readonly (ProviderModels | undefined)[]) {
     const snapshot = inventory();
     if (!snapshot?.providers.includes(item) ||
-        (op === "remove" ? !canRemoveProvider(item) : op !== providerAction(item)) ||
-        (op === "enable" && (!snapshot.available || extensionsPaused()))) return;
+        (op === "remove" ? !canRemoveProvider(item) : op === "renew" ? !canRenewProvider(item) : op !== providerAction(item)) ||
+        ((op === "enable" || op === "renew") && (!snapshot.available || extensionsPaused()))) return;
     const request: Request = { op, id: item.id, generation: item.generation };
     if (choices !== undefined) {
       if (op !== "enable" || item.session?.phase !== "ready") return;

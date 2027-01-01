@@ -429,7 +429,8 @@ class Installed(unittest.TestCase):
             self.assertEqual(busy(admitted), "unknown")
             self.assertNotIn("unapplied", companion("attest", prior))
             with tool.db:
-                tool.db.execute("DELETE FROM notifications WHERE request=?", (old[:32],))
+                previous_request, = tool.db.execute("SELECT request FROM notifications").fetchone()
+                tool.db.execute("DELETE FROM notifications WHERE request=?", (previous_request,))
             self.assertNotIn("unapplied", companion("attest", prior))
             with patch.object(sdk._ToolJournal, "notify") as duplicate:
                 self.assertEqual(exported["handle"](application)["status"], "unknown")
@@ -439,7 +440,8 @@ class Installed(unittest.TestCase):
             self.assertEqual(companion("attest", fields, expect=pin)["status"], "done")
             self.assertEqual(companion("attest", fields, expect=pin)["status"], "refused")
             self.assertIn(evidence, companion()["message"])
-            request = pin[:32]
+            request, = tool.db.execute("SELECT request FROM notifications WHERE digest=?",
+                                        (manager.sha256(value.encode()).hexdigest(),)).fetchone()
             self.assertEqual(tool.notify(request, value), {"status": "applied"})
             self.assertEqual(view()["view"]["rows"][0]["value"], "active  15/30")
             with closing(manager.Host(self.path(name), cli="/unused")) as host:
@@ -509,7 +511,10 @@ class Installed(unittest.TestCase):
                 document.unlink()  # Recovery only needs the original saved evidence.
                 note, = host.db.execute("SELECT * FROM notifications WHERE status='unknown'")
                 guest = note["guest"]
-                self.assertEqual(note["request"], pin[:32])
+                saved, = host.db.execute("""SELECT request FROM foundry_confirmations
+                    WHERE activation=? AND ticket=? AND evidence=? AND attempt=?""",
+                    (host.generation, gate["ticket"], digest, 1 + int(commit))).fetchone()
+                self.assertEqual(note["request"], saved)
                 self.assertEqual(calls, [("notify", guest)])
                 with self.assertRaisesRegex(ValueError, "unresolved input"):
                     host.step()

@@ -1,6 +1,8 @@
 use super::*;
 use tempfile::{tempdir, TempDir};
 
+mod renewal;
+
 struct Fixture {
     state: TempDir,
     owner: String,

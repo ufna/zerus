@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { extensionsPaused } from "../../../extensions/diagnostics";
 import {
-  canRemoveProvider, providerAction, providerLimit, providerRegistry, type InstalledProvider, type ProviderIssue,
+  canRemoveProvider, canRenewProvider, providerAction, providerLimit, providerRegistry, type InstalledProvider, type ProviderIssue,
 } from "../../../extensions/localProviders";
 import { providerTools, watchToolReceipt } from "../../../extensions/providerTools";
 import { activeProvider, openInstalledProvider, resultNoteNotice } from "../../../extensions/providerWorkspace";
@@ -36,6 +36,8 @@ function providerError(reason: ProviderIssue) {
     case "destination": return tr("Check the selected computers, folders and sessions. Choose another session if its agent has restarted.");
     case "enrolling": return tr("Setup stopped before all computers confirmed access. Check their SSH connections and Zerus versions, then select Finish disabling.");
     case "settings_unsupported": return tr("A selected computer does not support one of the requested settings for models, effort or result notes. Select Finish disabling, then update Zerus on that computer.");
+    case "renew_unavailable": return tr("Could not extend access. Check that all computers are online and the attached sessions have not changed. The current deadline still applies.");
+    case "renew_unsupported": return tr("A selected computer does not support extending access. Update Zerus on that computer before trying again.");
     case "closing": return tr("New work has stopped. Reconnect any offline computers and select Finish disabling to close access everywhere.");
     case "recovered": return tr("The change could not be confirmed directly. Check the refreshed access status before continuing.");
     case "duplicate": return tr("A provider with this ID is already installed.");
@@ -59,6 +61,7 @@ function providerStatus(item: InstalledProvider) {
     case "ready": return tr("Disabled");
     case "enrolling": return tr("Setup incomplete");
     case "active": return tr("Session access active");
+    case "renewing": return tr("Access extension incomplete");
     case "closing": return tr("Disabling");
     case "expired": return tr("Access expired");
     case "ended": return tr("Access ended");
@@ -66,6 +69,37 @@ function providerStatus(item: InstalledProvider) {
     default: return !item.enabled ? tr("Disabled") : !inventory()?.available ? tr("Unavailable") :
       extensionsPaused() ? tr("Paused for diagnostics") : tr("Enabled");
   }
+}
+
+function AccessDeadline(props: { item: InstalledProvider }) {
+  const { item } = props;
+  const access = item.session;
+  if (!access?.expires || (access.phase !== "active" && access.phase !== "renewing")) return;
+  let mounted = true;
+  onCleanup(() => { mounted = false; });
+  const hint = createUniqueId();
+  const previous = access.expires;
+  const next = access.renewUntil;
+  const date = (stamp: number) => new Date(stamp * 1000).toLocaleString(uiLanguage());
+  const extendable = () => inventory()?.providers.includes(item) && canRenewProvider(item);
+  return <div class="session-access-deadline">
+    <div id={hint}>
+      <Show when={next} fallback={tr("Expires %1", date(previous))}>{until =>
+        <div role="alert">
+          {tr("New work is paused. Some computers may already allow access until %1.", date(until()))}{" "}
+          {extendable() ? tr("Reconnect them and finish the extension before %1, or disable access.", date(previous))
+            : tr("The original deadline has passed. Disable access to close any remaining grants.")}
+        </div>
+      }</Show>
+    </div>
+    <Show when={extendable()}>
+      <button type="button" class="btn small" aria-describedby={hint}
+        disabled={!!pending() || !inventory()?.available || extensionsPaused()}
+        onClick={() => mounted && providerRegistry.change("renew", item)}>
+        {next ? tr("Finish extension…") : tr("Extend access…")}
+      </button>
+    </Show>
+  </div>;
 }
 
 export function LocalProviders(props: {
@@ -123,7 +157,10 @@ export function LocalProviders(props: {
         tone={active() || session?.phase === "active" ? "active" :
           action === "disable" || session?.phase === "unavailable" ? "neutral" : "muted"}
         expanded={props.selected === key} onExpand={open => props.select(open ? key : undefined)}
-        footer={history && <ProviderToolReceipt history={history} warningId={warning} />}
+        footer={history && <>
+          <AccessDeadline item={item} />
+          <ProviderToolReceipt history={history} warningId={warning} />
+        </>}
         control={<>
           <Show when={active()}>
             <button type="button" class="btn small" disabled={!!pending()}
@@ -133,7 +170,7 @@ export function LocalProviders(props: {
             <button type="button" class="btn small" disabled={op() === "enable" ? cannotEnable() : !!pending()}
               aria-describedby={op() === "disable" && history?.pending() ? warning : undefined}
               onClick={() => current && !editing() && providerRegistry.change(op(), item)}>
-              {op() === "enable" ? tr("Enable…") : item.enabled ? tr("Disable") : tr("Finish disabling")}
+              {op() === "enable" ? tr("Enable…") : item.enabled || session?.phase === "renewing" ? tr("Disable") : tr("Finish disabling")}
             </button>
           }</Show>
         </>}>
@@ -155,7 +192,7 @@ export function LocalProviders(props: {
             <ul>
               <li>{tr("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders.")}</li>
               <Show when={access().resultTextBytes}>{bytes => <li>{resultNoteNotice(bytes())}</li>}</Show>
-              <li>{tr("One approval covers up to 128 starts and messages combined over 24 hours.")}</li>
+              <li>{tr("Initial access lasts 24 hours. Extending it keeps the same total limit of 128 starts and messages combined.")}</li>
             </ul>
           </div>
           <Show when={access().phase === "ready"}>
@@ -167,9 +204,6 @@ export function LocalProviders(props: {
               <SessionSetup item={item} disabled={cannotEnable()} cancel={() => setEditing(false)} />
             </Show>
           </Show>
-          <Show when={access().phase === "active" && access().expires}>{stamp =>
-            <p>{tr("Expires %1", new Date(stamp() * 1000).toLocaleString(uiLanguage()))}</p>
-          }</Show>
           <Show when={access().phase === "ended"}>
             <p>{tr("To start fresh, remove this provider and add its file again.")}</p>
           </Show>

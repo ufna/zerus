@@ -47,11 +47,20 @@ for a fresh review. Foundry allows up to four attempts for the same proposal,
 advancing only after a confirmed refusal. If the original record cannot be
 verified, inspect the operator journal before continuing.
 
+Renewing desktop access keeps the batch, its saved evidence and the
+original four-attempt limit. Check **Approval expires** and review a
+pending confirmation or lookup again. Use **Recover confirmation** for
+an interrupted request even if you have since renewed access. The desktop
+limit of 128 session acquisitions and sends covers the entire installation,
+including operations already spent. If you need a compatible kit, connect
+and verify the new version on the same installed batch.
+
 The Linux sandbox test uses a disposable installation and scripted agents.
 Run it from the repository root with Bubblewrap installed.
 
 ```sh
 ZERUS_LAB_BWRAP=1 python3 -B -m unittest -v -k foundry scripts.extensions.provider_lab.test_session_desktop
+ZERUS_LAB_BWRAP=1 python3 -IB -m unittest discover -s examples/foundry -v
 ```
 
 ## Import a project into a private draft

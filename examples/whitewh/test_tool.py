@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -137,6 +138,32 @@ class Companion(unittest.TestCase):
         f = self.fixture
         return dict(version=1, registry=str(f.registry), provider=f.name, generation=f.row["generation"],
                     digest=f.row["digest"], operation=operation, values=values, expect=None)
+
+    def renew(self):
+        """Use the desktop renewal path with a scripted response from the existing owner."""
+        f, manager = self.fixture, installed.manager
+        previous = f.row["session"]["expires"]
+        deadline = previous + 43200
+
+        def owner(machine, argv, data=None):
+            self.assertEqual(machine, f.case.machine)
+            if argv[2] == "--describe":
+                return dict(sessionAuthority=dict(api="session.owner/1", renew=True))
+            self.assertEqual(argv[2], "renew")
+            request = json.loads(data)
+            self.assertEqual(request["grant"], f.case.grant)
+            self.assertEqual(request["approval"]["expires"], previous)
+            return dict(status="eligible" if request.get("check") else "renewed", grant=request["grant"],
+                        request=request["request"], expires=deadline)
+
+        with patch.object(time, "time", return_value=previous - 43200), \
+                patch.object(manager.Host, "_call", side_effect=owner):
+            renewed, = f.dispatch("renew", id=f.name, generation=f.row["generation"], digest=f.row["digest"],
+                                  previous=str(previous), expires=str(deadline))["providers"]
+        self.assertEqual(renewed["generation"], f.row["generation"])
+        self.assertEqual(renewed["session"]["expires"], deadline)
+        f.row = renewed
+        return deadline
 
     def check(self, request, status):
         reply = invoke(request)
@@ -317,6 +344,64 @@ class Companion(unittest.TestCase):
             self.check(self.request("recover-attach"), "refused")
             self.check(self.request("attach"), "refused")
             self.check(attach, "refused")
+
+    def test_renewal_preserves_an_interrupted_attachment_and_requires_fresh_lookup_consent(self):
+        with self.team() as f:
+            f.tick()
+            attach, _ = self.review(self.request("attach"))
+            with patch.object(installed.manager._ToolJournal, "_worker", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(attach)["status"], "unknown")
+            lookup = self.request("recover-attach")
+            old, _ = self.review(lookup)
+            deadline = self.renew()
+            self.check(old, "refused")
+            fresh, rows = self.review(lookup)
+            self.assertNotEqual(fresh["expect"], old["expect"])
+            self.assertEqual(rows["Approval expires"], time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(deadline)))
+            self.assertIn("did not take effect", self.check(fresh, "refused")["message"])
+            self.check(attach, "refused")
+            next_attach, rows = self.review(self.request("attach"))
+            self.assertEqual(rows["Attachment attempt"], "2")
+            self.check(next_attach, "done")
+
+    def test_renewal_keeps_named_build_evidence_and_fences_old_desktop_and_terminal_land_reviews(self):
+        with self.team("release-1", previous(configure.BASE.read_bytes())) as f:
+            target, args = f.publish()
+            apply, _ = self.review(self.build())
+            with patch.object(installed.manager._ToolJournal, "notify", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            pending = f.status("build")["scope"]
+            self.assertEqual(pending["outcome"], "unconfirmed")
+            recover = self.attempt("recover", "build")
+            old, _ = self.review(recover)
+            deadline = self.renew()
+            self.assertEqual(f.status("build")["scope"], dict(pending, expires=deadline))
+            self.check(old, "refused")
+            self.check(apply, "refused")
+            fresh, rows = self.review(recover)
+            self.assertEqual(rows["Evidence SHA-256"], pending["evidenceSha256"])
+            self.check(fresh, "done")
+            f.run_until("land")
+            build = f.status("build")["scope"]
+            self.assertEqual(build["evidenceSha256"], pending["evidenceSha256"])
+            land = self.request("land", repo=str(f.repo), head="", branch=target, policy=None)
+            old, _ = self.review(land)
+            old_cli = f.tool("land", *args, "--branch", target)["scopeSha256"]
+            deadline = self.renew()
+            self.assertEqual(f.status("build")["scope"], dict(build, expires=deadline))
+            self.check(old, "refused")
+            with self.assertRaisesRegex(control.Refused, "changed_proposal"):
+                installed.console.installed(["land", *f.inputs, *map(str, args), "--branch", target,
+                                             "--expect", old_cli])
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.base)
+            fresh, rows = self.review(land)
+            self.assertNotEqual(fresh["expect"], old["expect"])
+            self.assertEqual(rows["Build evidence SHA-256"], build["evidenceSha256"])
+            self.assertIn("confirmed", self.check(fresh, "done")["message"])
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.head)
+            self.check(fresh, "refused")
+            f.run_until(None)
+            self.assertEqual(len(f.case.keys), 1)
 
     def test_failed_probe_proves_no_admission_and_needs_new_review(self):
         with self.team() as f:

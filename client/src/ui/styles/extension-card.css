@@ -73,6 +73,13 @@
   .local-providers .set-foot[role=alert] { color: var(--z-color-danger); }
   .local-provider .extension-panel p { margin: 6px 0; }
   .local-provider .extension-panel code { user-select: all; white-space: normal; font-size: var(--fs-xs); }
+  .session-access-deadline {
+    display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap;
+    margin: 8px 12px 12px; padding-top: 10px; border-top: 1px solid var(--z-color-border);
+    color: var(--z-color-text-2); line-height: 1.45; font-variant-numeric: tabular-nums;
+  }
+  .session-access-deadline > div { flex: 1 1 15rem; min-width: 0; }
+  .session-access-deadline [role=alert] { color: var(--z-color-danger); }
   .session-permissions {
     margin: 12px 0;
     background: var(--z-color-card-hover);

@@ -22,7 +22,7 @@ FILES = [
     *("scripts/extensions/provider_lab/" + name for name in (
         "channel.py", "desktop.py", "gateway.py", "lab.py", "lifecycle.py",
         "mac_worker.py", "protocol.py", "session_desktop.py", "session_host.py",
-        "session_update.py", "session_views.py", "updates.md", "views.py",
+        "session_renewal.py", "session_update.py", "session_views.py", "updates.md", "views.py",
     )),
     *("examples/whitewh/" + name for name in (
         "whitewh.py", "README.md", "designer.css", "designer.html",

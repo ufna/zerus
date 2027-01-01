@@ -10,7 +10,7 @@ fn loss_of_a_management_reply_requires_reloading_the_registry() {
             stderr: String::new(),
         })
     };
-    for op in ["add", "enable", "disable", "remove"] {
+    for op in ["add", "enable", "renew", "disable", "remove"] {
         let req = json!({"op":op});
         assert_eq!(result(&req, None), Err("unknown"));
         assert_eq!(result(&req, response(b"{")), Err("unknown"));
@@ -46,6 +46,23 @@ fn no_paths_programs_or_approval_bits_from_the_renderer() {
     let generation = "c".repeat(32);
     let valid = json!({"op":"enable","id":"example.focus-queue","generation":generation});
     assert_eq!(validate(&valid), Ok("enable"));
+    let renew = json!({"op":"renew","id":"example.focus-queue","generation":generation});
+    assert_eq!(validate(&renew), Ok("renew"));
+    for (field, value) in [
+        ("targets", json!([{"agent":"codex","computer":""}])),
+        ("scope", json!({})),
+        ("approved", json!(true)),
+        ("digest", json!("b".repeat(64))),
+        ("resultTextBytes", json!("384")),
+        ("limit", json!(128)),
+        ("previous", json!(1800000001)),
+        ("expires", json!(1800000002)),
+        ("renewUntil", json!(1800000003)),
+    ] {
+        let mut extra = renew.clone();
+        extra[field] = value;
+        assert_eq!(validate(&extra), Err("invalid"));
+    }
     assert_eq!(validate(&json!({"op":"add"})), Ok("add"));
     for forged in [
         json!({"op":"enable","id":"example.focus-queue","generation":generation,"resultTextBytes":"384"}),
@@ -63,6 +80,8 @@ fn no_paths_programs_or_approval_bits_from_the_renderer() {
     }
     let list = json!({"providers":[{"id":"example.focus-queue","generation":generation,"digest":"b".repeat(64)}]});
     assert_eq!(pin(&list, &valid).unwrap(), "b".repeat(64));
+    let twice = json!({"providers":[list["providers"][0],list["providers"][0]]});
+    assert_eq!(pin(&twice, &renew), Err("stale"));
     let stale = json!({"op":"enable","id":"example.focus-queue","generation":"f".repeat(32)});
     assert_eq!(pin(&list, &stale), Err("stale"));
 }

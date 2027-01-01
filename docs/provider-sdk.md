@@ -156,7 +156,10 @@ prefixes `studio`, `zerus` and `review` are reserved.
    instructions to agents running with your account and OS permissions.
    The folder sets the working directory. Agents can access other files.
 3. Keep Zerus running. One approval covers up to 128 starts and messages
-   combined over 24 hours. An enabled module can start work immediately.
+   combined. Initial access lasts 24 hours. Use [Extend access…](provider-sessions.md#extend-a-running-session-provider)
+   before expiry to keep working with the remaining budget. The program,
+   existing sessions and result tickets stay in place. An enabled module
+   can start work immediately.
    Native agent prompts still require attention. Reopening the desktop
    discovers active installations and resumes polling their journals.
    A visible session page or member tab requests a fresh view every

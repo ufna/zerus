@@ -8,8 +8,10 @@ use serde::Serialize;
 mod actions;
 mod attachment;
 mod first;
+mod renewal;
 pub(super) use actions::{answered, dispatch};
 pub(super) use first::{bind_first, check_first, resolved, verify_first};
+pub(super) use renewal::renew;
 
 const SESSION_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS delegations(
@@ -165,6 +167,25 @@ struct Approval {
     previous: Option<Control>,
 }
 
+// Preserve the enrollment hash format and the original order. Checking the
+// live directory identities also catches a replaced folder at the same path.
+fn slot_spec(slots: &[Slot]) -> Result<(String, Vec<DirectoryId>)> {
+    if !(1..=64).contains(&slots.len()) {
+        return Err("scope");
+    }
+    let mut pins = Vec::new();
+    let mut targets = std::collections::BTreeSet::new();
+    for slot in slots {
+        targets.insert(&slot.target);
+        pins.push(slot.directory()?);
+    }
+    if targets.len() > MAX_TARGETS {
+        return Err("scope");
+    }
+    let spec = hash(&serde_json::to_string(&(slots, &pins)).map_err(|_| "scope")?);
+    Ok((spec, pins))
+}
+
 fn blocked(db: &Connection, machine: &str, package: &str, project: &str) -> Result<bool> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM suspended WHERE owner=? AND package=? AND project=?)",
@@ -219,7 +240,6 @@ fn enroll(
     let hourly = a.per_hour.unwrap_or(a.limit);
     if a.owner != machine
         || !id(machine)
-        || !(1..=64).contains(&a.slots.len())
         || !(1..=10000).contains(&hourly)
         || a.expires > now()? + 86400
     {
@@ -235,16 +255,7 @@ fn enroll(
 
     // Only identical slots, original lifetime and unspent budget may cross an
     // approved update. The launch bindings and rate window live on the root.
-    let mut pins = Vec::new();
-    let mut targets = std::collections::BTreeSet::new();
-    for slot in &a.slots {
-        targets.insert(&slot.target);
-        pins.push(slot.directory()?);
-    }
-    if targets.len() > MAX_TARGETS {
-        return Err("scope");
-    }
-    let spec = hash(&serde_json::to_string(&(&a.slots, &pins)).map_err(|_| "scope")?);
+    let (spec, pins) = slot_spec(&a.slots)?;
     let parent = a.previous.as_ref().map(|p| p.grant.as_str());
     let root = if let Some(previous) = &a.previous {
         if previous.key == a.key || !control(db, machine, &previous.grant, &previous.key)?.0 {

@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import sys
+import time
 
 
 HERE = Path(__file__).resolve().parent
@@ -102,6 +103,16 @@ def _digest(data):
     return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _expires(host):
+    """Read the effective deadline under the same lease as this proposal."""
+    host._require()
+    return host.expires
+
+
+def _deadline(expires):
+    return dict(label="Approval expires", value=time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(expires)))
+
+
 def _pin(record):
     return _digest(["foundry.attest/1", record])
 
@@ -139,12 +150,12 @@ def _attempt(host, plan, approval, digest):
     return None, None
 
 
-def _remember(host, plan, pin, record):
+def _remember(host, plan, pin, record, expires):
     # Save just the approved identity and digest. The evidence file can be
     # moved or deleted before a later outcome lookup.
     with host._lock(), host.db:
         host.db.execute("BEGIN IMMEDIATE")
-        if (host.unsettled() or _plan(host) != plan
+        if (_expires(host) != expires or host.unsettled() or _plan(host) != plan
                 or _attempt(host, plan, record["approval"], record["evidence"]) != (pin, record)):
             raise ValueError()
         host.db.execute("""CREATE TABLE IF NOT EXISTS foundry_confirmations(
@@ -160,6 +171,7 @@ def _recover(host, request):
     if request["values"] != {}:
         raise ValueError()
     with host._lock():
+        expires = _expires(host)
         plan = _plan(host)
         notes = host._has("notifications") and host.db.execute(
             "SELECT * FROM notifications WHERE activation=? AND status='unknown' LIMIT 2",
@@ -183,8 +195,9 @@ def _recover(host, request):
             dict(label="Confirmation attempt", value=str(record["attempt"])),
             dict(label="Evidence SHA-256", value=record["evidence"]),
             dict(label="Batch record", value="Evidence saved" if committed else "Waiting for verification"),
+            _deadline(expires),
         ]
-        pin = _digest([dict(request, expect=None), record, dict(note), plan["revision"], rows])
+        pin = _digest([dict(request, expect=None), record, dict(note), plan["revision"], expires, rows])
         if request["expect"] is None:
             return dict(status="review", scopeSha256=pin, review=rows, lookupOnly=True)
         if request["expect"] != pin:
@@ -238,21 +251,26 @@ def handle(request):
         ]
         approval = _digest([dict(request, expect=None), plan["revision"], rows])
         with host._lock():
+            expires = _expires(host)
             pin, record = _attempt(host, plan, approval, digest)
         if record is None:
             return dict(status="refused", message=EXHAUSTED)
         rows.append(dict(label="Confirmation attempt", value=f"{record['attempt']} of {MAX_ATTEMPTS}"))
+        rows.append(_deadline(expires))
+        # Renewing time requires fresh consent. Keep the notification and
+        # attempt identities unchanged, including those from earlier kits.
+        scope = _digest(["foundry.review/1", pin, expires])
         notification = pin[:32]
         if request["expect"] is None:
-            reply = dict(status="review", scopeSha256=pin, review=rows)
+            reply = dict(status="review", scopeSha256=scope, review=rows)
             if _admission(host, plan, notification) == "absent":
                 reply["unapplied"] = True
             return reply
-        if request["expect"] != pin:
-            return dict(status="refused", message="The batch or evidence changed. Review the current inputs.")
+        if request["expect"] != scope:
+            return dict(status="refused", message="The batch, evidence or deadline changed. Review the current inputs.")
         if _admission(host, plan, notification) in ("recorded", "unavailable"):
             return _unknown()
-        _remember(host, plan, pin, record)
+        _remember(host, plan, pin, record, expires)
         # Foundry rechecks the ticket in the transaction recording the digest.
         # A lost reply never permits a new delivery for this confirmation.
         host.settle_timeout = 100

@@ -76,6 +76,22 @@ and delivers it through [trusted input](provider-sessions.md#display-and-trusted
 The isolated build below exercises that interface using a fixed program in a
 disposable Git checkout. It makes no claim about the worker's project.
 
+### Continue a team across a deadline
+
+With a review result outstanding, follow [Extend access](provider-sessions.md#extend-a-running-session-provider).
+Check that the installation keeps the same workers and one pending result
+ticket across a desktop restart. Complete the original ticket once. The
+budget should show only the original starts and sends. An earlier Build
+review must be stale, while its saved outcome can still be recovered after
+a fresh review. Try extending during a measurement and expect a busy
+refusal. Reconnect after a partial owner reply and verify the same deadline.
+Repeat with a resumed attachment and check that preflight leaves the old
+deadline intact.
+
+The operator tests advance a simulated clock across multiple deadlines.
+The isolated CLI fixture uses scripted terminals and real owner admission.
+Record a separate wall-clock run before claiming a multi-day project.
+
 ## Which fork features carry over?
 
 Use the [20 feature checks](../examples/whitewh/compatibility.md#feature-scorecard) for

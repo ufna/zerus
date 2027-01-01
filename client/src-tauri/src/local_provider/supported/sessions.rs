@@ -30,6 +30,139 @@ pub(super) fn valid_selection(value: &Value) -> bool {
     targets::parse(value).is_ok()
 }
 
+pub(super) fn check_renewable(row: &Value) -> Result<()> {
+    match (row["session"]["phase"].as_str(), row["enabled"].as_bool()) {
+        (Some("active"), Some(true)) | (Some("renewing"), Some(false)) => Ok(()),
+        _ => Err("stale"),
+    }
+}
+
+fn renewal_slots(session: &Value) -> Result<Vec<String>> {
+    let count = session["targets"]
+        .as_u64()
+        .filter(|n| (1..=MAX_TARGETS as u64).contains(n))
+        .ok_or("store")? as usize;
+    let here = render(&text!("This computer"));
+    // Older single-computer approvals have no placement array. The operator
+    // verifies that every such slot belongs to a local Codex session.
+    let Some(placements) = session.get("placements") else {
+        let label = render(&text!("Agent sessions (%1)", count.to_string()));
+        return Ok(vec![format!("{label} — Codex — {here}")]);
+    };
+    let rows = placements
+        .as_array()
+        .filter(|v| v.len() == count)
+        .ok_or("store")?;
+    let mut computers = BTreeSet::new();
+    let mut slots = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let fields = row.as_object().ok_or("store")?;
+        let existing = fields.get("name");
+        if fields.len() != 2 + usize::from(existing.is_some()) {
+            return Err("store");
+        }
+        let agent = match row["agent"].as_str() {
+            Some("codex") => "Codex",
+            Some("claude") => "Claude",
+            Some("kimi") if existing.is_some() => "Kimi",
+            _ => return Err("store"),
+        };
+        let alias = row["computer"].as_str().ok_or("store")?;
+        if !alias.is_empty()
+            && (alias.len() > 63
+                || !alias.as_bytes()[0].is_ascii_alphanumeric()
+                || !alias
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
+        {
+            return Err("store");
+        }
+        computers.insert(alias);
+        if computers.len() > 4 {
+            return Err("store");
+        }
+        let computer = if alias.is_empty() {
+            here.as_str()
+        } else {
+            alias
+        };
+        let mut line = format!("{}. {agent} — {computer}", index + 1);
+        if let Some(name) = existing {
+            let prefix = format!("{}/", row["agent"].as_str().ok_or("store")?);
+            let name = name
+                .as_str()
+                .filter(|s| {
+                    s.starts_with(&prefix)
+                        && s.len() <= 512
+                        && !s.chars().any(crate::provider_views::forbidden)
+                })
+                .ok_or("store")?;
+            line.push_str(&format!(
+                " — {}\n{name}",
+                render(&text!("Existing session"))
+            ));
+        }
+        slots.push(line);
+    }
+    Ok(slots)
+}
+
+fn deadline(timestamp: i64) -> Result<String> {
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S %:z")
+                .to_string()
+        })
+        .ok_or("store")
+}
+
+// Only the embedded operator supplies access state. Retrying a partially
+// extended grant always reviews the same deadline, including after restart.
+fn renewal(request: &mut Value, session: &Value, now: i64) -> Result<Vec<String>> {
+    let previous = session["expires"]
+        .as_i64()
+        .filter(|end| *end > now)
+        .ok_or("stale")?;
+    let latest = now.checked_add(86400).ok_or("stale")?;
+    let expires = match (session["phase"].as_str(), session.get("renewUntil")) {
+        (Some("active"), None) => latest,
+        (Some("renewing"), Some(until)) => until.as_i64().ok_or("store")?,
+        _ => return Err("stale"),
+    };
+    if expires <= previous || expires > latest {
+        return Err("stale");
+    }
+    let slots = renewal_slots(session)?;
+    let current = render(&text!("Current deadline %1", deadline(previous)?));
+    let proposed = render(&text!("Proposed deadline %1", deadline(expires)?));
+    let scope = render(&text!("Only the deadline changes. The same sessions, computers and permissions stay in place. The original limit of 128 launches and messages does not reset."));
+    let risk = render(&text!("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders."));
+    let partial = render(&text!("If the extension is interrupted, new work pauses. Some computers may already allow access until the new deadline. Finish the extension or disable access."));
+    let notice = result_notice(session)?;
+    let context = with_notice(
+        format!("{current}\n{proposed}\n\n{scope}\n\n{risk}\n\n{partial}"),
+        notice.as_deref(),
+    );
+    let mut pages = Vec::new();
+    let mut lines = String::new();
+    let mut count = 0;
+    for slot in slots {
+        if count == 4 || (!lines.is_empty() && lines.chars().count() + slot.chars().count() > 640) {
+            pages.push(format!("{lines}\n{context}"));
+            lines.clear();
+            count = 0;
+        }
+        lines.push_str(&slot);
+        lines.push('\n');
+        count += 1;
+    }
+    pages.push(format!("{lines}\n{context}"));
+    request["previous"] = json!(previous.to_string());
+    request["expires"] = json!(expires.to_string());
+    Ok(pages)
+}
+
 fn live_peer(app: &AppHandle, alias: &str) -> Option<MachineMeta> {
     app.try_state::<crate::commands::AppState>()?
         .pump()
@@ -78,7 +211,8 @@ pub(super) fn review(
             .row_for_session(alias, session)
     };
     let mut selection = None;
-    let notice = if remove {
+    let renew = request["op"] == "renew";
+    let notice = if remove || renew {
         None
     } else {
         result_notice(session)?
@@ -90,6 +224,13 @@ pub(super) fn review(
         (text!("Uninstall this session provider?"),
          vec![render(&text!("Zerus removes this program, its tool connection and the last tool action shown here. Check any unknown result first. Private session records, agent conversations and the original file stay on this computer."))],
          text!("Uninstall"))
+    } else if renew {
+        let pages = renewal(&mut request, session, chrono::Utc::now().timestamp())?;
+        (
+            text!("Extend session access?"),
+            pages,
+            text!("Extend access"),
+        )
     } else {
         if session["phase"] != "ready" {
             return Err("stale");
@@ -222,6 +363,95 @@ fn with_notice(message: String, notice: Option<&str>) -> String {
         Some(text) => format!("{text}\n\n{message}"),
         None => message,
     }
+}
+
+#[test]
+fn renewal_shows_original_scope_and_retries_the_exact_deadline() {
+    let now = 1_800_000_000_i64;
+    let previous = now + 600;
+    let next = now + 86400;
+    let mut row = json!({"enabled":true, "session":{
+        "targets":3, "phase":"active", "expires":previous, "resultTextBytes":384,
+        "placements":[{"agent":"codex","computer":""},{"agent":"claude","computer":"desktop"},
+          {"agent":"kimi","computer":"work","name":"kimi/existing"}]
+    }});
+    let base = json!({"op":"renew","id":"example.renew","generation":"a".repeat(32),"digest":"b".repeat(64)});
+    let mut request = base.clone();
+    assert_eq!(check_renewable(&row), Ok(()));
+    let pages = renewal(&mut request, &row["session"], now).unwrap();
+    assert_eq!(pages.len(), 1);
+    for label in [
+        "Codex",
+        "Claude",
+        "desktop",
+        "work",
+        "kimi/existing",
+        "128",
+        "384",
+    ] {
+        assert!(pages[0].contains(label));
+    }
+    for stamp in [previous, next] {
+        assert!(pages[0].contains(&deadline(stamp).unwrap()));
+    }
+    assert_eq!(
+        request,
+        json!({"op":"renew","id":"example.renew","generation":"a".repeat(32),
+        "digest":"b".repeat(64),"previous":previous.to_string(),"expires":next.to_string()})
+    );
+    row["session"]["phase"] = json!("renewing");
+    row["session"]["renewUntil"] = json!(next);
+    assert_eq!(check_renewable(&row), Err("stale"));
+    row["enabled"] = json!(false);
+    assert_eq!(check_renewable(&row), Ok(()));
+    let mut retry = base;
+    assert_eq!(
+        renewal(&mut retry, &row["session"], now + 120).unwrap(),
+        pages
+    );
+    assert_eq!(retry, request);
+    assert_eq!(renewal(&mut retry, &row["session"], previous), Err("stale"));
+}
+
+#[test]
+fn renewal_refuses_inactive_invalid_and_nonextending_approvals() {
+    let now = 1_800_000_000_i64;
+    for row in [
+        json!({"enabled":true}),
+        json!({"enabled":false,"session":{"phase":"active"}}),
+        json!({"enabled":false,"session":{"phase":"expired"}}),
+        json!({"enabled":false,"session":{"phase":"closing"}}),
+    ] {
+        assert_eq!(check_renewable(&row), Err("stale"));
+    }
+    for session in [
+        json!({"targets":1,"phase":"active","expires":now}),
+        json!({"targets":1,"phase":"active","expires":now+86400}),
+        json!({"targets":1,"phase":"active","expires":now+2,"renewUntil":now+5}),
+        json!({"targets":1,"phase":"renewing","expires":now+2}),
+        json!({"targets":1,"phase":"renewing","expires":now+2,"renewUntil":now+2}),
+        json!({"targets":1,"phase":"renewing","expires":now+2,"renewUntil":now+86401}),
+        json!({"targets":2,"phase":"active","expires":now+2,"placements":[]}),
+        json!({"targets":1,"phase":"active","expires":now+2,"placements":[
+            {"agent":"codex","computer":"","name":"codex/bad\u{202e}"}]}),
+    ] {
+        let mut request = json!({"op":"renew"});
+        assert!(renewal(&mut request, &session, now).is_err());
+        assert_eq!(request, json!({"op":"renew"}));
+    }
+    let legacy = json!({"targets":3,"phase":"active","expires":now+2});
+    let pages = renewal(&mut json!({}), &legacy, now).unwrap();
+    assert!(pages[0].contains("Codex") && pages[0].contains("(3)"));
+    let slots: Vec<_> = (1..=16)
+        .map(|i| {
+            let name = format!("codex/{}-{i}", "x".repeat(500));
+            json!({"agent":"codex", "computer":"desk", "name":name})
+        })
+        .collect();
+    let session = json!({"targets":16,"phase":"active","expires":now+2,"placements":slots});
+    let pages = renewal(&mut json!({}), &session, now).unwrap();
+    assert_eq!(pages.len(), 16);
+    assert!(pages[15].contains(slots[15]["name"].as_str().unwrap()));
 }
 
 #[test]

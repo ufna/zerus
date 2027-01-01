@@ -384,7 +384,7 @@ class _OwnerCLI:
             if alias:
                 # Direct SSH skips ordinary @alias forwarding. Require the
                 # same local caller proof before reaching the remote owner.
-                if args[2] in ("--describe", "authorize", "start", "send", "origin"):
+                if args[2] in ("--describe", "authorize", "renew", "start", "send", "origin"):
                     try:
                         proof = self._run([self.cli, "extension", "provider", "caller", "--json"], None)
                         if self._response(proof) != {"status": "verified"}:
@@ -497,7 +497,8 @@ class Host(_OwnerCLI):
             # be inspected, revoked and removed, never silently promoted.
             # Zero-budget stores with no targets have no session port.
             self._legacy = not scoped and bool(self.targets or row["budget"])
-            self._until = time.monotonic() + (row["expires"] - time.time())
+            self.expires = row["expires"]
+            self._until = time.monotonic() + (self.expires - time.time())
         except BaseException:
             self.db.close()
             raise
@@ -603,11 +604,11 @@ class Host(_OwnerCLI):
             return None
         row = self.db.execute("SELECT digest,expires,state FROM installation WHERE generation=?",
                               (generation,)).fetchone()
-        if row and row["state"] == "active":
+        if row and row["state"] == "active" and row["expires"] == self.expires:
             if time.time() < row["expires"] and time.monotonic() < self._until:
                 return dict(digest=row["digest"])
-            self.db.execute("UPDATE installation SET state='expired' WHERE state='active' AND generation=?",
-                            (generation,))
+            self.db.execute("UPDATE installation SET state='expired' WHERE state='active' AND generation=? AND expires=?",
+                            (generation, self.expires))
             self.db.commit()
         return None
 
@@ -739,7 +740,7 @@ class Host(_OwnerCLI):
         # stays pending and never permits another step.
         with self.db:
             self.db.execute("UPDATE installation SET state='closing' WHERE generation=? "
-                            "AND state IN ('active','expired','enrolling','updating')", (self.generation,))
+                            "AND state IN ('active','expired','enrolling','updating','renewing')", (self.generation,))
             if attempted:
                 self._current()
                 self.db.executemany("UPDATE owners SET attempted=1 WHERE machine=?",
