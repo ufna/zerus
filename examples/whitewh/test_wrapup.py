@@ -117,6 +117,7 @@ class Wrapup(unittest.TestCase):
         pages = self.report()
         self.assertGreater(len(pages), 1)
         self.assertIn("30 of 30 accepted", str(pages[0]))
+        self.assertTrue(pages[0][0]["value"].endswith("1 phase"))
         self.assertEqual([(key, title) for key, title, _, _ in self.entries(pages)],
                          [(f"#{n}  /  Phase 1", title) for n, title in enumerate(titles, 1)])
 

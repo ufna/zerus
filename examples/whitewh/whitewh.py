@@ -2426,7 +2426,9 @@ def wrapup(ui, offset):
     p, m = ui.p, ui.m
     count = len(p.tasks)
     ui.view["title"] = m["name"] + " / Team report"
-    ui.row("Done", f"{count} of {count} accepted, {m['returns']} returned, {len(m['phases'])} phases")
+    phases = len(m["phases"])
+    ui.row("Done", f"{count} of {count} accepted, {m['returns']} returned, "
+           + ("1 phase" if phases == 1 else f"{phases} phases"))
     ui.row("Last accepted attempt", "Numbers identify member slots. These are recorded outcomes. "
            "Inspect the files and original receipts before relying on them.")
     for task in list(p.tasks.values())[offset:offset + 5]:
