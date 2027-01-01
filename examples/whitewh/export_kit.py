@@ -39,6 +39,7 @@ FILES = [
         "roster.md", "test_roster.py", "test_operations.py",
         "models.md", "models.py", "test_model_policy.py", "test_models.py", "test_model_flow.py",
         "findings.md", "test_findings.py", "test_findings_flow.py",
+        "test_questions.py", "test_questions_flow.py",
         "intake.py", "test_intake.py", "operator.md",
         "runner.py", "runner_sandbox.py", "runner.md", "test_runner.py",
         "compile_units.py", "test_compile_units.py", "test_object_cache.py",

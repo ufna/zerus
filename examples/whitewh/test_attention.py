@@ -14,6 +14,7 @@ import uuid
 
 import attention
 import test_control
+import test_findings
 import test_whitewh
 import whitewh
 
@@ -317,6 +318,41 @@ class Queue(unittest.TestCase):
         self.assertEqual(self.kinds()["parked"]["condition"], "external")
         self.assertNotIn(token, str(self.kinds()))
         self.assertNotIn(PRIVATE, str(self.kinds()))
+
+    def test_owner_wait_projects_only_numbers_without_reading_the_question(self):
+        guest = test_findings.Findings()
+        self.addCleanup(guest.doCleanups)
+        guest.setUp()
+        guest.release()
+        guest.click("open", "1")
+        guest.click("defer", "owner")
+        guest.answer("work-1-1", 6, PRIVATE)
+        guest.app.state("parked")
+        self.assertEqual(guest.sql("SELECT result_text FROM stage_run WHERE id='work-1-1'"), [(PRIVATE,)])
+        self.assertNotIn(PRIVATE, str(guest.task()))
+
+        def projection():
+            rows = []
+            with attention.snapshot(guest.app.path) as db:
+                def guard(action, table, column, *_):
+                    if action == sqlite3.SQLITE_READ and table == "stage_run" and column == "result_text":
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+
+                db.set_authorizer(guard)
+                attention.checkpoint(db, {"remaining": 64}, guest.owner.targets, None, whitewh.now(),
+                                     lambda kind, **fields: rows.append(dict(kind=kind, **fields)))
+            return rows
+
+        for version in (1101, 1102):
+            if version == 1102:
+                guest.w.migrate(guest.app.path, {"from": 1, "to": 2})
+            self.assertEqual(guest.sql("PRAGMA user_version"), [(version,)])
+            self.assertEqual(projection(), [dict(kind="question", task=1, phase=1, attempt=1, author=2)])
+        guest.click("question")
+        self.assertIn(PRIVATE, str(guest.app.view()))
+        guest.click("answer", PRIVATE + "_answer")
+        self.assertEqual(projection(), [])
 
     def test_operator_identity_and_checkpoint_directory_binding(self):
         self.click("add", PRIVATE)

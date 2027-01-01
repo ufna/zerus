@@ -42,6 +42,7 @@ ACTIONS = {
     "held": "Open the task and inspect Attempts and evidence before authorizing a correction.",
     "files": "Review clean output paths and prior changes again with the operator for this attempt.",
     "slot": "Review the unavailable member and affected assignments.",
+    "question": "Open the task by number in Plan, then choose Read question to answer or decline.",
     "parked": "Inspect the task's waiting condition before resuming.",
     "build": "Review the Build inputs with the operator for this attempt.",
     "land": "Check the measured commit, local queue and original Git outcome.",
@@ -220,8 +221,12 @@ def checkpoint(db, team, targets, history, now, add):
                 add("held", **fields, **failures.get((n, attempt), {}))
         elif state == "parked":
             kind = task["park"]["kind"]
-            require(kind in ("time", "external", "task"))
-            add("parked", **fields, condition=kind)
+            if kind == "owner":
+                require(version >= 1100 and phases[phase-1]["released"])
+                add("question", **fields)
+            else:
+                require(kind in ("time", "external", "task"))
+                add("parked", **fields, condition=kind)
         elif state == "gate":
             require((gate["task"], gate["ordinal"]) == (n, attempt)
                     and gates.pop((n, attempt)) == gate["kind"])

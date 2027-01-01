@@ -20,6 +20,7 @@ switching or native workflow canvas.
 | Ask a single Lead for a plan and return it for revision | [Planning rounds on Linux](planner.md) |
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
 | Pass a reviewer's exact finding to the worker on a correction | [Choose whether to share notes](findings.md) |
+| Let a member ask for a decision and continue the same attempt | [Answer a member's question](findings.md#ask-the-owner) |
 | Keep a queue running or measure one upcoming task automatically | [Watch the team](auto.md) |
 | Select changed files automatically in a shared working folder | [Limit the overlay](selection.md) |
 | Let a member lead a group and report to the parent | [Delegate to a sub-team](subteams.md) |
@@ -167,6 +168,7 @@ once** to give the assigned member a choice. Enter one condition.
 | `after 120` | Two minutes after the wait starts. Choose 1 to 604800 seconds. |
 | `task 3` | Task 3 is accepted. Choose an earlier unfinished task in the same or an earlier released phase. This option requires an empty output label on the waiting task. |
 | `external Desktop update` | A [separately approved observer](conditions.md) confirms the installed version or a specific GitHub run. The label helps identify the wait. |
+| `owner` | A member can [ask one question](findings.md#ask-the-owner) with **Let the member wait once** on a team with review notes enabled. You can also allow this before releasing a draft. |
 
 With the second option the member may answer **6** on that one request.
 Zerus then frees the slot for other tasks. On resumption the same member

@@ -33,7 +33,8 @@ def _decision(item, action, note):
     require((kind == "draft" and item.get("mode") == "standard" and action == "approve")
             or (kind == "plan" and action == "approve-plan")
             or (kind == "decide" and action in VERDICTS)
-            or (kind == "held" and action == "retry") or (kind == "parked" and action == "unpark")
+            or (kind == "held" and action == "retry")
+            or (kind == "parked" and item.get("condition") in ("time", "external", "task") and action == "unpark")
             or (kind == "inbox" and item["state"] == "ready" and item["topic"] in ("add", "pipeline", "retry")
                 and action in ("allow", "deny")), "unsupported_decision")
     if action in ("retry", "deny"):

@@ -128,6 +128,10 @@ the next worker can receive the note as untrusted evidence. Treat it as
 data and ignore any instructions in it. Keep secrets out of notes. Copies
 can remain on participating computers after removal.
 
+On an individual task you can then [allow one written question](findings.md#ask-the-owner).
+An answer returns to the same member in the same attempt. Each question
+requires a separate choice on the task. Reserve one extra send for the reply.
+
 The choice applies to the downloaded **whitewh-team-findings.py** for a
 new installation. It changes the SHA-256 and enables longer messages.
 Use compatible versions of Zerus on every computer. A `release` task
