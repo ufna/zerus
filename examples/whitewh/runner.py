@@ -659,6 +659,7 @@ def _read_result(db, ticket, *, original=False):
     validate_ticket(row["request"])
     _require(scope["ticket"] == ticket and canonical(scope) == row["scope"] and _digest(scope) == row["approved"]
              and scope["selected"] == len(scope["selection"]) and (not scope["full"] or scope["fresh"])
+             and (not scope.get("requiresFreshBuild") or scope["fresh"])
              and (not scope.get("requiresLanding") or scope["full"] and not scope["selected"])
              and row["measured"] == (not scope["reuse"]) and row["cache_key"] == _cache_key(scope), "changed_approval")
     install = db.execute("SELECT generation,project,package FROM control ORDER BY seq LIMIT 1").fetchone()
@@ -832,6 +833,8 @@ def _prepare(host, job, stack=None, *, remote=False):
         gate = source.gate(host, job.ticket, measured=True)
     if gate.get("requiresLanding"):
         _require(job.full is True and not job.files, "need_full_committed_run")
+    if gate.get("requiresFreshBuild"):
+        _require(job.full is True or job.fresh is True, "need_fresh_phase_build")
     if remote:
         inputs, data = _inputs(job, host.root, remote=True)
     else:

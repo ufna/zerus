@@ -19,9 +19,11 @@ import uuid
 
 if __package__:
     from .configure import recognized, checkpoint_team
+    from .whitewh import pipeline_stages
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from configure import recognized, checkpoint_team
+    from whitewh import pipeline_stages
     sys.path.pop(0)
 
 HERE = Path(__file__).resolve().parent
@@ -352,7 +354,7 @@ def include_timing(snapshot, checkpoint, program):
                     item["rework"] += seconds
     for task, timing in zip(tasks, results):
         if task["state"] == "Accepted":
-            expected = ["work", *team["catalog"][task["pipeline"]]]
+            expected = ["work", *pipeline_stages(team, task)]
             completed = [s["kind"] for s in timing["spans"]
                          if s["attempt"] == task["attempt"] and s["state"] == "passed"]
             deps = set(task["deps"])

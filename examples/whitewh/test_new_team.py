@@ -89,6 +89,20 @@ class NewTeam(unittest.TestCase):
             self.assertEqual(len(p.tasks), n)
         return w
 
+    def test_free_intake_only_sets_last_draft_mode_without_approval_or_auto(self):
+        data = dict(plan(), intake="free")
+        _, program = self.prepare(data)
+        w = self.assert_drafts(program, data)
+        with w.store(self.checkpoint) as db:
+            p = w.Project(db)
+            self.assertFalse(p.phase(1).get("free"))
+            self.assertTrue(p.phase(2)["free"])
+            self.assertFalse(w.initial_plan(p))
+            self.assertNotIn("auto", p.phase(2))
+        for value in (True, False, None, "auto", "standard", [], {}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                self.prepare(dict(data, intake=value))
+
     def test_literal_drafts_once_and_lost_add_reply_across_restart(self):
         data = plan()
         _, program = self.prepare(data)

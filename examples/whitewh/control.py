@@ -232,7 +232,7 @@ def save_build(host, value, ticket):
 
 
 def display(host, args):
-    request = session_views.SessionViews([host]).request
+    request = SourceViews([host]).request
     if args.action == "view":
         frame = request(dict(PAGE, op="view"))
         view = frame["view"]
@@ -351,6 +351,18 @@ class OperatorHost(session_host.Host):
         return super().step()
 
 
+class SourceViews(session_views.SessionViews):
+    """Only this operator can offer a measured phase build."""
+
+    class SourcePage(session_views._Display):
+        def invoke(self, token, method, event):
+            if method in ("view", "command"):
+                event = dict(event, sourceOperator=1)
+            return super().invoke(token, method, event)
+
+    display_type = SourcePage
+
+
 class WatchHost(OperatorHost):
     """Keep the original CLI and store throughout this foreground process."""
 
@@ -398,7 +410,7 @@ def wait_cycle(wake, seconds):
         wake.poll(math.ceil(seconds * 1000))
 
 
-def watch(host, end, until_done, before_pump=None):
+def watch(host, end, until_done, before_pump=None, *, supervisor=None):
     report, cursor, steps, delay = {"status": "stopped"}, None, 0, 1
 
     def finish(reason):
@@ -414,6 +426,16 @@ def watch(host, end, until_done, before_pump=None):
             host.check_pins()
             if not host.active(host.generation):
                 return finish("inactive")
+            if supervisor is not None:
+                # Check even while an idle Free phase has no new journal
+                # entries. A paused service keeps the coordinator lease.
+                intent = supervisor.poll(host, summary(report, steps))
+                if intent in ("stop", "deadline"):
+                    return finish(intent)
+                if intent == "pause":
+                    wait_cycle(wake, min(1, min(end, host._until) - time.monotonic()))
+                    continue
+                require(intent == "run", "invalid_service_request")
             # Capture before stepping. An input racing the step is visible
             # next time even if it committed after the guest's last read.
             newest = host.db.execute("SELECT seq FROM control ORDER BY seq DESC LIMIT 1").fetchone()[0]
@@ -480,7 +502,7 @@ def operator_database(root):
     return database
 
 
-def execute(args, *, before_pump=None):
+def execute(args, *, before_pump=None, supervisor=None):
     require(sys.platform == "linux", "linux_required")
     action = args.action
     if action == "watch":
@@ -533,6 +555,9 @@ def execute(args, *, before_pump=None):
             return status(host)
         row = host.db.execute("SELECT program,digest,expires FROM installation").fetchone()
         require(recognized(row[0]) and digest(row[0]) == row[1] and row[2] > time.time(), "inactive")
+        if action == "watch" and supervisor is not None:
+            # Reserve the exact service run before any recovery or scheduling.
+            end = min(end, supervisor.admit(host))
         if action in ("run", "watch") and host.unsettled() and host._has("whitewh_exits"):
             host.recovery().settle_notification(host)
         if action == "enroll":
@@ -544,7 +569,10 @@ def execute(args, *, before_pump=None):
         if action == "watch":
             host.store_pin, host.program_pin = pin, row[1]
             host.report_commits()
-            return watch(host, end, args.until_done, before_pump)
+            report = watch(host, end, args.until_done, before_pump, supervisor=supervisor)
+            if supervisor is not None:
+                supervisor.finish(host, report)
+            return report
         return display(host, args)
 
 

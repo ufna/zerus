@@ -17,12 +17,12 @@ import uuid
 
 if __package__:
     from . import control
-    from .whitewh import checkpoint_version, initial_plan
+    from .whitewh import FREE_BUILD, checkpoint_version, initial_plan
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import control
-        from whitewh import checkpoint_version, initial_plan
+        from whitewh import FREE_BUILD, checkpoint_version, initial_plan
     finally:
         sys.path.pop(0)
 
@@ -40,6 +40,7 @@ ACTIONS = {
     "error": "Inspect the operator audit and Waiting for you before continuing.",
     "exhausted": "Check the remaining grant and unfinished work before dispatch.",
     "held": "Open the task and inspect Attempts and evidence before authorizing a correction.",
+    "phase_build": "Inspect the failed phase build in Tests and builds. Review a new attempt there.",
     "files": "Review clean output paths and prior changes again with the operator for this attempt.",
     "slot": "Review the unavailable member and affected assignments.",
     "question": "Open the task by number in Plan, then choose Read question to answer or decline.",
@@ -218,7 +219,8 @@ def checkpoint(db, team, targets, history, now, add):
             add("files", **fields)
         elif state == "held":
             if n not in delegated:
-                add("held", **fields, **failures.get((n, attempt), {}))
+                kind = "phase_build" if task.get("pipeline") == FREE_BUILD else "held"
+                add(kind, **fields, **failures.get((n, attempt), {}))
         elif state == "parked":
             kind = task["park"]["kind"]
             if kind == "owner":

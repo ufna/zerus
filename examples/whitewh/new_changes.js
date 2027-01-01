@@ -81,6 +81,10 @@ function planChanges(before, after, lang) {
 
   compare(t("Team name", "Название команды"), quote(before.name), quote(after.name));
   compare(t("Goal", "Цель"), quote(before.goal), quote(after.goal));
+  const intake = plan => plan.intake === "free"
+    ? t("Free queue in phase ", "Открытая очередь на этапе ") + plan.phases.length
+    : t("Standard", "Обычный план");
+  compare(t("New tasks", "Приём новых задач"), intake(before), intake(after), true);
   for (let i = 0; i < Math.max(before.members.length, after.members.length); i++) {
     compare(slot(i+1), member(before, i), member(after, i), i < before.members.length);
   }

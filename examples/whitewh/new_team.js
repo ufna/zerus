@@ -22,7 +22,9 @@
     blank: [t("Blank plan", "Чистый план"), t("Start with one task", "Начните с одной задачи"), "M5 12h14M12 5v14"],
     feature: [t("Feature", "Новая функция"), t("Build, test and document", "Код, тесты и описание"), "M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"],
     docs: [t("Documentation", "Документация"), t("Research and peer review", "Исследование и рецензия"), "M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h6"],
-    release: [t("Release", "Выпуск"), t("Review with build evidence", "Рецензия и результат сборки"), "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5"]
+    release: [t("Release", "Выпуск"), t("Review with build evidence", "Рецензия и результат сборки"), "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M8 5l9 5"],
+    game: [t("Game project", "Игровой проект"), t("Two tasks in one folder", "Две задачи в одной папке"), "M8 6h8c3 0 4 2 5 7l1 4c0 3-3 4-5 1l-2-2H9l-2 2c-2 3-5 2-5-1l1-4c1-5 2-7 5-7ZM6 11h4m-2-2v4m7-2h.2m2-2h.2"],
+    queue: [t("Support queue", "Открытая очередь"), t("Keep accepting new tasks", "Приём новых задач"), "M4 5h16M4 11h9M4 17h6m8-3v7m-3.5-3.5h7"]
   });
   const task = (text = "", owner = 2, pipeline = "docs", minutes = 30, deps = [], criteria = "") =>
     ({text, criteria, owner, pipeline, minutes, deps});
@@ -32,6 +34,26 @@
     const members = [lead, t("Worker A", "Исполнитель А"), t("Worker B", "Исполнитель Б"), reviewer];
     const create = (name, goal, ...phases) => ({format, name, goal, members, phases});
     if (id === "blank") return create("", "", phase(t("First phase", "Первый этап"), task()));
+    if (id === "queue") {
+      members[1] = t("Responder", "Дежурный");
+      members[2] = t("Analyst", "Аналитик");
+      return {...create(t("Support queue", "Дежурная смена"),
+        t("Investigate requests and verify each response", "Разбирать запросы и проверять ответы"),
+        phase(t("Incoming requests", "Новые запросы"),
+          task(t("Check the last handover", "Проверить отчёт прошлой смены"), 2, "docs", 10, [],
+            t("List open issues", "Перечислить открытые вопросы")))), intake:"free"};
+    }
+    if (id === "game") {
+      members[1] = t("Gameplay", "Механика");
+      members[2] = t("Interface", "Интерфейс");
+      return create(t("Game score", "Игровой счёт"),
+        t("Show each completed round in the score", "Начислять очки за завершённые раунды"),
+        phase(t("Shared project", "Общий проект"),
+          task(t("Update scoring in score.c only", "Изменить подсчёт очков только в score.c"), 2, "code", 30, [],
+            t("Each round adds one point", "Один раунд даёт одно очко")),
+          task(t("Show the score in hud.c only", "Вывести счёт только в hud.c"), 3, "code", 20, [],
+            t("Handle an empty score", "Показать нулевой счёт"))));
+    }
     if (id === "feature") {
       members[1] = t("Developer", "Разработчик");
       members[2] = t("Writer", "Автор");
@@ -85,10 +107,12 @@
   // Validate structure before binding a file to any UI fields.
   function decode(raw) {
     const value = JSON.parse(raw);
-    require(shape(value, ["format", "name", "goal", "members", "phases"]) && value.format === format);
+    const rootKeys = ["format", "name", "goal", "members", "phases"];
+    if (value?.intake === "free") rootKeys.push("intake");
+    require(shape(value, rootKeys) && value.format === format);
     require(Array.isArray(value.members) && integer(value.members.length, 3, 16));
     require(Array.isArray(value.phases) && integer(value.phases.length, 1, 8));
-    let count = 0, fields = 5;
+    let count = 0, fields = rootKeys.length;
     for (const p of value.phases) {
       require(shape(p, ["name", "barrier", "tasks"]) && typeof p.barrier === "boolean" &&
         Array.isArray(p.tasks) && integer(p.tasks.length, 1, 64 - count));
@@ -313,6 +337,22 @@
     counter(goal, "goalSize");
     el(panel, "p", t("The goal gives members context. Write exact instructions on each task.",
       "Цель задаёт контекст. Конкретные инструкции добавьте в задачи."), "hint");
+    if (selected === "game") {
+      el(panel, "p", t("Choose a shared folder at installation. Replace the sample filenames. For isolated builds and tests use the shared project recipe in examples/whitewh/auto.md.",
+        "Выберите общую папку при установке. Замените имена файлов из примера. Для раздельных сборок и тестов используйте инструкцию examples/whitewh/auto.md."), "hint");
+    }
+    const mode = el(panel, "label", undefined, "barrier");
+    const intake = el(mode, "input");
+    intake.type = "checkbox";
+    intake.id = "freeIntake";
+    intake.checked = data.intake === "free";
+    intake.onchange = () => {
+      if (intake.checked) data.intake = "free";
+      else delete data.intake;
+      change();
+    };
+    el(mode, "span", t("Keep the last phase open for new tasks (Free). By default you approve each addition.",
+      "Оставить последний этап открытым для новых задач (Free). По умолчанию вы одобряете каждое добавление."));
     planningActions(panel, false);
     overview(area);
   }
@@ -566,6 +606,10 @@
       const caption = el(panel, "div", undefined, "line divider");
       el(caption, "h2", "P" + (i+1) + "  /  " + p.name);
       el(caption, "span", p.barrier ? t("Barrier", "Барьер") : t("Parallel", "Параллельно"), "badge");
+      if (data.intake === "free" && i === data.phases.length - 1) {
+        el(panel, "p", t("Free queue. This phase stays open after all tasks finish. You can close intake in Phases.",
+          "Открытая очередь. Этап останется открытым, когда все задачи завершатся. Закрыть приём можно в Phases."), "hint");
+      }
       for (const job of p.tasks) {
         const card = el(panel, "article");
         el(card, "strong", "#" + (++n) + "  " + job.text, "instruction");
@@ -608,7 +652,10 @@
         el(list, "li", t("Verify the file, permissions, accounts and folders. Enable only if you trust this kit.",
           "Сверьте файл, права, аккаунты и папки участников. Включайте расширение, только если доверяете комплекту."));
       }
-      el(list, "li", data.phases.length > 1
+      el(list, "li", data.intake === "free"
+        ? t("Review each phase separately. Choose Approve and open for the final phase. Automatic intake stays off until you enable it in WhiteWh.",
+          "Проверьте этапы по отдельности. Для последнего выберите Approve and open. Автоприём включается отдельно в WhiteWh.")
+        : data.phases.length > 1
         ? t("In WhiteWh, approve one phase at a time or choose Review whole plan to check and approve all initial phases together.",
           "В WhiteWh одобряйте этапы по одному или выберите Review whole plan, чтобы проверить и одобрить весь исходный план.")
         : t("Open WhiteWh, check the draft and choose Approve and run when ready.",

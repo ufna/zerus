@@ -28,6 +28,9 @@ INBOX_LIMIT = 32
 RECOMMENDATIONS = {1: "code", 2: "docs", 3: "check"}
 GATES = ("build", "owner", "decide", "land")
 PUBLICATION = ["review", "test", "build", "lead", "land"]
+# Pipeline names created by the user are lowercase slugs. Keep this
+# operator-only route outside the editable catalog and every intake grant.
+FREE_BUILD = "Free build"
 FINDINGS = {3: "incomplete work", 4: "failing tests", 5: "scope violation"}
 CATALOG = {
     "docs": ["review"],
@@ -114,6 +117,12 @@ def phase(name):
     return dict(name=name, released=False, barrier=True)
 
 
+def pipeline_stages(meta, task):
+    if task.get("pipeline") == FREE_BUILD:
+        return ["build"]
+    return meta["catalog"][task["pipeline"]]
+
+
 def latest_plan(m):
     """Urgent phases append without moving the open Free phase or a pending draft."""
     phases = m["phases"]
@@ -155,18 +164,20 @@ def reader(path):
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702, 801, 802,
-                       901, 902, 1001, 1002, 1101, 1102, 1201, 1202, 1301, 1302):
+                       901, 902, 1001, 1002, 1101, 1102, 1201, 1202, 1301, 1302, 1401, 1402, 1501, 1502):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
 
 def has_text(version):
-    return 1000 <= version < 1200 or version >= 1300
+    return 1000 <= version < 1200 or 1300 <= version < 1400 or version >= 1500
 
 
 def enable_planning(db):
     level = 1300 if RESULT_TEXT_BYTES else 1200
-    db.execute(f"PRAGMA user_version={level + checkpoint_version(db) % 100}")
+    version = checkpoint_version(db)
+    if version < level:
+        db.execute(f"PRAGMA user_version={level + version % 100}")
 
 
 def enable_extended(db):
@@ -224,13 +235,13 @@ def store(path):
         db.execute("BEGIN IMMEDIATE")
         version = checkpoint_version(db)
         team(db)
-        compact_recovery = 1200 < version < 1300
-        if RESULT_TEXT_BYTES and (version < 1000 or compact_recovery):
+        if RESULT_TEXT_BYTES and not has_text(version):
             # Upgrade before issuing a request. Preserve the old request bytes
             # and index level, including during an interrupted conversation.
             db.execute("ALTER TABLE stage_run ADD COLUMN result_text TEXT")
-            db.execute(f"PRAGMA user_version={(1300 if compact_recovery else 1000) + version % 100}")
-        elif version >= 1000 and not compact_recovery and not RESULT_TEXT_BYTES:
+            upgraded = version + 100 if version >= 1200 else 1000 + version % 100
+            db.execute(f"PRAGMA user_version={upgraded}")
+        elif has_text(version) and not RESULT_TEXT_BYTES:
             raise ValueError("Use the WhiteWh program with checker findings")
         db.execute("SELECT request,digest,status FROM decision LIMIT 0")
         yield db
@@ -247,7 +258,7 @@ def migrate(path, event):
         if version >= 200:
             for record, in db.execute("SELECT data FROM task LIMIT 64"):
                 item = json.loads(record)
-                if "land" in m["catalog"][item["pipeline"]] and item["state"] not in ("accepted", "held"):
+                if "land" in pipeline_stages(m, item) and item["state"] not in ("accepted", "held"):
                     # The execution authority and measurement belong to the same installation.
                     require(item["index"] < 3)
             if m["phases"][latest_plan(m) - 1].pop("auto", None):
@@ -367,6 +378,10 @@ class Project:
             del last["auto"]
         if self.meta["paused"] or self.meta["error"]:
             self.meta.pop("planning", None)
+        # A later submission, pause or failed attempt retires the close
+        # decision. Never change the assignment bound to the Build ticket.
+        if "close_after_build" in self.meta and not self.closing_build():
+            del self.meta["close_after_build"]
         for item in self.meta.get("inbox", []):
             if (item.get("kind") == "priority" and item["state"] == "queued"
                     and not current_order(self, item)):
@@ -400,6 +415,17 @@ class Project:
     def intake(self, selected=False):
         item = self.phase(latest_plan(self.meta))
         return self.has_free_phase() and item["released"] and (not selected or item is self.phase())
+
+    def closing_build(self):
+        m = self.meta
+        pin = m.get("close_after_build")
+        if (not pin or not self.intake() or m["paused"] or m["error"]
+                or latest_plan(m) != pin["phase"] or pin["count"] != len(self.tasks)):
+            return
+        task = self.tasks[pin["task"]]
+        if (task["pipeline"] == FREE_BUILD and task["phase"] == pin["phase"]
+                and task["ordinal"] == pin["attempt"] and task["state"] in ("queued", "starting", "running", "gate")):
+            return task
 
     def automatic(self, selected=False):
         m = self.meta
@@ -565,7 +591,7 @@ class Project:
         return number
 
     def stages(self, task):
-        return ["work"] + self.meta["catalog"][task["pipeline"]]
+        return ["work"] + pipeline_stages(self.meta, task)
 
     def previous_authors(self, task):
         n = task["n"]
@@ -849,7 +875,7 @@ def estimate_operations(meta, tasks, pending, *, consult=False, phase_number=Non
             slots.add(task["standby"])
             outstanding += int(task["rounds"] > 1)
         index = task["index"] + int(task["state"] == "running")
-        for kind in ["work", *meta["catalog"][task["pipeline"]]][index:]:
+        for kind in ["work", *pipeline_stages(meta, task)][index:]:
             slot = executor(task, kind, len(meta["roles"]))
             if slot:
                 slots.add(slot)
@@ -989,6 +1015,13 @@ def report_matches(p, task):
 
 
 def prompt(task, kind, *, max_bytes=MESSAGE_BYTES, result_text_bytes=RESULT_TEXT_BYTES):
+    if task.get("pipeline") == FREE_BUILD:
+        require(kind == "work")
+        text = (f"Work #{task['n']} A{task['ordinal']}. Read only. Is the accepted work in phase "
+                f"{task['phase']} through #{task['through']} ready for a separate operator build? "
+                "Do not edit, use Git, run builds or start other work. Status 1 ready, 0 fail, 2 blocked.")
+        require(len(text.encode()) <= max_bytes)
+        return text
     criteria = " Require " + task["criteria"] + "." if task["criteria"] else ""
     details = " Details. " + task["details"] + "." if "details" in task else ""
     note = " Fix " + task["note"] + "." if kind == "work" and task["note"] else ""
@@ -1563,9 +1596,20 @@ def native_step(path, call):
 
 def resolve_gate(p, passed, evidence):
     gate = p.meta["gate"]
+    task = p.tasks[gate["task"]]
+    close = passed and p.closing_build() is task
+    if task["pipeline"] == FREE_BUILD:
+        require(gate["kind"] == "build" and task["state"] == "gate" and task["index"] == 1
+                and gate["id"] == task["run"] == f"build-{task['n']}-{task['ordinal']}"
+                and gate["ordinal"] == task["ordinal"])
+        row = p.db.execute("SELECT ticket,state FROM stage_run WHERE id=?", (gate["id"],)).fetchone()
+        require(row and tuple(row) == (gate["ticket"], "gate"))
     end_run(p, gate, "passed" if passed else "failed", int(passed), evidence)
     p.meta["gate"] = None
     advance(p, gate, int(passed))
+    if close:
+        require(task["state"] == "accepted")
+        p.phase(task["phase"])["closed"] = True
 
 
 def baseline(p, value):
@@ -1575,7 +1619,7 @@ def baseline(p, value):
     require(match)
     number, attempt, scope, outputs, prior = match.groups()
     task = p.tasks.get(int(number))
-    if (not task or p.draft(task) or task["state"] != "queued" or task["index"]
+    if (not task or task["pipeline"] == FREE_BUILD or p.draft(task) or task["state"] != "queued" or task["index"]
             or task["ordinal"] != int(attempt) or task.get("baseline") or "may_wait" in task or "continuation" in task
             or "children" in task or "standby" in task
             or p.meta["paused"] or p.meta["error"] or "build" not in p.stages(task)):
@@ -1602,7 +1646,7 @@ def attest_commit(p, value):
     require(base is None or valid_range(base, head))
     n, attempt = int(number), int(ordinal)
     task, run = p.tasks.get(n), p.pending.get(key)
-    if (not task or not run or run["kind"] != "work" or run["state"] == "missing"
+    if (not task or task["pipeline"] == FREE_BUILD or not run or run["kind"] != "work" or run["state"] == "missing"
             or run["task"] != n or run["ordinal"] != attempt or task["n"] != n
             or task["ordinal"] != attempt or task["state"] != "running" or p.draft(task)
             or task["index"] != 0 or task.get("run") != key or work_id(task) != key
@@ -3141,7 +3185,7 @@ def record(ui):
 
 
 def editable_assignment(p, task):
-    return ((task["state"] == "held" or
+    return (task["pipeline"] != FREE_BUILD and (task["state"] == "held" or
              (not {"baseline", "may_wait", "continuation", "renew_baseline"}.intersection(task)
               and task["state"] == "queued" and task["index"] == 0))
             and not escalating(p, task)
@@ -3289,6 +3333,10 @@ def full_task(ui):
     if t["reason"] or t["note"]:
         detail = " See Attempts and findings for the checker's full text." if "finding" in t else ""
         ui.row("Findings", (t["reason"] or t["note"]) + detail)
+    if t["pipeline"] == FREE_BUILD:
+        ui.row("Phase build", f"Through #{t['through']}. Lead readiness check and fresh operator measurement."
+               + (" Intake closes on success." if p.closing_build() is t else ""))
+        ui.action("builds", "Tests and builds")
     issue = p.issue(t)
     if issue and state != "accepted":
         ui.row("Routing", issue)
@@ -3362,7 +3410,7 @@ def full_task(ui):
         ui.row("Member can wait for", describe_wait(t["may_wait"]))
         if state == "queued":
             ui.action("disarm", "Remove wait option", lambda: t.pop("may_wait"))
-    elif (not draft and state == "queued" and "baseline" not in t and "continuation" not in t
+    elif (not draft and t["pipeline"] != FREE_BUILD and state == "queued" and "baseline" not in t and "continuation" not in t
           and not t.get("renew_baseline")
           and not issue and not m["error"] and t["index"] <= 1
           and p.stages(t)[t["index"]] in ("work", "review")):
@@ -3781,7 +3829,8 @@ def extended_page(p, screen):
 
 
 def unstarted(task):
-    return task["state"] == "queued" and task["index"] == 0 and task["ordinal"] == 1 and "run" not in task
+    return (task["pipeline"] != FREE_BUILD and task["state"] == "queued" and task["index"] == 0
+            and task["ordinal"] == 1 and "run" not in task)
 
 
 def operations(ui):
@@ -4246,12 +4295,84 @@ def profile(ui):
     ui.home()
 
 
+def free_build(ui):
+    p, m = ui.p, ui.m
+    phase = m["selected"]
+    item = p.phase()
+    if not item.get("free") or not item["released"]:
+        return
+    if not ui.source_operator:
+        ui.row("Phase builds", "Only the Linux source operator can start and measure a phase build.")
+        return
+    rows = p.rows()
+    work = [t for t in rows if t["pipeline"] != FREE_BUILD]
+    builds = [t for t in rows if t["pipeline"] == FREE_BUILD]
+    previous = next((t for t in reversed(builds) if t["state"] == "accepted"), None)
+    number = previous["through"] if previous else 0
+    count = sum(t["n"] > number and t["state"] == "accepted" for t in work)
+    last = f"Last pass #{previous['n']} through #{number}. " if previous else ""
+    ui.row(f"Free phase {phase}", last + f"{count} accepted since the last phase build.")
+    pending = next((t for t in builds if t["state"] != "accepted"), None)
+    if pending and pending["state"] != "held":
+        closing = p.closing_build() is pending
+        ui.row(f"Build #{pending['n']}  /  {p.label(pending)}",
+               "Intake closes on success. A pause or new task cancels closing." if closing
+               else "No automatic close. See Waiting for you for the operator ticket.")
+        if closing:
+            ui.action("keep-open", "Keep intake open after this build", lambda: m.pop("close_after_build"))
+        return
+    if not pending and not p.intake(selected=True):
+        return
+    # A later task can depend on the held build. Do not deadlock its retry
+    # or include that unfinished work in a request to close the phase.
+    waiting = any(t is not pending and not p.draft(t) and t["state"] != "accepted" for t in p.tasks.values())
+    if (not work or m["paused"] or m["error"] or m["gate"] or p.pending or queued_letter(m)
+            or suggestion_active(m) or (waiting and not pending)):
+        ui.row("Before a phase build", "Finish all released work and pending requests, then resume the open phase.")
+        return
+    if pending:
+        if pending["ordinal"] >= 10:
+            ui.row("Build held", "Attempt limit reached. Inspect the history before starting a new team.")
+            return
+        task = pending.copy()
+        retry(task, "")
+    else:
+        if len(p.tasks) >= TASKS:
+            ui.row("Task limit", "A phase build needs one free task.")
+            return
+        task = p.prepare(f"Build Free phase {phase}", literal=True)
+        task.update(pipeline=FREE_BUILD, owner=1, rounds=1, created=m["revision"] + 1,
+                    admitted=m["revision"] + 1, criteria="Lead readiness and a fresh operator build must both pass.")
+    if not waiting:
+        task["through"] = work[-1]["n"]
+    if problem := p.intake_issue(task) or p.wait(task):
+        ui.row("Build unavailable", problem)
+        return
+    cost = 1 + int("1" not in m["sessions"])
+    ui.row(f"Task #{task['n']}  /  Attempt {task['ordinal']}",
+           f"Through #{task['through']}. Read-only Lead check ({cost} session operation{'s' if cost > 1 else ''}), "
+           "then a fresh Build with the Linux source operator. No Git update. A pause or new task cancels closing.")
+
+    def request(close):
+        level = 1500 if RESULT_TEXT_BYTES else 1400
+        p.db.execute(f"PRAGMA user_version={level + checkpoint_version(p.db) % 100}")
+        p.tasks[task["n"]] = task
+        if close:
+            m["close_after_build"] = dict(phase=phase, task=task["n"], attempt=task["ordinal"], count=len(p.tasks))
+
+    label = "Retry phase build" if pending else "Request phase build"
+    ui.action("phase-build", label, lambda: request(False))
+    if p.intake(selected=True) and not waiting:
+        ui.action("build-close", label + " and close intake on success", lambda: request(True))
+
+
 def builds(ui):
     p, m = ui.p, ui.m
     ui.row("Evidence", "Tests use the assigned session. Builds need manual (owner) or external (build) evidence.")
+    free_build(ui)
     rows = p.db.execute("""SELECT * FROM stage_run WHERE kind IN ('test','owner','build','verify','land')
                            ORDER BY rowid LIMIT 9 OFFSET ?""", (m["page"] * 8,)).fetchall()
-    if not rows:
+    if not rows and not p.intake(selected=True):
         ui.row("No checks yet", "Choose code, solo, desktop or release in a draft task.")
     for row in rows[:8]:
         ui.row(row["id"] + "  /  " + row["state"], row["evidence"] or row["result"] or "Pending")
@@ -4320,6 +4441,8 @@ def page(p, event):
     ui.graph_edit = "graph.edit/1" in event.get("features", ())
     ui.pickers = "input.choices/1" in event.get("features", ())
     ui.editable = "input.edit/1" in event.get("features", ())
+    # This is an availability hint. The operator still verifies every measurement.
+    ui.source_operator = event.get("sourceOperator") == 1
     render(ui)
     return ui
 
@@ -4375,7 +4498,9 @@ def validate_plan(data):
     def fields(obj, names, path):
         check(type(obj) is dict and obj.keys() == set(names.split()), path)
 
-    fields(data, "format name goal members phases", "root")
+    stream = type(data) is dict and "intake" in data
+    fields(data, "format name goal members phases" + (" intake" if stream else ""), "root")
+    check(not stream or data["intake"] == "free", "intake")
     check(data["format"] == "whitewh.team/1", "format")
     check(plain(data["name"], 48), "name")
     check(plain(data["goal"]) and len(data["goal"].encode()) <= 120, "goal")
@@ -4454,5 +4579,9 @@ def seed_plan(db, data, *, previous=None):
                     item["prior_review"] = True
             validate_task(item)
             require(not p.issue(item))
+    if "intake" in data:
+        # A draft mode never carries intake authority or a monitor key.
+        require(previous is None)
+        p.meta["phases"][-1]["free"] = True
     p.meta.update(selected=1, page=0, focus=0)
     p.save(force=True)

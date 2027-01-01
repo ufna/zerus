@@ -55,7 +55,9 @@ on each owner before using more than eight there. Use a host supporting
 creates a new private installation file.
 
 Follow [Run a first phase](README.md#run-a-first-phase). For a continuous
-queue, use [Free mode](README.md#keep-a-phase-open). The optional
+queue, use [Free mode](README.md#keep-a-phase-open).
+The kit supports a [supervised queue](examples/whitewh/stream-service.md)
+and a [build on request](examples/whitewh/free-build.md). The optional
 [workspace utility](examples/whitewh/workspace.md) collects selected
 changes for a shared-folder build.
 Disabling ends the grant after all owners confirm. The conversations stay

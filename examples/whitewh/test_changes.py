@@ -58,6 +58,17 @@ console.log(JSON.stringify(freeze(cases).map(args => planChanges(...args))));
                     self.assertIsInstance(row[key], str)
         return results
 
+    def test_changing_intake_or_the_open_phase_needs_visible_review(self):
+        fixed = plan()
+        stream = dict(fixed, intake="free")
+        one = dict(stream, phases=stream["phases"][:1])
+        opened, closed, moved = self.compare((fixed, stream, "en"),
+                                             (stream, fixed, "ru"), (stream, one, "en"))
+        self.assertEqual(opened[0]["after"], "Free queue in phase 2")
+        self.assertEqual(closed[0]["after"], "Обычный план")
+        self.assertEqual(moved[0]["after"], "Free queue in phase 1")
+        self.assertTrue(all(rows[0]["warning"] for rows in (opened, closed, moved)))
+
     def test_key_order_ignored_and_changes_follow_team_slot_phase_task_order(self):
         old = plan()
         same = json.loads(json.dumps(old, sort_keys=True))

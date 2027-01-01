@@ -69,9 +69,9 @@ const setGuideLanguage = (() => {
       ["free", 1, "Free intake and urgency", "How do I keep a queue open?",
         "Free mode lets the last phase accept new work after it starts. An empty queue stays open until intake closes.",
         [
-          "In live *Phases*, select the last regular draft and choose *Use Free mode*. Check the default pipeline and workers. Return to the plan and choose *Approve and open*.",
+          "Start with *Support queue* in New team or choose *Use Free mode* in the last draft under *Phases*. Check the default pipeline and workers. Return to the plan and choose *Approve and open*.",
           "Use *Add and approve* for one task. It may start immediately. Auto-accept is a separate opt-in. Urgent work goes ahead of ready routine work and still waits for required checks.",
-          "Choose *Phases → Close intake* to stop additions. Approved work can finish. Check the remaining task and operation budget before opening another phase."
+          "Choose *Phases → Close intake* to stop additions. Approved work can finish. With the Linux source operator, *Workflow → Tests and builds* can request a fresh build and close on success. A new task or pause cancels automatic closing."
         ],
         "One installation allows up to eight phases, 64 tasks and 128 starts and sends combined. A slot’s own approval may end sooner."],
       ["release", 1, "Release and Land", "When is the local release complete?",
@@ -194,9 +194,9 @@ const setGuideLanguage = (() => {
       ["free", 1, "Свободный режим и срочность", "Как оставить очередь открытой?",
         "В режиме Free на последний этап можно добавлять задачи после запуска. Даже пустая очередь остаётся открытой до окончания приёма.",
         [
-          "В разделе *Phases* самой WhiteWh выберите последний обычный черновой этап и нажмите *Use Free mode*. Проверьте процесс по умолчанию и исполнителей. Вернитесь к плану и выберите *Approve and open*.",
+          "Выберите шаблон *Открытая очередь* в мастере или *Use Free mode* у последнего черновика в разделе *Phases*. Проверьте процесс по умолчанию и исполнителей. Вернитесь к плану и нажмите *Approve and open*.",
           "Через *Add and approve* добавьте задачу. Она может начаться сразу. Автоматическое одобрение включается отдельно. Срочные задачи идут перед обычными готовыми задачами и проходят обязательные проверки.",
-          "Выберите *Phases → Close intake*, чтобы закончить приём. Одобренные задачи продолжат выполняться. Перед открытием следующего этапа проверьте остаток лимитов."
+          "Команда *Phases → Close intake* завершает приём. Одобренные задачи продолжат выполняться. С оператором из комплекта для Linux в *Workflow → Tests and builds* можно запросить сборку и закрыть приём после успеха. Новая задача или пауза отменяет автоматическое закрытие."
         ],
         "На одну установку приходится до восьми этапов, 64 задач и 128 операций запуска и отправки в сумме. Разрешение для отдельного слота может закончиться раньше."],
       ["release", 1, "Релиз и стадия Land", "Когда локальный релиз завершён?",
