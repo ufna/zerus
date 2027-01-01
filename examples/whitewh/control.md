@@ -1,5 +1,9 @@
 # Run WhiteWh from the Linux source kit
 
+For a local team with one shared folder and agent defaults, the
+[graphical launcher](launcher.md) can perform setup, scheduling and
+proposal review without terminal commands.
+
 Use [control.py](control.py) from the root of the verified ZIP. This creates
 one private [source operator](../../docs/provider-sessions.md) independent
 of the desktop registry. Never point it at a desktop installation or its

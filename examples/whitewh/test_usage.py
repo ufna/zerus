@@ -97,11 +97,14 @@ class Operator(unittest.TestCase):
         info = self.app.install()
         self.generation = info["generation"]
 
-    def start(self):
+    def setup_plan(self):
         self.install()
         fixture = test_attention.Queue()
         self.addCleanup(fixture.doCleanups)
         self.team = fixture.setup_team(self.app)
+
+    def start(self):
+        self.setup_plan()
         self.team.click("add", PRIVATE)
         self.team.click("approve")
         self.team.state("done")
@@ -134,6 +137,111 @@ class Operator(unittest.TestCase):
     def collect(self, transport=None):
         with patch.object(control.session_host.Host, "_run", side_effect=transport or self.summary):
             return usage.collect(self.root, self.generation)
+
+    def phone(self, transport=None):
+        with patch.object(control.session_host.Host, "_run", side_effect=transport or self.summary):
+            return usage.phone_snapshot(self.root, self.generation)
+
+    def test_phone_plan_is_a_private_reading_with_no_live_controls(self):
+        self.start()
+        before = {path: path.read_bytes() for path in (self.journal, self.team.path)}
+        with patch.object(control.session_host.Host, "__init__", side_effect=AssertionError):
+            summary, html = self.phone()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(before, {path: path.read_bytes() for path in before})
+        self.assertIn("1 of 1 task accepted", summary)
+        self.assertIn("Usage totals for 1 of 4 slots", summary)
+        self.assertIn("1 session alert", summary)
+        self.assertTrue(html.startswith("<!doctype html>") and html.endswith("</html>"))
+        for expected in ("1,170", "Plan and pipelines", "Phase 1 / Standard / Released",
+                         "Task #1", "attempt 1 / author slot 2", "Work → Review", "default-src 'none'"):
+            self.assertIn(expected, html)
+        for private in (PRIVATE, str(self.root), self.generation, self.app.machine, *self.app.secrets,
+                        *self.app.origins, *self.team.owner.targets, *self.team.owner.handles,
+                        *[v for origin in self.app.origins.values() for v in origin.values()],
+                        "<script", "<form", "href=", "src="):
+            self.assertNotIn(private, summary + html)
+        self.assertFalse(self.output.exists() or self.snapshot.exists())
+        self.assertNotIn("Plan and pipelines", usage.render(self.collect()).decode())
+
+    def test_phone_free_queue_attempts_and_close_after_build(self):
+        self.setup_plan()
+        click = self.team.click
+        click("phases")
+        click("mode")
+        click("home")
+        click("add", PRIVATE)
+        self.assertIn("Phase 1 / Free / Draft", self.phone()[1])
+        self.team.owner.votes["review-1-1"] = 0
+        click("approve")
+        self.team.state("open")
+        summary, html = self.phone()
+        self.assertIn("1 return", summary)
+        self.assertIn("attempt 2", html)
+        self.assertIn("Free / Open / queue empty", html)
+        click("workflow")
+        click("builds")
+        click("build-close")
+        ticket = self.team.state("build")["ticket"]
+        summary, html = self.phone()
+        self.assertIn("Close pending after build #2", html)
+        self.assertIn("Waiting / Build", html)
+        self.assertNotIn(ticket, summary + html)
+        self.assertNotIn(PRIVATE, summary + html)
+
+    def test_phone_warns_if_plan_unavailable_but_rejects_a_changed_generation(self):
+        self.install()
+        for value in self.phone():
+            self.assertIn("Plan overview unavailable", value)
+        for generation in (None, test_control.ident()):
+            with self.assertRaises(usage.attention.Invalid):
+                usage.phone_snapshot(self.root, generation)
+        self.assertFalse(self.calls)
+
+    def test_phone_bounds_the_plan_and_never_uses_custom_names(self):
+        self.setup_plan()
+        self.team.click("add", PRIVATE)
+        with closing(sqlite3.connect(self.team.path)) as db:
+            data = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+            data["phases"][0]["name"] = PRIVATE
+            data["roles"][1] = PRIVATE
+            data["catalog"][PRIVATE] = ["verify", "review", "test", "lead", "command"]
+            task = dict(json.loads(db.execute("SELECT data FROM task").fetchone()[0]), pipeline=PRIVATE)
+            with db:
+                db.execute("UPDATE team SET data=?", (json.dumps(data),))
+                db.executemany("INSERT OR REPLACE INTO task VALUES(?, ?)",
+                               ((i, json.dumps(dict(task, n=i))) for i in range(1, 65)))
+            summary, html = self.phone()
+            self.assertIn("0 of 64", summary)
+            self.assertEqual(html.count("<strong>Task #"), 64)
+            self.assertIn("Work → Self-check → Review → Test → Lead → Command", html)
+            self.assertNotIn(PRIVATE, summary + html)
+            with db:
+                db.execute("INSERT INTO task VALUES(65, ?)", (json.dumps(dict(task, n=65)),))
+            with self.assertRaises(usage.attention.Invalid):
+                self.phone()
+
+    def test_phone_does_not_render_unknown_stages_or_mixed_revisions(self):
+        self.start()
+        with closing(sqlite3.connect(self.team.path)) as db, db:
+            data = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+            data["catalog"]["docs"] = ["<script>" + PRIVATE]
+            db.execute("UPDATE team SET data=?", (json.dumps(data),))
+        summary, html = self.phone()
+        self.assertIn("Plan overview unavailable", summary)
+        self.assertIn("Plan overview unavailable", html)
+        self.assertIn("1,170", html)
+        self.assertNotIn(PRIVATE, summary + html)
+        self.assertNotIn("Task #1", html)
+
+        def change(argv, stdin):
+            with closing(sqlite3.connect(self.team.path)) as db, db:
+                data["revision"] += 1
+                db.execute("UPDATE team SET data=?", (json.dumps(data),))
+            return self.summary(argv, stdin)
+
+        with self.assertRaises(usage.attention.Invalid):
+            self.phone(change)
 
     def cli(self, *args, fail=False):
         stdout, stderr = io.StringIO(), io.StringIO()

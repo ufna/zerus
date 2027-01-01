@@ -162,12 +162,18 @@ def _member(host, install, sessions, index, key, target, member):
 
 
 def collect(root, generation=None):
+    """Keep the original usage snapshot and its reviewed JSON contract."""
+    return _collect(root, generation, include_plan=False)[0]
+
+
+def _collect(root, generation, *, include_plan):
     """Take a bounded point-in-time reading. Any change to the operator discards the collection."""
     require(sys.platform == "linux", "linux_required")
     root = control.canonical(str(root))
     journal = root / "operator.db"
     pins = {journal: attention.stamp(journal)}
     team, queue = {}, Counter()
+    plan = None
     captured = int(time.time())
     with attention.snapshot(journal, operator=True) as db:
         attention.inspect(root, team, captured, lambda kind, **_: queue.update([kind]))
@@ -191,6 +197,13 @@ def collect(root, generation=None):
                 sessions = data["sessions"]
                 require(data["revision"] == team["revision"] and len(sessions) <= len(pairs)
                         and (data["targets"] == [k for k, _ in pairs] or not sessions), "changed_checkpoint")
+                if include_plan:
+                    # The optional projection must come from this same verified revision.
+                    # Keep store, identity and stability checks outside the fallback.
+                    try:
+                        plan = _phone_plan(store, data)
+                    except (ValueError, KeyError, TypeError, IndexError):
+                        pass
 
         def check():
             host.check_pins()
@@ -213,7 +226,81 @@ def collect(root, generation=None):
     attention.inspect(root, final, captured, lambda kind, **_: after.update([kind]))
     require(final == team and queue == after, "changed_operator")
     check()
-    return dict(format=FORMAT, captured=captured, remaining=team["remaining"], attention=dict(queue), members=members)
+    report = dict(format=FORMAT, captured=captured, remaining=team["remaining"], attention=dict(queue), members=members)
+    return report, plan
+
+
+_STAGES = {
+    "work": "Work", "verify": "Self-check", "review": "Review", "test": "Test", "lead": "Lead",
+    "build": "Build", "command": "Command", "land": "Land", "decide": "Owner decision", "owner": "Manual build",
+}
+_STATES = {
+    "queued": "Queued", "starting": "Opening session", "running": "Running", "parked": "Parked",
+    "held": "Held", "gate": "Waiting", "accepted": "Accepted",
+}
+
+
+def _phone_plan(store, data):
+    """Only fixed labels and bounded numbers. Never interpolate a title, pipeline name or stage result."""
+    _, meta, tasks = attention._draft(store)
+    require(meta == data)
+    phases = data["phases"]
+    require(1 <= len(phases) <= 8)
+    rows = [[] for _ in phases]
+    accepted = Counter()
+    for n, task in tasks.items():
+        phase = attention.number(task["phase"], len(phases))
+        slot = attention.number(task["owner"], len(data["roles"]))
+        attempt = attention.number(task["ordinal"], 10)
+        stages = configure.whitewh.pipeline_stages(data, task)
+        require(type(stages) is list and len(stages) <= 5 and len(set(stages)) == len(stages)
+                and "work" not in stages)
+        route = [_STAGES[kind] for kind in ("work", *stages)]
+        index = attention.number(task["index"], len(route), 0)
+        state = task["state"]
+        require((state == "accepted") == (index == len(route)))
+        status = _STATES[state]
+        if not phases[phase - 1]["released"]:
+            require(state == "queued" and not index)
+            status = "Draft"
+        elif state == "accepted":
+            accepted[phase] += 1
+        else:
+            status += " / " + route[index]
+        if state == "gate":
+            require(index > 0 and data["gate"]["kind"] == stages[index - 1])
+        rows[phase - 1].append(
+            f'<li><div><strong>Task #{n}</strong> / attempt {attempt} / author slot {slot}'
+            f'<p class="small">{" → ".join(route)}</p></div><b>{status}</b></li>')
+
+    closing = data.get("close_after_build")
+    if closing is not None:
+        build = tasks[attention.number(closing["task"], len(tasks))]
+        require(build["pipeline"] == attention.FREE_BUILD and not data["paused"] and not data["error"]
+                and build["phase"] == closing["phase"] == configure.whitewh.latest_plan(data)
+                and build["ordinal"] == closing["attempt"] and closing["count"] == len(tasks)
+                and build["state"] in ("queued", "starting", "running", "gate"))
+    returned = attention.number(data["returns"], 1024, 0)
+    total = (f"{sum(accepted.values())} of {len(tasks)} task{'s' if len(tasks) != 1 else ''} accepted"
+             f" / {returned} return{'s' if returned != 1 else ''}")
+    sections = []
+    for i, (phase, items) in enumerate(zip(phases, rows), 1):
+        require(type(phase.get("closed", False)) is bool)
+        mode = "Free" if phase.get("free") else "Standard"
+        state = "Released" if phase["released"] else "Draft"
+        if phase["released"] and phase.get("free"):
+            if phase.get("closed"):
+                state = "Intake closed"
+            elif closing and closing["phase"] == i:
+                state = f'Close pending after build #{build["n"]}'
+            else:
+                state = "Open / queue empty" if accepted[i] == len(items) else "Open"
+        heading = f"Phase {i} / {mode} / {state} / {accepted[i]} of {len(items)} accepted"
+        contents = '<ul class="queue">' + "".join(items) + "</ul>" if items else "<p>No tasks</p>"
+        expanded = " open" if accepted[i] < len(items) else ""
+        sections.append(f"<details{expanded}><summary>{heading}</summary>{contents}</details>")
+    return total, (f'<div class="section-title"><h2>Plan and pipelines</h2><span class="small">{total}</span></div>'
+                   f'<section class="panel">{"".join(sections)}</section>')
 
 
 def validate(report):
@@ -331,6 +418,30 @@ def member_html(index, row, peak):
 
 def render(report):
     """Emit only reviewed counters, a time stamp and vocabulary from this file."""
+    return _render(report, "")
+
+
+def phone_snapshot(root: Path, generation: str) -> tuple[str, str]:
+    """Return a review summary and the exact offline HTML. The launcher owns the save decision."""
+    require(isinstance(generation, str) and generation, "inactive_or_changed")
+    report, plan = _collect(root, generation, include_plan=True)
+    if plan is None:
+        message = "Plan overview unavailable. Only usage and attention are included."
+        section = f'<div class="section-title"><h2>Plan and pipelines</h2></div><p>{message}</p>'
+    else:
+        progress, section = plan
+        message = f"{progress}. Includes phases, task numbers, stages, attempts and author slots."
+    html = _render(report, section).decode("utf-8")
+    members = report["members"]
+    alerts = sum(member["activity"] in NEEDS_ATTENTION for member in members)
+    complete = sum(member["coverage"] == "complete" for member in members)
+    items = sum(report["attention"].values())
+    review = (f"Usage totals for {complete} of {len(members)} slots, {items} team item{'s' if items != 1 else ''}, "
+              f"{alerts} session alert{'s' if alerts != 1 else ''}.")
+    return f"{message}\n{review}", html
+
+
+def _render(report, section):
     validate(report)
     captured = datetime.datetime.fromtimestamp(report["captured"], datetime.timezone.utc)
     rows, queue = report["members"], report["attention"]
@@ -361,7 +472,7 @@ WhiteWh</span><span class="small">Offline snapshot</span></header>
 <section class="panel"><div class="metric"><h2>Attention</h2>
 <span class="small">{items} team item{'' if items == 1 else 's'}</span></div>
 <ul class="queue">{checks}<li>Session alerts<b>{alerts}</b></li></ul></section></div>
-<div class="section-title"><h2>Member slots</h2><span class="small">
+{section}<div class="section-title"><h2>Member slots</h2><span class="small">
 {remaining} operator action{'' if remaining == 1 else 's'} left</span></div>
 <div class="members">{cards}</div>
 <footer><p>Bars compare complete totals with the largest reported conversation. A dash means no total is available.

@@ -390,7 +390,19 @@ class WatchHost(OperatorHost):
 
 
 @contextmanager
-def watch_signals():
+def watch_signals(cancel=None):
+    # A graphical operator runs watch outside Python's main thread. The window
+    # owns its stop request. Do not install process-wide handlers in that case.
+    if cancel is not None:
+        class Stop:
+            def __bool__(self):
+                return cancel.is_set()
+
+            def poll(self, milliseconds):
+                cancel.wait(milliseconds / 1000)
+        stop = Stop()
+        yield stop, stop
+        return
     # Wake an idle poll immediately. Finish any SDK operation already in
     # progress so it can journal its exact owner receipt.
     reader, writer = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
@@ -419,7 +431,7 @@ def wait_cycle(wake, seconds):
         wake.poll(math.ceil(seconds * 1000))
 
 
-def watch(host, end, until_done, before_pump=None, *, supervisor=None):
+def watch(host, end, until_done, before_pump=None, *, supervisor=None, cancel=None):
     report, cursor, steps, delay = {"status": "stopped"}, None, 0, 1
 
     def finish(reason):
@@ -428,7 +440,7 @@ def watch(host, end, until_done, before_pump=None, *, supervisor=None):
             result["status"] = "inactive"
         return result
 
-    with watch_signals() as (stopped, wake):
+    with watch_signals(cancel) as (stopped, wake):
         while True:
             if stopped or time.monotonic() >= end:
                 return finish("signal" if stopped else "deadline")
@@ -511,7 +523,7 @@ def operator_database(root):
     return database
 
 
-def execute(args, *, before_pump=None, supervisor=None):
+def execute(args, *, before_pump=None, supervisor=None, generation=None, cancel=None):
     require(sys.platform == "linux", "linux_required")
     action = args.action
     if action == "watch":
@@ -533,6 +545,8 @@ def execute(args, *, before_pump=None, supervisor=None):
             pin = stack.enter_context(coordinator(database))
         host_type = WatchHost if action == "watch" else OperatorHost
         host = stack.enter_context(closing(host_type(root, cli="/usr/bin/false")))
+        if generation is not None:
+            require(generation == host.generation, "wrong_generation")
         if action == "watch" and args.generation is not None:
             require(type(args.generation) is str and args.generation == host.generation, "wrong_generation")
         saved = host.db.execute("SELECT * FROM whitewh_control WHERE generation=?", (host.generation,)).fetchone()
@@ -578,7 +592,7 @@ def execute(args, *, before_pump=None, supervisor=None):
         if action == "watch":
             host.store_pin, host.program_pin = pin, row[1]
             host.report_commits()
-            report = watch(host, end, args.until_done, before_pump, supervisor=supervisor)
+            report = watch(host, end, args.until_done, before_pump, supervisor=supervisor, cancel=cancel)
             if supervisor is not None:
                 supervisor.finish(host, report)
             return report

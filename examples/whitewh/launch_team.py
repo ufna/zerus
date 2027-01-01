@@ -1,0 +1,222 @@
+"""Prepare a fresh local team. Only separate consent can enroll the operator."""
+
+from __future__ import annotations
+
+from contextlib import suppress
+from functools import wraps
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import time
+import uuid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import control
+    from control import Refused, require
+finally:
+    sys.path.pop(0)
+
+
+def _private_errors(function):
+    @wraps(function)
+    def call(*args, **kwargs):
+        try:
+            return function(*args, **kwargs)
+        except Refused:
+            raise
+        except Exception:
+            # Owner responses, SQLite errors and OS paths are private.
+            raise Refused("unavailable") from None
+    return call
+
+
+def _private(path):
+    info = control.canonical(str(path)).lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700, "private_directory_required")
+    return info
+
+
+def _home(parent):
+    require(sys.platform == "linux", "linux_required")
+    info = _private(parent)
+    root = parent / "operator"
+    control.outside_checkout(root)
+    require(control.KIT not in root.parents, "external_storage_required")
+    require(len(os.fsencode(parent / "panel/views.sock")) < 108, "panel_path_too_long")
+    return info
+
+
+def _empty(parent):
+    with os.scandir(parent) as entries:
+        require(next(entries, None) is None, "empty_directory_required")
+
+
+def _paths(parent, folder, cli, program):
+    for path in (folder, cli, program):
+        control.canonical(str(path))
+    require(folder.is_dir() and folder != parent and folder not in parent.parents
+            and parent not in folder.parents and folder not in cli.parents
+            and folder not in program.parents, "unsafe_folder")
+    require(cli.name == "hgs" and control.KIT not in cli.parents, "invalid_cli")
+    control.outside_checkout(cli)
+    if program != control.BASE:
+        control.private(program.parent)
+        control.outside_checkout(program)
+    code = control.read(program, control.MAX_SIZE, public=program == control.BASE)
+    require(control.recognized(code), "wrong_program")
+    pin = control.source_pin(code)
+    require(pin is None or pin.startswith("plan/"), "fresh_team_required")
+    return code
+
+
+def _owner(cli, count, text_bytes):
+    """Use only the SDK's local read route. Skip every row of the approvals page."""
+    require(os.environ.get("HGS_TRACKING") != "0", "tracking_required")
+    before = cli.lstat()
+    cli_sha = control.executable(str(cli))
+    endpoint = control.session_host._OwnerCLI(cli)
+    endpoint.cli_timeout = 10
+
+    def query(args, body=None):
+        current = control.canonical(str(cli)).lstat()
+        require(os.path.samestat(before, current) and before.st_ctime_ns == current.st_ctime_ns, "changed_cli")
+        return endpoint._query(None, None, ["extension", "provider", *args], body)
+
+    description = query(["--describe"])
+    api = description.get("sessionAuthority")
+    require(isinstance(api, dict) and api.get("api") == "session.owner/1", "unsupported_owner")
+    capacity = api.get("maxTargets", 8)
+    operations = api.get("operations", ["start", "send", "action"])
+    require(type(capacity) is int and capacity >= count
+            and isinstance(operations, list) and all(op in operations for op in ("start", "send", "action"))
+            and (not text_bytes or api.get("resultTextBytes") == text_bytes), "owner_settings_unsupported")
+    # The access cursor is a signed 64-bit SQLite sequence number.
+    page = control.encode(dict(after=2**63 - 1, limit=1))
+    machine = query(["access", "--json"], page).get("owner")
+    require(control.session_host._id(machine), "invalid_owner")
+    return machine, cli_sha
+
+
+def _save(parent, home, data, cli_sha, program_sha):
+    """Create exclusively and roll back only our own entries on preparation failure."""
+    require(len(data) <= control.LIMIT, "oversize_scope")
+    directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    created = []
+    try:
+        require(os.path.samestat(home, os.fstat(directory)), "changed_directory")
+        _empty(directory)
+        os.mkdir("panel", mode=0o700, dir_fd=directory)
+        created.append(("panel", os.stat("panel", dir_fd=directory, follow_symlinks=False), os.rmdir))
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open("config.json", flags, 0o600, dir_fd=directory), "wb") as file:
+            created.append(("config.json", os.fstat(file.fileno()), os.unlink))
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.fsync(directory)
+        result = review(parent)
+        scope = result["scope"]
+        require(scope["cliSha256"] == cli_sha and scope["review"]["sha256"] == program_sha
+                and os.path.samestat(home, _home(parent))
+                and control.read(parent / "config.json", control.LIMIT) == data, "different_proposal")
+        return result
+    except BaseException:
+        for name, original, remove in reversed(created):
+            with suppress(OSError):
+                if os.path.samestat(original, os.stat(name, dir_fd=directory, follow_symlinks=False)):
+                    remove(name, dir_fd=directory)
+        raise
+    finally:
+        os.close(directory)
+
+
+@_private_errors
+def prepare(parent: Path, folder: Path, cli: Path, agent: str, minutes: int, limit: int,
+            *, program: Path | None = None) -> dict:
+    """Discover the selected local owner and save an unapproved, recoverable plan."""
+    home = _home(parent)
+    _empty(parent)
+    require(agent in ("codex", "claude"), "invalid_agent")
+    require(type(minutes) is int and 1 <= minutes <= 1440, "invalid_minutes")
+    require(type(limit) is int and 1 <= limit <= 128, "invalid_budget")
+    program = control.BASE if program is None else program
+    code = _paths(parent, folder, cli, program)
+    count = int(re.search(rb'"targets":"([0-9]+)"', code[:256])[1])
+    info = folder.stat()
+    slot = dict(agent=agent, folder=str(folder), expected_directory=[info.st_dev, info.st_ino])
+    machine, cli_sha = _owner(cli, count, control.session_host.Host.message_limits(code)[1])
+    config = dict(program=str(program), cli=str(cli), project=str(uuid.uuid4()),
+                  expires=int(time.time()) + minutes * 60, limit=limit,
+                  targets=[dict(machine=machine, slots=[slot]) for _ in range(count)])
+    return _save(parent, home, control.encode(config), cli_sha, control.digest(code))
+
+
+def _args(parent, action, *options):
+    args = [action, "--operator", str(parent / "operator")]
+    if action in ("plan", "install"):
+        args.extend(["--config", str(parent / "config.json")])
+    return control.parse([*args, *options])
+
+
+def _review(parent, *, state=None):
+    _home(parent)
+    _private(parent / "panel")
+    generation = None
+    root = parent / "operator"
+    if state is not None or os.path.lexists(root):
+        saved = status(parent)
+        require(saved["status"] == (state or "enrolling"), "inactive" if state == "active" else "not_enrolling")
+        generation = saved["generation"]
+        _, result = control.proposal(root, str(parent / "config.json"))
+        require(result["scopeSha256"] == saved["scopeSha256"], "different_proposal")
+    else:
+        result = control.execute(_args(parent, "plan"))
+    scope = result["scope"]
+    targets = scope["review"]["targets"]
+    target = targets[0]
+    slot = target["slots"][0]
+    require(set(target) == {"machine", "slots"} and all(other == target for other in targets)
+            and set(slot) == {"agent", "folder", "expected_directory"}
+            and "per_hour" not in scope["review"], "local_defaults_required")
+    code = _paths(parent, Path(slot["folder"]), Path(scope["cli"]), Path(scope["program"]))
+    require(control.digest(code) == scope["review"]["sha256"], "different_proposal")
+    return result, generation
+
+
+@_private_errors
+def review(parent: Path) -> dict:
+    """Reopen an unfinished plan without executing the selected CLI."""
+    return _review(parent)[0]
+
+
+@_private_errors
+def verify_active(parent: Path, generation: str) -> dict:
+    """Recheck the active local scope before opening an existing team's controls."""
+    plan, saved = _review(parent, state="active")
+    require(type(generation) is str and generation == saved, "wrong_generation")
+    return plan
+
+
+@_private_errors
+def install(parent: Path, digest: str) -> dict:
+    """Enroll only after consent to this exact plan. Never start or schedule work."""
+    require(type(digest) is str and review(parent)["scopeSha256"] == digest, "different_proposal")
+    return control.execute(_args(parent, "install", "--scope", digest))
+
+
+@_private_errors
+def status(parent: Path) -> dict:
+    _home(parent)
+    return control.execute(_args(parent, "status"))
+
+
+@_private_errors
+def enroll(parent: Path, generation: str | None = None) -> dict:
+    """Explicitly recover interrupted enrollment with the operator's original key."""
+    _, saved = _review(parent, state="enrolling")
+    require(generation is None or generation == saved, "wrong_generation")
+    return control.execute(_args(parent, "enroll"), generation=saved)

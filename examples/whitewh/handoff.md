@@ -8,6 +8,10 @@ maintenance. See [the comparison matrix](../../docs/whitewh-qualification.md)
 for the scope of the port. The [scenario guide](examples/whitewh/compatibility.md)
 compares each workflow with the fork.
 
+On Linux, [open the graphical launcher](examples/whitewh/launcher.md)
+to prepare a local team, run approved work and offer measured builds or
+a local branch update in Zerus.
+
 For an existing deployment, reconcile the original attempts with the
 [transfer guide](examples/whitewh/resume.md) before enabling a new team.
 The [operator report](examples/whitewh/usage.md) summarizes usage and

@@ -15,6 +15,7 @@ switching or native workflow canvas.
 
 | What you need | Start here |
 | --- | --- |
+| Set up a local team and operate it graphically on Linux | [Open the desktop launcher](launcher.md) |
 | Create a draft from a template or a Lead's JSON proposal | [New team](new-team.md) |
 | Keep multiple teams with separate approvals in the app | [Named desktop installations](new-team.md#keep-several-teams-in-the-desktop) |
 | Ask a single Lead for a plan and return it for revision | [Planning rounds on Linux](planner.md) |
