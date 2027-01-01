@@ -13761,6 +13761,19 @@ delivery barrier on macOS. Only a verified match for the same database, epoch,
 generation, revision and both sets of directory stamps can update the
 directory witness. Gap and coverage checks still run with the gate held.
 New native keys and controls follow the ordinary update or restart path.
+
+On Linux and macOS, creating another cache under the state root can
+invalidate the first roster check. If only the stamp of that same root
+changed again, the worker can discard the result and check a fresh roster
+once outside the writer gate. The root identity, other binding directories
+and controls must be unchanged. The new check still needs the full
+admission and drain above. On Linux, if the first check accumulated
+unkeyed inotify events, the worker can collect the rest of that burst
+outside the writer gate for up to 140 ms within the same 256-event page.
+An empty first drain adds no wait. A binding, control or loss ends the
+wait immediately. Further churn uses normal reconciliation.
+See the [first launch trials](benchmarks/2027-01-01-first-launch.md).
+
 If the macOS marker is late on the first empty drain, the worker can
 carry that verified roster check to its single retry. It releases the
 writer gate and waits up to 160 ms from the marker. With unchanged

@@ -1379,6 +1379,51 @@ fn a_replacement_between_the_idle_drain_and_directory_check_uses_its_queued_even
 }
 
 #[test]
+fn idle_membership_retries_one_root_change_and_drains_late_bindings() {
+    fn create_during_check(fixture: &mut Fixture, folder: &str) {
+        let path = fixture.state.join(folder);
+        fixture.work.as_mut().unwrap().before_membership = Some(Box::new(move || {
+            fs::create_dir(path)?;
+            Ok(())
+        }));
+    }
+
+    for case in ["stable", "more churn", "late binding"] {
+        let mut fixture = Fixture::new(8);
+        fixture.publish(0);
+        let cut = fixture.reader().active_cut().unwrap().unwrap();
+        let applied = WatchCut::observe(&fixture.state).unwrap();
+        fs::create_dir(fixture.state.join("replica")).unwrap();
+        create_during_check(&mut fixture, "usage-cache");
+        fixture.check_idle_membership();
+        if case == "more churn" {
+            create_during_check(&mut fixture, "another-cache");
+        }
+        fixture.check_idle_membership();
+        assert!(fixture.work.as_ref().unwrap().before_membership.is_none());
+        if case == "late binding" {
+            fixture.replace_prompt(fixture.names.first().unwrap(), "After retry");
+            fixture.publish_point(&cut);
+            let watch::SavedChange::Replace(batch) = applied.saved_change(&fixture.state).unwrap() else { panic!() };
+            batch.verify(&fixture.state).unwrap();
+            assert_eq!(batch.rows[0].row["prompt"], "After retry");
+            continue;
+        }
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        assert!(!step.continuing);
+        if case == "more churn" {
+            assert_eq!(step.started, Some(accounting::Started::Clone(accounting::CloneReason::Membership)));
+        } else {
+            assert!(step.done && step.complete && step.started.is_none() && step.published_cut.is_none());
+            assert_eq!(step.cloned_rows, 0);
+            let reader = fixture.reader();
+            assert_eq!(reader.active_cut().unwrap().as_ref(), Some(&cut));
+            assert!(reader.covers(&cut));
+        }
+    }
+}
+
+#[test]
 fn idle_membership_yields_the_gate_and_rechecks_inotify_before_accepting_the_result() {
     for during in [false, true] {
         let mut fixture = Fixture::new(8);
