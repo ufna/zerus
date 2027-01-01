@@ -84,6 +84,7 @@ The queue grants no authority.
 | `owner`, `build`, `land`, `git_unknown` | Open **Waiting for you**. Inspect the [build](runner.md) or [Git decision](publication.md) for the exact attempt. Never repeat an uncertain branch update. |
 | `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. A delayed request has waited at least 20 minutes. |
 | `parked`, `budget` | Check the task's condition or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
+| `question` | In that team's **Plan**, open the task and choose **Read question**. [Answer the member or decline](findings.md#ask-the-owner). The queue omits the text and cannot resume this wait. |
 
 ## Limits
 

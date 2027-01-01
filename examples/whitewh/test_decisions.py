@@ -14,6 +14,7 @@ import attention
 import control
 import decisions
 import test_attention
+import test_findings_flow
 
 
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("ZERUS_TEST_BWRAP") == "1", "Opt in to Bubblewrap")
@@ -387,6 +388,56 @@ class Decisions(unittest.TestCase):
         self.click("ack")
         with self.assertRaisesRegex(attention.Invalid, "changed_queue"):
             decisions.review(self.queue.inputs, report["queueSha256"], 1, "allow")
+
+    def test_owner_question_displaces_the_ordinary_unpark_and_has_no_queue_decision(self):
+        flow = test_findings_flow.FindingsFlow()
+        self.addCleanup(flow.doCleanups)
+        flow.install()
+        team = flow.team
+        operators = [("guide", team.operator)]
+        team.click("open", "1")
+        team.click("park", "external Local update")
+        prior = attention.report(operators)
+        offer = decisions.review(operators, prior["queueSha256"], 1, "unpark")
+        team.click("unpark")
+        team.click("home")
+        flow.through(test_findings_flow.WORK)
+        team.click("pause")
+        self.assertEqual(flow.drive()["status"], "paused")
+        team.click("open", "1")
+        team.click("defer", "owner")
+        team.click("home")
+        team.click("resume")
+        flow.proofs[test_findings_flow.REVIEW] = dict(status="confirmed", active=True, value=6,
+                                                      text=test_attention.PRIVATE)
+        self.assertEqual(flow.drive()["status"], "parked")
+        with patch.object(control.session_host.Host, "_worker", side_effect=AssertionError):
+            report = attention.report(operators)
+            item, = report["rows"]
+            self.assertEqual((item["kind"], item["task"]), ("question", 1))
+            self.assertIn("Read question", item["action"])
+            for value in (test_attention.PRIVATE, "Write the guide", *team.secrets):
+                self.assertNotIn(value, str(report))
+            for command in ("answer", "decline", "unpark", "retry"):
+                with self.assertRaisesRegex(control.Refused, "unsupported_decision"):
+                    decisions.review(operators, report["queueSha256"], 1, command)
+            with self.assertRaisesRegex(attention.Invalid, "changed_queue"):
+                decisions.review(operators, prior["queueSha256"], 1, "unpark")
+            with self.assertRaisesRegex(control.Refused, "changed_item"):
+                decisions.resolve(operators[0], offer, offer["scopeSha256"])
+            forged = deepcopy(offer)
+            # Even with the current revision and budget, the external wait
+            # no longer exists in the fresh snapshot.
+            forged["scope"]["team"] = report["teams"][0]
+            forged["scope"]["view"]["revision"] = report["teams"][0]["revision"]
+            forged["scopeSha256"] = decisions.digest(forged["scope"])
+            with self.assertRaisesRegex(control.Refused, "changed_item"):
+                decisions.resolve(operators[0], forged, forged["scopeSha256"])
+            forged["scope"]["item"]["condition"] = "owner"
+            forged["scopeSha256"] = decisions.digest(forged["scope"])
+            with self.assertRaisesRegex(control.Refused, "unsupported_decision"):
+                decisions.resolve(operators[0], forged, forged["scopeSha256"])
+        self.assertEqual(attention.report(operators), report)
 
     def test_view_offer_consumption_revocation_and_lost_intent(self):
         self.park()

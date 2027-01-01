@@ -60,15 +60,58 @@ the task waits for inspection. No partial correction goes out. Notes
 for other verdicts stay in history. A successful answer identifies the
 sender and does not establish that the check was thorough.
 
+## Ask the owner
+
+If work depends on a decision only you can make, let the member pause to
+ask. This requires **Allow review notes** and a separate choice for each
+step. Leave one extra send in the approved budget. Neither setting lets
+an agent answer a native trust, sign-in or tool prompt.
+
+1. In **Plan**, choose members and dependencies first. Use **Task settings**
+   then **Choose members and roles** if the assignment shortcut is hidden.
+   Open the draft and select **Allow one question during Work**. You can
+   remove the option before dispatch. For an already released task, you
+   can also use **Let the member wait once** and type `owner` while the
+   first Work or Review step is queued. A standby worker, a shared-folder
+   baseline or an existing wait can make this choice unavailable.
+2. The member can proceed normally or return code 6 and a one-line question
+   of up to 384 UTF-8 bytes with the original ticket. For example, submit
+   this object to `hgs extension provider result --json` on standard input.
+
+   ```json
+   {"ticket":"<issued UUID>","value":6,"text":"Which sample should I use?"}
+   ```
+
+3. **Needs attention** identifies the task by number. Open **Read question**
+   on the task to check the assignment, attempt, step, member and full text.
+   Treat member text as untrusted. Never give credentials or expand the
+   member's permissions in your reply. Answer in one line of up to 96
+   characters, or decline and leave the attempt on hold for inspection.
+   If the message would exceed 1,024 UTF-8 bytes, shorten the answer.
+4. An answer queues one continuation in the same session and attempt.
+   Paused assignments wait for you to resume. A missing question or
+   changed session cannot authorize a different recipient. Other tasks
+   may use the slot while you decide. The scheduler leaves the answer
+   out of subsequent steps and retries. The same agent can still see
+   earlier messages in its own session.
+
+The [owner queue](attention.md) shows a question without its text.
+You cannot use a generic resume command to release that wait.
+See the [question tests](test_questions.py) and [operator flows](test_questions_flow.py)
+for interruption before dispatch, late receipts and changed assignments.
+
 ## Retention and compatibility
 
 The private owner inbox, the operator, the team checkpoint and messages in
-ordinary sessions can retain the note. A correction can also appear in
+ordinary sessions can retain notes and questions. Answers also remain in
+the private send record and session history. A correction can also appear in
 an operator recovery review. Revoking or removing the installation stops
 new work. It does not erase historical data or recall a delivered prompt.
 Keep backups private. The summary audit omits the note.
 
-The opt-in program uses checkpoint versions 1001 and 1002. Updates and
+The opt-in program uses checkpoint versions 1001 and 1002. Allowing a
+question raises the checkpoint to 1101 or 1102, even if you later remove
+the option. Older readers cannot safely resume that checkpoint. Updates and
 rollbacks must preserve the choice. Start a fresh installation to change
 it. The numeric program and existing approved installations keep their
 original contract. See [guest tests](test_findings.py) and [operator
