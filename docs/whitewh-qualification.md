@@ -20,6 +20,14 @@ conversation or infer a replacement from the name.
 
 ## What to check as an operator
 
+For a Lead-authored plan, use the [planning operator](../examples/whitewh/planner.md)
+before installing the team. Ask for two tasks, then ask the same session
+to move one task to a later phase and another worker. Compare the returned
+files in the offline editor. Check that cancelling retains the earlier draft.
+Require one launch or attachment and two sends. Read the original round
+again and confirm the audit has no new effects. Revoke the planning grant
+before binding the same session to the new team.
+
 1. Follow [Install a session provider](provider-sdk.md#install-a-session-provider)
    with the reviewed Python file. Check its digest and ordered slots. The
    [configurator](../examples/whitewh/roster.md) supports 3–16 slots.

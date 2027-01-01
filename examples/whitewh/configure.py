@@ -165,11 +165,6 @@ def prepare(count, path, team, *, before=None, cutover=None):
 
 def prepare_plan(path):
     """Accept inert UTF-8 data from a person or agent. Never execute plan input."""
-    def unique(pairs):
-        obj = dict(pairs)
-        check(len(obj) == len(pairs), "Duplicate plan key")
-        return obj
-
     with open(path, "rb", opener=lambda name, flags: os.open(
             name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as src:
         before = os.fstat(src.fileno())
@@ -179,6 +174,17 @@ def prepare_plan(path):
         after = path.lstat()
         check(len(raw) == before.st_size and os.path.samestat(before, after)
               and before.st_ctime_ns == after.st_ctime_ns, "Plan changed while reading")
+    return plan_bytes(raw)
+
+
+def plan_bytes(raw):
+    """Validate the exact bytes captured by either the CLI or planning operator."""
+    def unique(pairs):
+        obj = dict(pairs)
+        check(len(obj) == len(pairs), "Duplicate plan key")
+        return obj
+
+    check(len(raw) <= PLAN_LIMIT, "Plan too large")
     try:
         plan = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     except (RecursionError, UnicodeError, json.JSONDecodeError) as error:

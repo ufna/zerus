@@ -26,8 +26,11 @@ below use the [source operator CLI](control.md) and its [session contract](../..
 
 The [New team editor](new-team.md) prepares a Standard plan before
 installation. You can also give its JSON format to an ordinary Lead
-session. Both paths produce the same editable, unapproved draft. The
-offline editor does not issue instructions or bind real accounts.
+session. The [Linux planner](planner.md) can ask one local Lead for
+the first proposal and return the draft with feedback for up to seven
+revisions. Import a reply to compare assignments, checks and dependencies.
+Planning and running the team require separate approvals. The editor works
+offline. The desktop does not yet orchestrate these file exchanges.
 
 | Fork reference | Provider behavior and limits |
 | --- | --- |

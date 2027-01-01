@@ -112,7 +112,26 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    each phase with **Approve and run** when ready. The original seed
    applies only when creating the checkpoint. Later edits persist.
 
-For a Lead-assisted start, give an ordinary agent this document and the
-goal, ask it to propose the file, then open its JSON in the offline editor.
-Choosing **Import** and reviewing the plan do not start a team. Agents can
-use the same CLI for preview and generation under the owner's instructions.
+## Ask a Lead or request changes
+
+1. Choose **Blank plan** or a template, enter the team name and goal,
+   and edit the members if needed. Return to **Team**. **Ask the lead for
+   a plan** prepares a request with the current labels, goal, name and
+   any extra guidance. Tasks stay out of this first request. Read the
+   request before sharing it.
+2. Give the downloaded text to an ordinary Zerus agent or use the
+   [planning operator](planner.md) for a dedicated Linux session. Keep
+   the request and all replies private. The editor sends nothing.
+3. Use **Paste a proposal** for plain JSON, or **Import JSON** for a
+   file. Only a complete valid proposal can reach comparison. Rows match
+   by slot, phase and global task number. Reordering or inserting tasks
+   can affect many rows. Compare assignments, criteria, dependency titles,
+   actual check routes and the cost of one pass. Check all instructions,
+   including rows without warnings. Cancel keeps the current draft.
+4. Choose **Open for review** to replace the draft in this tab. Choose
+   **Request changes** to include this entire plan and a required reason
+   in the next request. Give it to the same Lead, then compare again.
+   The editor keeps no revision history. Save each draft you need.
+
+An accepted proposal remains a draft. Use the separate installation and
+phase steps above when you are ready to start work.

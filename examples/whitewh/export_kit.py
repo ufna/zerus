@@ -28,6 +28,8 @@ FILES = [
         "designer.js", "designer.md", "designer.py", "source_archive.py",
         "guidebook.css", "guidebook.js", "test_standby.py", "test_standby_policy.py",
         "new-team.md", "new_team.html", "new_team.css", "new_team.js", "new_program.js",
+        "new_planning.js", "new_changes.js", "test_planning.py", "test_changes.py",
+        "lead.py", "planner.py", "planner.md", "test_lead.py", "test_planner_flow.py",
         "test_new_team.py", "test_plan_lineage.py", "test_new_program.py", "test_brief.py",
         "checks.css", "checks.js", "measurements.py", "test_measurements.py",
         "workspace.py", "workspace.md", "test_stream.py", "test_workspace.py",
@@ -73,7 +75,8 @@ def wizard(data):
         return data["examples/whitewh/" + name]
 
     page = asset("new_team.html")
-    js = asset("new_program.js") + b"\n" + asset("new_team.js")
+    js = b"\n".join(asset(name) for name in (
+        "new_program.js", "new_planning.js", "new_changes.js", "new_team.js"))
     for key, value in ((b"/*NEW_TEAM_CSS*/", asset("new_team.css")),
                        (b"/*NEW_TEAM_JS*/", js),
                        (b"__WHITEWH_SOURCE__", base64.b64encode(asset("whitewh.py")))):

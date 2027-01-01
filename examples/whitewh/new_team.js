@@ -259,6 +259,8 @@
     node.setAttribute("aria-describedby", id);
   }
   function ask(question, reason, action, onYes) {
+    $("confirm").className = "";
+    $("accept").disabled = false;
     $("question").textContent = question;
     $("reason").textContent = reason;
     $("choice").replaceChildren();
@@ -268,6 +270,7 @@
       onYes();
     };
     $("confirm").showModal();
+    $("confirm").scrollTop = 0;
   }
   function usePlan(plan, source, index = 0) {
     pristine = !!source;
@@ -307,6 +310,7 @@
     counter(goal, "goalSize");
     el(panel, "p", t("The goal gives members context. Write exact instructions on each task.",
       "Цель задаёт контекст. Конкретные инструкции добавьте в задачи."), "hint");
+    planningActions(panel, false);
     overview(area);
   }
   function overview(parent) {
@@ -542,11 +546,18 @@
     const panel = el(area, "section", undefined, "panel review");
     el(panel, "h2", data.name);
     el(panel, "p", data.goal);
+    planningActions(panel, true);
     const members = el(panel, "div", undefined, "roster");
     data.members.forEach((name, i) => {
       const label = name === role(i) ? name : role(i) + "  /  " + name;
       el(members, "span", (i+1) + "  /  " + label);
     });
+    const jobs = all();
+    const unused = data.members.slice(1, -1).filter((_, i) => !jobs.some(job => job.owner === i + 2));
+    if (unused.length) {
+      el(panel, "p", t("No work assigned to ", "Нет заданий у следующих участников — ") + unused.join(", ") +
+        t(". They may still run tests.", ". Они могут участвовать в тестировании."), "hint");
+    }
     let n = 0;
     for (const [i, p] of data.phases.entries()) {
       const caption = el(panel, "div", undefined, "line divider");
@@ -556,6 +567,7 @@
         const card = el(panel, "article");
         el(card, "strong", "#" + (++n) + "  " + job.text, "instruction");
         if (job.criteria) el(card, "p", t("Accept when  /  ", "Критерий  /  ") + job.criteria, "instruction");
+        else el(card, "p", t("Acceptance criteria are missing.", "Нет критерия приёмки."), "warn");
         if (job.details) el(card, "p", t("Details  /  ", "Подробности  /  ") + job.details, "instruction");
         el(card, "small", [workerName(job.owner), mins(job.minutes), job.pipeline].join("  /  "));
         if (job.deps.length) el(card, "small", t("After ", "После ") + job.deps.map(id => "#" + id).join(", "));
@@ -564,7 +576,7 @@
     }
     reviewed = JSON.stringify(data);
     const side = el(area, "aside", undefined, "panel side");
-    const measured = all().some(job => job.pipeline === "release");
+    const measured = jobs.some(job => job.pipeline === "release");
     el(side, "h2", measured ? t("Use a Linux operator", "Нужен оператор на Linux")
       : t("Install in Zerus", "Установка в Zerus"));
     if (extendedMessages(data)) {
@@ -678,12 +690,12 @@
     $("heading").textContent = t(["Plan a new team", "Choose your team", "Map out the work", "Review the plan"],
       ["Создайте команду", "Настройте состав", "Распределите работу", "Проверьте план"])[step];
     $("subtitle").textContent = t([
-      "Start from an example or import a draft from your lead. Nothing leaves this page until you download the plan.",
+      "Start with a template or ask your lead for a plan. The editor works offline.",
       "Name the slots in order. You’ll choose actual agents and accounts during desktop approval.",
       "Select a task to edit its instructions, owner and prerequisites. Each phase needs at least one task.",
       "Read every assignment as a future agent instruction. Go back to edit any detail before downloading."
     ], [
-      "Выберите пример или загрузите черновик руководителя. До скачивания плана данные остаются на этой странице.",
+      "Выберите шаблон или попросите руководителя составить план. Мастер работает без подключения к сети.",
       "Назовите слоты по порядку. Агентов и аккаунты вы выберете при одобрении в приложении.",
       "Выберите задачу, чтобы задать инструкции, исполнителя и связи. На каждом этапе нужна хотя бы одна задача.",
       "Прочтите каждую задачу как будущую инструкцию агенту. Перед скачиванием можно вернуться и внести правки."
@@ -736,21 +748,145 @@
     if (step === 0 && pristine) data = template(selected);
     draw();
   }
+  function planningActions(panel, revision) {
+    const row = el(panel, "div", undefined, "lead-actions");
+    button(row, revision ? t("Request changes", "Вернуть на доработку") :
+      t("Ask the lead for a plan", "Запросить план у руководителя"), () => briefDialog(revision)).id = "lead";
+    button(row, t("Paste a proposal", "Вставить предложение"), pasteDialog).id = "paste";
+  }
+  function briefDialog(revision) {
+    // A blank template needs no tasks for the first round.
+    const invalid = issues(data).find(x => revision || x.section < 2);
+    if (invalid) {
+      go(invalid.section + 1);
+      return;
+    }
+    const name = revision ? "revision.txt" : "planning.txt";
+    const caption = revision ? t("Request changes", "Вернуть на доработку") :
+      t("Ask the lead for a plan", "Запросить план у руководителя");
+    ask(caption, revision ?
+      t("The request includes this entire draft and your feedback. Keep the file private.",
+        "Запрос включает весь черновик и ваши замечания. Храните файл в закрытой папке.") :
+      t("The lead will receive the name, goal, member labels and your notes. Template tasks stay here.",
+        "В запрос войдут название, цель, состав команды и ваши пожелания. Задачи из шаблона останутся здесь."),
+      t("Download request ↓", "Скачать запрос ↓"), () => {
+        saveFile(preview.textContent, "text/plain;charset=utf-8", name);
+        $("notice").textContent = t("Give the request to your lead, then import the JSON reply.",
+          "Передайте запрос руководителю и загрузите полученный JSON.");
+      });
+    $("confirm").className = "wide";
+    const box = $("choice");
+    el(box, "p", data.goal, "lead-goal");
+    const field = label(box, revision ? t("What should change?", "Что нужно изменить?") :
+      t("Constraints or priorities (optional)", "Ограничения и приоритеты (необязательно)"), "feedback");
+    const input = el(field, "textarea");
+    input.id = "feedback";
+    input.maxLength = 2000;
+    input.required = revision;
+    input.rows = 3;
+    input.placeholder = t("For example, split verification into a separate phase.",
+      "Например, вынести проверку в отдельный этап.");
+    const details = el(box, "details");
+    el(details, "summary", t("Read the full request", "Посмотреть запрос целиком"));
+    const preview = el(details, "pre");
+    preview.id = "brief";
+    input.oninput = () => {
+      const feedback = input.value.trim();
+      $("accept").disabled = revision && !feedback;
+      preview.textContent = $("accept").disabled ? t("Enter your feedback first.", "Добавьте замечания.") :
+        leadBrief(data, feedback, revision, language);
+    };
+    input.oninput();
+    el(box, "p", t("Share the text with a Zerus lead or use the kit’s planning operator. Import the JSON reply to compare. Downloading sends nothing.",
+      "Передайте текст руководителю в Zerus или используйте утилиту planner.py из комплекта. Загрузите JSON ответа для сравнения. Мастер сам ничего не отправляет."), "hint");
+    input.focus();
+  }
+  function pasteDialog() {
+    ask(t("Paste a proposal", "Вставить предложение"),
+      t("Paste the complete JSON reply. You can compare it before replacing your draft.",
+        "Вставьте ответ целиком в формате JSON. Можно сравнить планы до замены черновика."),
+      t("Compare", "Сравнить"), () => showProposal(proposal, true));
+    $("confirm").className = "wide";
+    const field = label($("choice"), t("Lead’s reply", "Ответ руководителя"), "reply");
+    const input = el(field, "textarea");
+    input.id = "reply";
+    input.rows = 7;
+    const hint = el(field, "small");
+    hint.setAttribute("role", "status");
+    let proposal;
+    input.oninput = () => {
+      proposal = null;
+      try {
+        require(input.value.length <= limit && bytes(input.value) <= limit);
+        proposal = decode(input.value);
+      } catch {
+        // Keep the text available for correction. Never evaluate a response.
+      }
+      $("accept").disabled = !proposal;
+      hint.textContent = !input.value ? t("Up to 64 KiB", "До 64 КиБ") : proposal ?
+        t("Ready to compare", "Готово к сравнению") :
+        t("Check the plan and its size. Paste JSON only, without formatting.",
+          "Проверьте поля и размер плана. Нужен только JSON без разметки.");
+    };
+    input.oninput();
+    input.focus();
+  }
+  function showProposal(plan, pasted) {
+    const changes = planChanges(data, plan, language);
+    const info = [plan.name, plan.members.length + t(" members", " уч."), tasks(plan).length + t(" tasks", " зад.")];
+    ask(t("Compare plans", "Сравнить планы"), info.join("  /  ") + ". " +
+      t("Members and tasks are compared by number. Opening replaces the draft in this tab.",
+        "Участники и задачи сравниваются по номерам. При открытии черновик в этой вкладке будет заменён."),
+      t("Open for review", "Открыть для проверки"), () => {
+        usePlan(plan, null, 3);
+        dirty = pasted;
+      });
+    $("confirm").className = "wide";
+    const box = $("choice");
+    if (!changes.length) {
+      el(box, "p", t("No changes to this draft.", "Черновик не изменился."));
+      return;
+    }
+    const cost = p => issues(p).length ? "—" : onePass(p).operations;
+    const warnings = changes.filter(change => change.warning).length;
+    const chip = el(box, "div", undefined, "lead-stats");
+    el(chip, "span", t("Changes  ", "Изменений  ") + changes.length);
+    if (warnings) el(chip, "span", t("Check closely  ", "Обратите внимание  ") + warnings, "warn");
+    el(chip, "span", t("Operations  ", "Операций  ") + cost(data) + " → " + cost(plan));
+    const list = el(box, "div", undefined, "diff-list");
+    list.tabIndex = 0;
+    list.setAttribute("role", "region");
+    list.setAttribute("aria-label", t("Plan changes", "Изменения плана"));
+    for (const change of changes) {
+      const item = el(list, "section");
+      el(item, "strong", change.label);
+      if (change.warning) el(item, "span", t("Check closely", "Обратите внимание"), "warn");
+      const pair = el(item, "div", undefined, "diff-pair");
+      for (const [title, text] of [[t("Current draft", "Сейчас"), change.before],
+                                    [t("Proposal", "Предложение"), change.after]]) {
+        const col = el(pair, "div");
+        el(col, "small", title);
+        el(col, "p", text);
+      }
+    }
+  }
   async function loadFile() {
     const file = $("importFile").files[0];
     $("importFile").value = "";
     if (!file) return;
     $("import").disabled = true;
+    const before = JSON.stringify(data);
     try {
       require(file.size > 0 && file.size <= limit);
       const raw = await file.slice(0, limit + 1).arrayBuffer();
       require(raw.byteLength === file.size);
       const plan = decode(new TextDecoder("utf-8", {fatal:true, ignoreBOM:true}).decode(raw));
-      const info = [plan.name, plan.members.length + t(" members", " уч."), tasks(plan).length + t(" tasks", " зад.")];
-      ask(t("Open this proposal?", "Открыть предложение?"), info.join("  /  ") + ". " +
-        t("It will replace the current draft. Review each instruction before use.",
-          "Оно заменит текущий черновик. Перед использованием проверьте каждую инструкцию."),
-        t("Open for review", "Открыть для проверки"), () => usePlan(plan, null, 3));
+      if (before !== JSON.stringify(data) || $("confirm").open) {
+        alertUser(t("Your draft changed. Choose the file again to compare.",
+          "Черновик изменился. Заново выберите файл для сравнения."));
+        return;
+      }
+      showProposal(plan, false);
     } catch {
       alertUser(t("Could not import. Choose a valid whitewh.team/1 JSON file up to 64 KiB. Your draft is unchanged.",
         "Не удалось загрузить файл. Выберите корректный JSON в формате whitewh.team/1 до 64 КиБ. Черновик сохранён без изменений."));

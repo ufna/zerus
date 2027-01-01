@@ -171,6 +171,26 @@ dialog { width: min(430px, 94vw); color: var(--text) }
 dialog::backdrop { background: #040810bf }
 dialog p { white-space: pre-line; font-size: 14px; margin-top: 12px }
 dialog .actions { justify-content: end; margin-top: 22px; flex-wrap: wrap }
+.lead-actions, .lead-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px }
+.lead-actions #lead { color: var(--blue); background: #192a41; border-color: #38577f }
+.lead-actions #lead:hover { background: #243d5c }
+dialog.wide { width: min(736px,94vw); max-height: 92dvh; padding: clamp(14px,3vw,24px) }
+dialog.wide .actions { margin-top: 16px }
+dialog.wide .lead-goal { background: var(--well); border-radius: 8px; padding: 12px; color: var(--mint) }
+dialog.wide textarea { field-sizing: fixed }
+#reply { font-family: monospace; font-size: 13px }
+#choice .field small { grid-column: 1/-1 }
+.lead-stats { font-size: 13px; font-variant-numeric: tabular-nums }
+.lead-stats span { background: var(--well); padding: 5px 8px; border-radius: 6px }
+.diff-list { max-height: 48dvh; overflow-y: auto; margin: 12px -4px 0; padding: 0 4px }
+.diff-list:focus-visible { outline: 2px solid var(--mint) }
+.diff-list section { border-top: 1px solid var(--line); padding-block: 13px 3px }
+.diff-list .warn { margin-left: 8px; font-size: 12px }
+.diff-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 9px 0 }
+.diff-pair > div { background: var(--well); padding: 11px; border-radius: 8px; min-width: 0 }
+.diff-pair > div + div { background: #172f30 }
+.diff-pair > div + div small { color: var(--mint) }
+.diff-pair p { margin-top: 5px; font-size: 13px; white-space: pre-wrap; unicode-bidi: plaintext }
 @media (max-width: 930px) {
   #stage { grid-template-columns: minmax(0, 1fr) 260px; gap: 14px }
   #stage.plan { grid-template-columns: 240px minmax(0, 1fr) }
@@ -196,6 +216,8 @@ dialog .actions { justify-content: end; margin-top: 22px; flex-wrap: wrap }
   .order, .instructions { margin: 0 }
 }
 @media (max-width: 550px) {
+  .diff-pair { grid-template-columns: minmax(0, 1fr) }
+  .lead-actions button { width: 100% }
   header .actions { width: 100%; justify-content: space-between }
   #steps { gap: 2px }
   #steps button { flex-direction: column; padding: 7px 2px; gap: 5px; font-size: 12px }
