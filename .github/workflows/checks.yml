@@ -133,7 +133,7 @@ jobs:
           persist-credentials: false
       - name: macOS test dependencies
         run: brew install tmux python
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -239,7 +239,7 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install tmux python
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Rust cache identity
@@ -368,7 +368,7 @@ jobs:
         with:
           ref: ${{ needs.source.outputs.commit }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
@@ -1351,7 +1351,7 @@ jobs:
       - name: Tauri clippy
         if: ${{ !cancelled() }}
         run: bash scripts/ci/client-native.sh windows tauri-clippy
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !cancelled() }}
         with:
           node-version: '24'
@@ -1428,7 +1428,7 @@ jobs:
           bash scripts/ci/install-tmux.sh "$RUNNER_TEMP/tmux"
           echo "$RUNNER_TEMP/tmux/bin" >> "$GITHUB_PATH"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Rust cache identity
@@ -1521,7 +1521,7 @@ jobs:
           persist-credentials: false
       - name: macOS test dependencies
         run: brew install tmux python
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Admit the completed producer identity before artifact lookup
@@ -1599,7 +1599,7 @@ jobs:
           persist-credentials: false
       - name: macOS test dependencies
         run: brew install tmux python
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - name: Admit the completed producer identity before artifact lookup
@@ -2135,7 +2135,7 @@ jobs:
           python scripts/ci/outside-job.py --custody-only --timeout 900 \
             --log artifacts/test-results/windows-mobile-gateway.log -- \
             python -m unittest discover -s tests -p test_windows_mobile_gateway.py -v </dev/null
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           package-manager-cache: false
