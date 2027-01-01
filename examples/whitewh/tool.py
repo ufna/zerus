@@ -1,0 +1,316 @@
+"""One reviewed desktop action on an existing WhiteWh installation."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+# The exported entry point lives beside the manifest. The source copy
+# lives beside console_gate. Neither uses the launcher's working directory.
+HERE = Path(__file__).resolve().parent
+MODULES = HERE / "examples/whitewh"
+sys.path.insert(0, str(MODULES if MODULES.is_dir() else HERE))
+try:
+    import console_gate
+    from console_gate import control, runner, source
+    from control import require
+finally:
+    sys.path.pop(0)
+
+
+def _path(value):
+    require(type(value) is str and len(value.encode()) <= 4096, "invalid_path")
+    return control.canonical(value)
+
+
+def _arguments(request):
+    require(type(request) is dict and set(request) == {
+        "version", "registry", "provider", "generation", "digest", "operation", "values", "expect"}
+        and type(request["version"]) is int and request["version"] == 1
+        and type(request["generation"]) is str and re.fullmatch("[0-9a-f]{32}", request["generation"])
+        and runner._hex(request["digest"]) and (request["expect"] is None or runner._hex(request["expect"])),
+        "invalid_request")
+    provider = request["provider"]
+    key = None
+    if provider != source.DEFAULT_PACKAGE:
+        key = provider.removeprefix(source.DEFAULT_PACKAGE + "-")
+        require(source.desktop_package(key) == provider, "wrong_kit_or_program")
+    action, values = request["operation"], request["values"]
+    descriptor = json.loads((HERE / "tool.json").read_bytes())
+    spec = next(a for a in descriptor["actions"] if a["id"] == action)
+    require(type(values) is dict and set(values) == {f["id"] for f in spec["fields"]}, "invalid_request")
+    args = argparse.Namespace(action=action, registry=_path(request["registry"]), program=request["digest"],
+                              desktop_key=key, expect=request["expect"], repo=None, head=None, recipe=None,
+                              policy=None, branch=None, recheck=False, stage="land" if action == "cancel" else None,
+                              task=None, attempt=None)
+    for field in spec["fields"]:
+        name, kind = field["id"], field["kind"]
+        value = values[name]
+        if kind == "toggle":
+            require(type(value) is bool, "invalid_request")
+        elif kind in ("file", "folder"):
+            if value is None and field["optional"]:
+                continue
+            value = _path(value)
+            require(value.is_dir() if kind == "folder" else value.is_file(), "invalid_path")
+        else:
+            require(type(value) is str and len(value) <= 240 and value.isprintable()
+                    and value.strip() == value and (field["optional"] or value)
+                    and (kind == "text" or value in field["choices"]), "invalid_request")
+            if name in ("task", "attempt"):
+                require(re.fullmatch("[1-9][0-9]?", value), "need_attempt")
+                value = int(value)
+        setattr(args, name, value)
+    return args
+
+
+def _stage(summary):
+    action = summary.get("stage", summary["action"])
+    if action == "attach":
+        return "Attach tools"
+    if action == "recover-attach":
+        return "Recover attachment"
+    return f"{action.capitalize()} for task #{summary['task']}, attempt {summary['attempt']}"
+
+
+def _build(rows, scope):
+    steps = scope["steps"]
+    seconds = sum(s["seconds"] for s in steps)
+    rows["Build"] = f"Full, fresh snapshot with {len(steps)-1} suites. Up to {seconds} seconds including retries."
+    rows["Recipe SHA-256"] = scope["recipeSha256"]
+    if scope.get("recheck"):
+        rows["Release quarantine on pass"] = ", ".join(sorted(scope["quarantine"]))
+    for index, step in enumerate(steps):
+        label = "Build step" if not index else f"Suite {index}"
+        rows[label] = (f"{step['name']} / {step['tool']} / {step['seconds']} s / "
+                       f"{step['memoryMiB']} MiB / retries {step['retries']}")
+
+
+def _policy(rows, check):
+    rows["Policy SHA-256"] = check["policySha256"]
+    rows["Committed script"] = check["script"]
+    rows["Limits"] = f"{check['seconds']} seconds / {check['memoryMiB']} MiB"
+    rows["Exit decisions"] = ", ".join(f"{n} {v}" for n, v in sorted(check["exits"].items(), key=lambda p: int(p[0])))
+    rows["Required stdout SHA-256"] = check["stdoutSha256"]
+
+
+def _review(args, summary, proposal):
+    """Project reviewed facts only. Raw scopes contain private gate and journal identifiers."""
+    rows = {"Action": _stage(summary), "Team": summary.get("package", source.DEFAULT_PACKAGE),
+            "Program SHA-256": summary["program"], "Installation": summary["installation"],
+            "Approval expires": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(summary["expires"]))}
+    if args.action in ("attach", "recover-attach"):
+        rows["Attachment attempt"] = str(summary["attachmentAttempt"])
+        if args.action == "attach":
+            rows["Effect"] = "Enable measured stages on this installation. Each action needs its own review."
+        else:
+            rows["Recorded outcome"] = "Unknown"
+            rows["Effect"] = "Look up the original attachment without resending. A new request needs a separate review."
+    if args.repo:
+        rows["Git checkout"] = str(args.repo)
+        rows["Commit"] = summary["commit"]
+        if args.recipe:
+            rows["Recipe"] = str(args.recipe)
+        if args.policy:
+            rows["Policy"] = str(args.policy)
+    scope = proposal.get("scope", {})
+    if args.action == "build":
+        _build(rows, scope)
+    elif args.action == "command":
+        _policy(rows, scope["check"])
+    elif args.action == "land":
+        rows["Effect"] = "Update only the local branch. Nothing is pushed."
+        if args.policy:
+            _policy(rows, scope["landCheck"])
+        else:
+            rows["Pre-update check"] = "None"
+    elif args.action in ("recover", "cancel"):
+        rows["Recorded outcome"] = summary["outcome"]
+        if args.action == "cancel":
+            rows["Effect"] = "Return this candidate for correction. Git stays unchanged."
+        elif args.stage != "land" and summary["outcome"] == "unknown":
+            rows["Effect"] = "Look up the original notification without resending."
+        else:
+            rows["Effect"] = "Report the saved result without running project code or updating Git."
+        if "source" in scope:
+            rows["Evidence SHA-256"] = summary["evidenceSha256"]
+            if args.stage == "command":
+                rows["Decision"] = proposal["receipt"]["decision"]
+                rows["Policy SHA-256"] = scope["check"]["policySha256"]
+            else:
+                rows["Verdict"] = summary["verdict"]
+                rows["Recipe SHA-256"] = scope["recipeSha256"]
+                rows["Notification attempt"] = str(summary["notificationAttempt"] + int(summary["outcome"] == "refused"))
+    if "source" in scope:
+        rows["Repository ID"] = scope["source"]["repository"]
+        rows["Commit"] = scope["source"]["head"]
+    if "build" in scope:
+        proof = scope["build"]
+        rows["Repository ID"] = proof["repository"]
+        rows["Commit"] = proof["head"]
+        rows["Recipe SHA-256"] = proof["recipeSha256"]
+        rows["Build evidence SHA-256"] = proof["evidenceSha256"]
+        if "branch" in scope:
+            rows["Local branch"] = scope["branch"]
+            rows["Previous commit"] = scope["old"]
+    if "actionSha256" in summary:
+        rows["Action SHA-256"] = summary["actionSha256"]
+    result = [dict(label=k, value=v) for k, v in rows.items()]
+    require(len(result) <= 24 and all(0 < len(s) <= n and s.isprintable() and s.strip() == s
+            for row in result for s, n in ((row["label"], 80), (row["value"], 2048)))
+            and len(json.dumps(result, ensure_ascii=False).encode()) <= 6000, "review_too_large")
+    return result
+
+
+def _status(summary, saved):
+    stage, state = summary["stage"], summary["outcome"]
+    parts = [_stage(summary), state]
+    if stage == "build" and "verdict" in summary:
+        parts += [summary["verdict"], summary["commit"], f"notification {summary['notificationAttempt']}"]
+        if summary.get("missingNotification"):
+            parts.append("Missing notification record. Do not retry.")
+    if stage == "command" and "receipt" in saved:
+        parts += [saved["receipt"]["decision"], saved["scope"]["source"]["head"]]
+    if stage == "land":
+        if summary.get("branch"):
+            parts += [summary["branch"], summary["head"]]
+        if state == "unknown":
+            parts.append("Inspect Git history. Do not repeat this update.")
+    if summary.get("evidenceSha256"):
+        parts.append("evidence " + summary["evidenceSha256"])
+    if stage != "land" and state == "unknown":
+        parts.append("Use Recover result to look up this notification.")
+    if state == "unconfirmed" and "receipt" not in saved:
+        parts.append("Reserved without a saved measurement. Do not repeat this attempt.")
+    return dict(status="unknown" if state == "unknown" else "done", message=" / ".join(parts))
+
+
+def _outcome(summary, result):
+    stage, state = _stage(summary), result["status"]
+    if state == "applied":
+        if summary["action"] in ("attach", "recover-attach"):
+            return dict(status="done", message="Tools attached to this team. Review each measured action separately.")
+        receipt = result.get("receipt", {})
+        decision = result.get("decision") or receipt.get("verdict") or receipt["decision"]
+        return dict(status="done", message=f"{stage} / {decision}. Result recorded by the team.")
+    if state == "held":
+        return dict(status="done", message=f"{stage} held by the check. The local branch was not updated.")
+    if state in ("refused", "stale"):
+        if summary["action"] == "recover-attach" and state == "refused":
+            return dict(status="refused", message="The original attachment did not take effect. "
+                        "Review Attach tools separately to enable measured stages.")
+        if "decision" in result:
+            stage += " / " + result["decision"]
+        return dict(status="refused", message=f"{stage} / notification {state}. Inspect the original outcome.")
+    return _unknown(summary)
+
+
+def _unknown(summary):
+    if summary["action"] in ("attach", "recover-attach"):
+        return dict(status="unknown", message="Attachment could not be confirmed. "
+                    "Use Recover attachment to look up the original request.")
+    return dict(status="unknown", message=f"{_stage(summary)} could not be confirmed. "
+                "Check the original outcome before continuing. Never repeat an uncertain Git update.")
+
+
+def handle(request):
+    args = _arguments(request)
+    applying = None
+    try:
+        with console_gate.installed_proposal(args, generation=request["generation"]) as (host, plan):
+            summary, proposal, execute = plan
+            if args.action == "status":
+                return _status(summary, proposal)
+            rows = _review(args, summary, proposal)
+            digest = runner._digest([dict(request, expect=None), summary, rows])
+            if args.expect is None:
+                review = dict(status="review", scopeSha256=digest, review=rows)
+                if args.action == "recover-attach":
+                    # The pinned guest lookup can never admit a fresh input.
+                    review["lookupOnly"] = True
+                elif console_gate.unapplied(host, args.action, proposal):
+                    review["unapplied"] = True
+                return review
+            require(args.expect == digest, "changed_proposal")
+            applying = summary
+            try:
+                result = execute()
+            except (Exception, KeyboardInterrupt) as error:
+                if console_gate.unapplied(host, args.action, proposal):
+                    return _refusal(error, "The action failed before reservation. Check the inputs and review again.")
+                return _unknown(summary)
+            return _outcome(summary, result)
+    except (Exception, KeyboardInterrupt):
+        # A failed reply or journal close can follow an irreversible action.
+        if applying is None:
+            raise
+        return _unknown(applying)
+
+
+MESSAGES = {
+    "busy": "The team journal is busy. Wait for the current operation to finish, then review again.",
+    "unsupported": "This kit cannot read the desktop registry. Connect a compatible kit version.",
+    "sandbox_unavailable": "The local sandbox check failed. Verify the system tools and review the action again.",
+    "changed_proposal": "The proposal changed. Review the current inputs and attempt.",
+    "already_reserved": "This attempt is already reserved. Check status and inspect the original result.",
+    "wrong_kit_or_program": "Select the matching WhiteWh Teams kit for this installation.",
+    "stale": "The selected team is unavailable or has changed. Check the active installation.",
+    "different_gate": "Open Workflow and check which stage is waiting for you.",
+    "inactive_gate": "No active stage is waiting for this action.",
+    "attach_to_this_team_first": "Attach tools to this installation before approving a measured stage.",
+    "await_checkpoint": "Wait for the desktop to initialize this team, then review Attach tools again.",
+    "already_attached": "Tools are already attached to this team.",
+    "recover_attachment": "An attachment is unresolved. Use Recover attachment to look up its original request.",
+    "no_attachment": "No interrupted attachment is waiting for recovery on this team.",
+    "attachment_exhausted": "The attachment attempt limit has been reached. Inspect this team’s journal.",
+    "unresolved_input": "An earlier input is unresolved. Inspect its outcome before attaching tools.",
+    "changed_notification": "The original request could not be verified. Inspect the team journal before proceeding.",
+    "need_attempt": "Enter a task number from 1 to 64 and an attempt number from 1 to 10.",
+    "no_attempt": "Check the task number, stage and attempt on this team.",
+    "no_saved_result": "No recoverable result. Check status for the original attempt.",
+    "missing_notification": "Missing notification record. Inspect the original attempt. Do not retry.",
+    "no_landing_outcome": "Only a confirmed or cancelled Land result can be reported.",
+    "not_cancellable": "This Land attempt cannot be cancelled. Check status before continuing.",
+    "suite_quarantined": "A suite is quarantined. Fix the issue and review a recheck on a new Build attempt.",
+    "nothing_quarantined": "No selected suite needs a quarantine recheck. Clear the recheck option.",
+    "missing_head": "Use a full lowercase commit ID or leave it blank for HEAD.",
+    "changed_head": "The selected commit must match the checkout HEAD. Review the current commit.",
+    "invalid_ref": "Select an existing local branch with its full refs/heads/ name.",
+    "branch_checked_out": "The target branch is checked out. Choose a separate local branch.",
+    "different_commit": "The commit must match the measured Build.",
+    "wrong_repository_or_tip": "Check the measured repository and the current tip of the local branch.",
+    "need_rebased_candidate": "The measured commit must be a direct child of the target branch tip.",
+    "invalid_recipe": "Check the version and steps in the selected build recipe.",
+    "external_recipe_required": "Choose a build recipe outside the repository and team installation.",
+    "invalid_land_policy": "Check the script, limits, output digest and exit map in the selected policy.",
+    "private_directory": "Keep the policy in a private folder outside checkouts.",
+    "private_file": "Choose a policy readable only by your account.",
+    "macos_requires_uncached_full_build": "On macOS, choose a recipe without caches, units or asset packs.",
+    "unsupported_macos_step": "On macOS, choose an isolated Python step or a single C source file.",
+    "review_too_large": "The full review does not fit. Use the installed console to inspect this proposal.",
+}
+
+
+def _refusal(error, fallback):
+    # Never disclose paths, tickets, stderr or arbitrary diagnostics.
+    code = "busy" if isinstance(error, BlockingIOError) else str(error)
+    return dict(status="refused", message=MESSAGES.get(code, fallback))
+
+
+def response(raw):
+    try:
+        require(len(raw) <= 65536, "invalid_request")
+        reply = handle(json.loads(raw.decode("utf-8"), object_pairs_hook=runner._unique))
+        require("message" not in reply or (len(reply["message"]) <= 480 and reply["message"].isprintable()),
+                "invalid_reply")
+    except (Exception, KeyboardInterrupt) as error:
+        return _refusal(error, "Unable to review this action. Check the team, stage and selected inputs.")
+    return reply
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    print(json.dumps(response(sys.stdin.buffer.read(65537)), separators=(",", ":"), ensure_ascii=True))

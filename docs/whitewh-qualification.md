@@ -69,7 +69,9 @@ nothing. An appended draft must require a new decision.
 
 Choose the `desktop` pipeline for a manual build decision.
 For a measured `release` on Linux or macOS, [attach the kit](../examples/whitewh/console.md#use-tools-with-an-installed-team)
-to the same desktop team. Linux also supports a source operator that verifies evidence
+to the same desktop team through **Companion tools**. Select the extracted
+`SHA256SUMS` and check its digest before trusting it. A team installed from
+a different program may need its own compatible kit. Linux also supports a source operator that verifies evidence
 and delivers it through [trusted input](provider-sessions.md#display-and-trusted-input).
 The isolated build below exercises that interface using a fixed program in a
 disposable Git checkout. It makes no claim about the worker's project.
@@ -217,6 +219,18 @@ python3 -B tests/test_whitewh_provider.py -v
 python3 -B tests/test_whitewh_recovery.py -v
 python3 -B tests/test_whitewh_resume_desktop.py -v
 ```
+
+On a development checkout with Bubblewrap on Linux or Apple developer
+tools on macOS, exercise the native controller and a private registry.
+
+```sh
+cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib installed_companion_round_trip -- --ignored --nocapture
+```
+
+The test drives two named teams through staged tool code. It scripts the
+pickers, approvals and owner responses. It uses real worker processes,
+a compiler and a private Git branch. It cancels the first measurement,
+checks the latest record after disable and verifies removal.
 
 The [provider tests](../examples/whitewh/test_whitewh.py) check local
 decisions and failure handling with a simulated operator. The

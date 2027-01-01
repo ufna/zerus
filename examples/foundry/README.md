@@ -10,6 +10,50 @@ Run the local contract tests from the repository root with
 `python3 -B -m unittest discover -s examples/foundry -v`. The fake operator
 needs no Zerus installation, accounts or network.
 
+## Use the desktop companion
+
+From a reviewed checkout, export a fresh directory with
+`python3 -IB examples/foundry/export_kit.py "$HOME/foundry-kit"`.
+Keep the directory intact. The exporter prints the SHA-256 of its
+`SHA256SUMS` file for the native trust dialog.
+
+1. Follow [Install a session provider](../../docs/provider-sdk.md#install-a-session-provider)
+   using the exported `foundry.py`. Check the five sessions in order.
+   The lead, worker A, worker B and the reviewer start with the batch.
+   Worker C starts only after build verification. Use disposable sessions.
+2. Open Foundry. Under **Companion tools** choose **Connect kit…** and select
+   the exported `SHA256SUMS`. Verify the displayed tool digest. Only connect
+   a kit you trust to run with your computer account permissions.
+3. Use **Change addition** with `1 7`, then **Start batch**. **Check batch**
+   reads the accepted job count, inventory and any recorded evidence digest.
+   The desktop drives the sessions.
+4. After job 15, independently verify a successful build for this batch.
+   Choose **Record verified build** and select your evidence file, a nonempty
+   regular file of up to 16 MiB. Check the batch, path and SHA-256 before
+   confirming. This records your attestation and lets the batch resume.
+   The tool hashes the file. You are responsible for checking the build.
+5. If delivery is uncertain, use **Check batch**. For a pending verification,
+   select **Recover confirmation**. Check the original evidence digest and
+   attempt, then approve the outcome lookup. Foundry saves the digest and
+   notification identity privately during confirmation. Recovery uses these
+   records even if the evidence file has moved. If the lookup itself is
+   interrupted, review **Recover confirmation** again. Each lookup checks
+   the original request without resubmitting the build confirmation.
+
+If the batch already recorded the evidence, recovery settles the original
+request and the remaining jobs can proceed. If the worker confirms it never
+recorded that input, the batch stays at job 15. Use **Record verified build**
+for a fresh review. Foundry allows up to four attempts for the same proposal,
+advancing only after a confirmed refusal. If the original record cannot be
+verified, inspect the operator journal before continuing.
+
+The Linux sandbox test uses a disposable installation and scripted agents.
+Run it from the repository root with Bubblewrap installed.
+
+```sh
+ZERUS_LAB_BWRAP=1 python3 -B -m unittest -v -k foundry scripts.extensions.provider_lab.test_session_desktop
+```
+
 ## Import a project into a private draft
 
 Run the [migration test](../../tests/test_provider_migration.py) from the

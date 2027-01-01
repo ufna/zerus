@@ -27,7 +27,8 @@ def answer(text):
 
 
 class Operator:
-    def __init__(self):
+    def __init__(self, targets=None):
+        self.targets = TARGETS if targets is None else targets
         self.requests = {}
         self.receipts = {}
         self.started = []
@@ -37,7 +38,7 @@ class Operator:
     def __call__(self, request):
         self.calls.append(request["op"])
         if request["op"] == "targets":
-            return {"targets": TARGETS}
+            return {"targets": self.targets}
         if request["op"] == "receipt":
             body = request["request"]
             if body["id"] not in self.requests:
@@ -249,6 +250,22 @@ class FoundryTests(unittest.TestCase):
         page = foundry.view(self.path, PAGE)
         self.assertEqual(page["graph"][-1], {"id": "job-30", "label": "Job 30", "after": ["job-29"]})
         self.assertEqual([a["id"] for a in page["actions"]], ["prev"])
+
+    def test_individual_desktop_targets_are_distinct_and_used_once(self):
+        self.port = Operator([f"{i:032x}" for i in range(1, 6)])
+        self.begin()
+        gate = self.until("build")
+        self.assertEqual(self.port.started, self.port.targets[:4])
+        notice = {"request": uuid.uuid4().hex, "value": gate["ticket"] + " " + "f" * 64}
+        self.assertEqual(foundry.notify(self.path, notice)["status"], "applied")
+        self.assertEqual(self.until("done")["total"], 171)
+        self.assertEqual(self.port.started, self.port.targets)
+
+    def test_repeated_desktop_target_blocks_before_launch(self):
+        self.port = Operator([f"{i:032x}" for i in (1, 2, 3, 4, 2)])
+        self.begin()
+        self.assertEqual(self.step()["status"], "blocked")
+        self.assertEqual(self.port.calls, ["targets"])
 
     def test_complete_run_with_operator_build_gate(self):
         self.begin()

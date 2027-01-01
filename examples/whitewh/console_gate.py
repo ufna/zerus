@@ -362,10 +362,10 @@ def _installed_receipt(args, host, pin, binding, program):
             row = integration.decline(host, ticket)
             control.require(row["status"] == "cancelled" and row["scopeSha256"] == expected, "changed_outcome")
             return integration.deliver(host, ticket)
-        return summary, decline
+        return summary, dict(scope=dict(build=proof)), decline
     if action == "status":
         control.require(args.expect is None, "status_only")
-        return summary, None
+        return summary, saved, None
     if action == "cancel":
         control.require(stage == "land" and state in ("checking", "held", "queued"), "not_cancellable")
         def finish():
@@ -383,22 +383,123 @@ def _installed_receipt(args, host, pin, binding, program):
             if stage == "build":
                 return runner.recover(host, ticket, reviewed=saved)
             return command_stage.recover(host, ticket)
-    return summary, finish
+    return summary, saved, finish
+
+
+def _attachment_ids(binding):
+    return [(binding if i == 0 else _digest([binding, i]))[:32] for i in range(4)]
 
 
 def _attach(host, binding):
     # A worker can die before saving the decision. Only the operator's
     # terminal refusal permits a different request for this same binding.
-    for i in range(4):
-        request = (binding if i == 0 else _digest([binding, i]))[:32]
+    for request in _attachment_ids(binding):
         reply = host.notify(request, "tools " + binding)
         if reply["status"] != "refused":
             return reply
     return reply
 
 
-def _installed_review(args, host):
-    """The CLI never asks the user to copy a raw result ticket."""
+def _desktop_attachment(host, program, pin, binding, action):
+    """Under the journal lease, select one new admission or one exact outcome lookup."""
+    lookup = action == "recover-attach"
+    value = "tools " + binding
+    expected = control.digest(value.encode())
+    guest = None
+    last = host.db.execute("""SELECT action,request,input_digest,generation,outcome
+                              FROM control ORDER BY seq DESC LIMIT 1""").fetchone()
+    for attempt, request in enumerate(_attachment_ids(binding), 1):
+        note = host._has("notifications") and host.db.execute(
+            "SELECT * FROM notifications WHERE request=?", (request,)).fetchone()
+        if not note:
+            control.require(not lookup, "no_attachment")
+            control.require(not host.unsettled(), "unresolved_input")
+            control.require(last and (last["action"], last["outcome"]) != ("notify", "unknown"),
+                            "changed_notification")
+            # The guest can only prove a missing decision after its first checkpoint.
+            # Let the desktop initialize it. The tool must never drive a tick.
+            try:
+                attention.stamp(host.state_dir / "checkpoint.initialized", private=False)
+                with attention.snapshot(host.state_dir / "checkpoint") as db:
+                    team = source.checked_team(db, program)
+                    control.require(not team.get("local_tools"), "already_attached")
+            except FileNotFoundError:
+                raise control.Refused("await_checkpoint") from None
+            break
+        control.require(note["activation"] == host.generation and note["digest"] == expected,
+                        "changed_notification")
+        if note["status"] == "refused":
+            continue
+        control.require(note["status"] != "applied", "already_attached")
+        control.require(note["status"] == "unknown", "changed_notification")
+        control.require(lookup, "recover_attachment")
+        # An unsettled input blocks other admissions. Check the original audit
+        # decision and bind the guest ID privately to this exact confirmation.
+        control.require(last and tuple(last) == ("notify", request, expected, host.generation, "unknown"),
+                        "changed_notification")
+        guest = note["guest"]
+        source.validate_ticket(guest)
+        break
+    else:
+        raise control.Refused("attachment_exhausted")
+    proposal = dict(binding=binding, request=request, guest=guest)
+    summary = dict(pin, action=action, attachmentAttempt=attempt, actionSha256=_digest(proposal))
+
+    def execute():
+        # When recovering, the SDK requires this same guest in its transaction.
+        # It can only look up this input, even if its journal entry disappears.
+        if lookup:
+            return host.notify(request, value, lookup_guest=guest)
+        return host.notify(request, value)
+    return summary, proposal, execute
+
+
+def _unused(host, action, ticket):
+    """Caller holds the journal lease. A partial reservation still consumes the attempt."""
+    if action == "command":
+        return command_stage._result(host.db, ticket)["status"] == "missing"
+    if action == "build":
+        return (not runner._row(host.db, ticket) and not source._row(host.db, ticket)
+                and not (host._has("whitewh_receipts") and host.db.execute(
+                    "SELECT 1 FROM whitewh_receipts WHERE ticket=?", (ticket,)).fetchone()))
+    return (action == "land" and integration.find(host.db, ticket)["status"] == "absent"
+            and not (host._has("whitewh_land_checks") and host.db.execute(
+                "SELECT 1 FROM whitewh_land_checks WHERE ticket=?", (ticket,)).fetchone()))
+
+
+def unapplied(host, action, proposal):
+    """Positive evidence only. A failed lookup or a changed gate proves nothing."""
+    if action not in ("attach", "build", "command", "land"):
+        return False
+    try:
+        if host.db.in_transaction:
+            return False
+        with host._lock(seconds=1):
+            if host.unsettled() or source.session_update.pending(host):
+                return False
+            if action == "attach":
+                request = proposal["request"]
+                if host._has("notifications") and host.db.execute(
+                        "SELECT 1 FROM notifications WHERE request=?", (request,)).fetchone():
+                    return False
+                # Do not infer absence from a missing notification if an
+                # admission survived in the audit. A partial page cannot prove it.
+                decisions = host.control(limit=100)
+                return len(decisions) < 100 and not any(
+                    d["action"] == "notify" and d["request"] == request for d in decisions)
+            scope = proposal["scope"]
+            proof = scope["build"] if action == "land" else scope
+            gate, _ = _pending(host)
+            return (gate["kind"] == action and gate["task"] == proof["task"]
+                    and gate["ordinal"] == proof["attempt"]
+                    and gate["ticket"] == proof["landing" if action == "land" else "ticket"]
+                    and _unused(host, action, proof["ticket"]))
+    except Exception:
+        return False
+
+
+def _installed_review(args, host, *, desktop):
+    """Keep the CLI summary separate from the private proposal used for native review."""
     action = args.action
     control.require(not args.recheck or action == "build", "recheck_requires_build")
     with host._lock(seconds=1):
@@ -414,10 +515,12 @@ def _installed_review(args, host):
         if action in ("status", "recover", "cancel"):
             return _installed_receipt(args, host, pin, binding, program)
         control.require(args.stage is None and args.task is None and args.attempt is None, "unexpected_attempt")
-        if action == "attach":
+        if action == "attach" or (desktop and action == "recover-attach"):
             control.require(not any((args.repo, args.head, args.recipe, args.policy, args.branch)),
                             "unexpected_inputs")
-            return dict(pin, action=action), lambda: _attach(host, binding)
+            if desktop:
+                return _desktop_attachment(host, program, pin, binding, action)
+            return dict(pin, action=action), dict(binding=binding), lambda: _attach(host, binding)
         gate, _ = _pending(host)
         control.require(gate["kind"] == action, "different_gate")
         with attention.snapshot(host.state_dir / "checkpoint") as db:
@@ -431,17 +534,24 @@ def _installed_review(args, host):
                 control.require(len(row) == 1, "missing_measured_build")
                 ticket = row[0][0]
         source.validate_ticket(ticket)
-    control.require(args.repo and args.head and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.head), "missing_head")
+        if desktop:
+            # Never offer to run a reserved attempt again after a lost reply.
+            control.require(_unused(host, action, ticket), "already_reserved")
+    control.require(args.repo, "missing_head")
     for path in (args.repo, args.recipe, args.policy):
         if path is not None:
             control.canonical(str(path))
     control.require(host.root.parent not in (args.repo, *args.repo.parents)
                     and args.repo not in host.root.parents, "external_storage_required")
+    head = args.head
+    if desktop and not head:
+        head = source.git(args.repo, "rev-parse", "--verify", "HEAD").strip().decode("ascii")
+    control.require(head and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head), "missing_head")
     summary = dict(pin, action=action, task=gate["task"], attempt=gate["ordinal"],
-                   repository=str(args.repo), commit=args.head)
+                   repository=str(args.repo), commit=head)
     if action == "build":
         control.require(args.recipe and not args.policy and not args.branch, "need_recipe")
-        job = runner.Job(ticket, args.repo, args.head, args.recipe, full=True, fresh=True, recheck=args.recheck)
+        job = runner.Job(ticket, args.repo, head, args.recipe, full=True, fresh=True, recheck=args.recheck)
         try:
             proposal = runner.plan(host, job)
         except runner.ReviewError as error:
@@ -458,42 +568,51 @@ def _installed_review(args, host):
             return runner.run(host, job, proposal["scopeSha256"])
     elif action == "command":
         control.require(args.policy and not args.recipe and not args.branch, "need_policy")
-        proposal = command_stage.plan(host, ticket, args.repo, args.head, args.policy)
+        proposal = command_stage.plan(host, ticket, args.repo, head, args.policy)
         summary.update(policySha256=proposal["scope"]["check"]["policySha256"],
                        seconds=proposal["scope"]["check"]["seconds"])
         def execute():
-            return command_stage.run(host, ticket, args.repo, args.head, args.policy, proposal["scopeSha256"])
+            return command_stage.run(host, ticket, args.repo, head, args.policy, proposal["scopeSha256"])
     else:
         control.require(action == "land" and args.branch and not args.recipe, "need_local_branch")
         proposal = integration.plan(host, args.repo, ticket, args.branch, land_check=args.policy)
         scope = proposal["scope"]
-        control.require(scope["head"] == args.head and "landing" in scope["build"], "different_commit")
+        control.require(scope["head"] == head and "landing" in scope["build"], "different_commit")
         summary.update(branch=args.branch, old=scope["old"], evidenceSha256=scope["build"]["evidenceSha256"],
                        extraCheck="landCheck" in scope, seconds=scope.get("landCheck", {}).get("seconds", 0),
                        policySha256=scope.get("landCheck", {}).get("policySha256"))
         def execute():
-            result = Gate(host.root, args.repo, args.head, expires, None, branch=args.branch, land_check=args.policy)
+            result = Gate(host.root, args.repo, head, expires, None, branch=args.branch, land_check=args.policy)
             status, decision = result._land(host, ticket, proposal["scopeSha256"])
             return dict(status=status, decision=decision)
-    return dict(summary, actionSha256=proposal["scopeSha256"]), execute
+    return dict(summary, actionSha256=proposal["scopeSha256"]), proposal, execute
 
 
-def installed(args):
-    """The desktop remains the only scheduler. Review an attachment or one exact gate."""
+@contextmanager
+def installed_proposal(args, *, generation=None):
+    """Open one installed journal. Only the returned callback can spend the proposal."""
     control.require(sys.platform in ("linux", "darwin"), "unsupported_host")
     try:
         package = source.DEFAULT_PACKAGE if args.desktop_key is None else source.desktop_package(args.desktop_key)
     except ValueError:
         raise control.Refused("invalid_desktop_key") from None
-    with session_desktop.local_tool(args.registry, package, args.program) as host:
-        summary, execute = _installed_review(args, host)
+    with session_desktop.local_tool(args.registry, package, args.program, generation=generation) as host:
+        proposal = _installed_review(args, host, desktop=generation is not None)
+        if args.expect is not None:
+            host.settle_timeout = 100
+        yield host, proposal
+
+
+def installed(args):
+    """The desktop remains the only scheduler. Review an attachment or one exact gate."""
+    with installed_proposal(args) as (_, plan):
+        summary, _, execute = plan
         digest = _digest(summary)
         if args.action == "status":
             return dict(status=summary["outcome"], scope=summary)
         if args.expect is None:
             return dict(status="review", scope=summary, scopeSha256=digest)
         control.require(args.expect == digest, "changed_proposal")
-        host.settle_timeout = 100
         result = execute()
         answer = dict(action=args.action, scopeSha256=digest, status=result["status"])
         if "decision" in result:

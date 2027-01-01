@@ -10,9 +10,9 @@ on Linux as smoke tests. They do not prove complete coverage.
 The desktop installs one reviewed [provider](whitewh.py). It schedules
 sessions, records their numeric verdicts and owns the plan. The **Test**
 stage records what an agent reports. To require a measured run, add a
-**Build** gate and verify the evidence for that attempt. On Linux you
-can [attach tools](console.md#use-tools-with-an-installed-team) to the
-default or a named desktop installation for Build, Command and Land. Operator steps
+**Build** gate and verify the evidence for that attempt. On Linux and
+macOS, use the desktop or terminal to [attach tools](console.md#use-tools-with-an-installed-team)
+to a default or named installation for Build, Command and Land. Operator steps
 below use the [source operator CLI](control.md) and its [session contract](../../docs/provider-sessions.md).
 The [Linux console](console.md) can attach the app to this same source
 operator through the existing display socket. It supports team controls,
@@ -21,7 +21,7 @@ Land proposal at a time. Source checkout preparation and operator
 configuration still require the kit.
 
 A custom pipeline can also use [Command](command-stage.md) to apply
-the exit code of a reviewed, committed Python script on Linux. No agent
+the exit code of a reviewed, committed Python script on Linux or macOS. No agent
 selects the executable. A custom pipeline allows one gate. The fork's
 general command strings and longer timeouts are outside this subset.
 The [source console](console.md#connect) can surface a missing Build tool for one
@@ -80,7 +80,8 @@ Assemble a direct child containing both accepted blobs, run a measured
 full build, and approve Land for that one head and expected old ID.
 Compare the final ref, attempts and delivery receipts, then disable.
 
-[The installation tests](test_installed_tools.py) use scripted terminals,
+The [installation tests](test_installed_tools.py) and [desktop companion
+tests](test_tool.py) use scripted terminals,
 the real desktop registry and provider process, a compiler and local Git.
 They inject missing replies and contention. They do not launch real
 accounts or drive the graphical interface.

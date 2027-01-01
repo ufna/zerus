@@ -133,8 +133,9 @@ def _private(info, kind):
 
 
 @contextmanager
-def _store(root, create):
+def _store(root, create, *, read_only=False):
     _check(root.is_absolute() and ".." not in root.parts, "store")
+    _check(not (create and read_only), "store")
     if create:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
@@ -146,7 +147,9 @@ def _store(root, create):
         _private(os.fstat(fd), stat.S_ISDIR)
         # One owner through the entire request, including command admission,
         # checkpoint commit and reply. An interrupted helper releases this lock.
-        deadline = time.monotonic() + 2
+        # A companion coordinates this lock with its own journal lease.
+        # Return contention immediately so it can release both and wait.
+        deadline = time.monotonic() + (0 if read_only else 2)
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -168,15 +171,16 @@ def _store(root, create):
                 _private((root / (path.name + suffix)).lstat(), stat.S_ISREG)
             except FileNotFoundError:
                 pass
-        with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=1)) as db:
+        mode = "ro" if read_only else "rw"
+        with closing(sqlite3.connect(path.as_uri() + "?mode=" + mode, uri=True, timeout=0 if read_only else 1)) as db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("PRAGMA secure_delete=ON")
+            db.execute("PRAGMA query_only=ON" if read_only else "PRAGMA secure_delete=ON")
             if new:
                 with db:
                     db.executescript(SCHEMA)
                     views.create_tickets(db)
-            _check(db.execute("PRAGMA user_version").fetchone()[0] == 1, "store")
+            _check(db.execute("PRAGMA user_version").fetchone()[0] == 1, "unsupported" if read_only else "store")
             # A missing ledger could hide an unresolved command. Never let
             # Views initialize a fresh ledger for an existing installation.
             db.execute("SELECT token FROM view_tickets LIMIT 0")

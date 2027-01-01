@@ -28,6 +28,9 @@ else:
     import session_update
 
 
+_ALLOW_NEW = object()
+
+
 def _check(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -39,6 +42,10 @@ class _Closed(RuntimeError):
 
 class UnsupportedSettings(ValueError):
     """The selected owner cannot check one of the requested settings."""
+
+
+class UnsupportedSchema(ValueError):
+    """This operator journal must be opened by its matching desktop."""
 
 
 class _OwnerCliFailure(RuntimeError):
@@ -275,6 +282,25 @@ CONTROL = """CREATE TABLE IF NOT EXISTS control(
  package TEXT, project TEXT, scope_digest TEXT, request TEXT, input_digest TEXT)"""
 
 
+def _check_schema(db):
+    # A companion carries an independent SDK. It must not upgrade the
+    # operator's journal or recreate a missing audit table. Older upgrades
+    # can leave the same columns in a different order.
+    columns = {
+        "installation": "generation digest expires budget targets state program",
+        "owners": "machine alias approval grant_id attempted closed pinned",
+        "effects": ("seq id op body request target slot handle state name origin wire result stamp problem "
+                    "delivery generation program_digest wire_digest result_text"),
+        "control": ("seq stamp action generation parent program_digest version budget expires outcome "
+                    "package project scope_digest request input_digest"),
+    }
+    if db.execute("PRAGMA user_version").fetchone()[0] != 0:
+        raise UnsupportedSchema()
+    for table, names in columns.items():
+        if {row[1] for row in db.execute(f"PRAGMA table_info({table})")} != set(names.split()):
+            raise UnsupportedSchema()
+
+
 def _upgrade_audit(db):
     # Earlier operators never changed generations. No wire digest can be
     # recovered if an earlier remove already erased the envelope.
@@ -452,13 +478,16 @@ class Host(_OwnerCLI):
             host.close()
             raise
 
-    def __init__(self, root, *, cli):
+    def __init__(self, root, *, cli, upgrade=True):
         self.root = Path(root).absolute()
         super().__init__(cli)
         self.db = _open(self.root)
         try:
-            _upgrade_audit(self.db)
-            self.db.execute(CONTROL)
+            if upgrade:
+                _upgrade_audit(self.db)
+                self.db.execute(CONTROL)
+            else:
+                _check_schema(self.db)
             row = self.db.execute("SELECT * FROM installation").fetchone()
             self.generation = row["generation"]
             raw = json.loads(row["targets"])
@@ -771,8 +800,15 @@ class Host(_OwnerCLI):
             with self._worker() as worker:
                 return worker.step(self, [], native=True)
 
-    def notify(self, request, value):
-        """A trusted operator delivers verified input. Never exposed to the UI or guest port."""
+    def notify(self, request, value, *, lookup_guest=_ALLOW_NEW):
+        """Deliver verified input or look up a pinned prior decision.
+
+        An explicit guest ID never authorizes fresh input, even if a row
+        disappears after review. Only trusted operator code uses this port.
+        """
+        lookup = lookup_guest is not _ALLOW_NEW
+        _check(not lookup or isinstance(lookup_guest, str) and re.fullmatch("[0-9a-f]{32}", lookup_guest),
+               "invalid guest")
         _check(isinstance(request, str) and re.fullmatch("[0-9a-f]{32}", request)
                and isinstance(value, str) and value.isprintable() and 0 < len(value.encode()) <= 1024,
                "invalid notification")
@@ -782,11 +818,17 @@ class Host(_OwnerCLI):
                 self.db.execute("BEGIN IMMEDIATE")
                 self._require()
                 _check(not session_update.pending(self), "updating")
-                self.db.execute("""CREATE TABLE IF NOT EXISTS notifications(
-                    request TEXT PRIMARY KEY, activation TEXT, digest TEXT, guest TEXT UNIQUE, status TEXT)""")
-                self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS notifying ON notifications(activation) "
-                                "WHERE status='unknown'")
+                if lookup:
+                    _check(self._has("notifications"), "stale notification")
+                else:
+                    self.db.execute("""CREATE TABLE IF NOT EXISTS notifications(
+                        request TEXT PRIMARY KEY, activation TEXT, digest TEXT, guest TEXT UNIQUE, status TEXT)""")
+                    self.db.execute("CREATE UNIQUE INDEX IF NOT EXISTS notifying ON notifications(activation) "
+                                    "WHERE status='unknown'")
                 prior = self.db.execute("SELECT * FROM notifications WHERE request=?", (request,)).fetchone()
+                if lookup:
+                    _check(prior and prior["guest"] == lookup_guest and prior["activation"] == self.generation,
+                           "stale notification")
                 if prior:
                     _check(prior["digest"] == digest, "conflicting notification")
                     if prior["status"] != "unknown":

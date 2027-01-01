@@ -13,10 +13,10 @@ or writes the built-in Tasks or Teams stores.
    tasks and choose whether to include short review notes. Save the program.
 2. [Install the team](#choose-a-project-and-sessions) in Zerus on Linux or
    macOS. Check the accounts, folders and limits. Open the plan.
-3. For measured builds, command checks or a local branch update,
-   [attach the matching kit](console.md#use-tools-with-an-installed-team)
-   to this installation before approving that phase. For a named team,
-   keep its original desktop key. The desktop continues to schedule the team.
+3. For measured builds, command checks or a local branch update, open
+   **Companion tools** on the active team. [Connect the matching kit and
+   attach tools](console.md#use-tools-with-an-installed-team) before
+   approving that phase. The desktop continues to schedule the team.
 4. Approve the first phase and follow **Needs attention** for decisions.
 
 Already running a source team through the [Linux launcher](launcher.md)?

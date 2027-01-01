@@ -11,12 +11,14 @@ export function ProviderSurface(props: {
   follow?: () => boolean;
   tr: Translate;
   refreshIcon?: JSX.Element;
+  hostControls?: (refresh: () => void) => JSX.Element;
 }) {
   const tr = props.tr;
   const binding = props.binding;
   const operation = props.pageChannel ?? providerOperations(binding.provider);
   const [snapshot, setSnapshot] = createSignal<Awaited<ReturnType<typeof operation.read>>>();
   const [reading, setReading] = createSignal(false);
+  const [refreshRequested, requestRefresh] = createSignal(false);
   let article: HTMLElement | undefined;
   // The binding owns only the inspected ID. Every snapshot gets a fresh
   // picker, draft and command ticket, even after a successful edit.
@@ -66,6 +68,13 @@ export function ProviderSurface(props: {
     onCleanup(() => clearInterval(timer));
   });
   createEffect(on(status, state => { if (state === "applied") void read(); }, { defer: true }));
+  // A host action can finish during a poll. Wait for that read, keep drafts
+  // intact and never clear or retry a guest command to refresh the display.
+  createEffect(() => {
+    if (!refreshRequested() || busy()) return;
+    requestRefresh(false);
+    if (!editing()) void read();
+  });
   const otherSurface = () => !!props.pageChannel && snapshot()?.unresolved?.surface === "tab";
   const warning = () => {
     if (otherSurface()) return tr("Check the previous action in the original session tab before continuing.");
@@ -83,6 +92,7 @@ export function ProviderSurface(props: {
     }}>
       {props.refreshIcon}{tr("Refresh")}
     </button>
+    {props.hostControls?.(() => requestRefresh(true))}
     <Show when={warning()}>{message => <div role="alert" class="provider-notice">
       {message()}
       <Show when={status() === "unknown" && !otherSurface()}>

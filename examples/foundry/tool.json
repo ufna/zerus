@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "label": "Foundry",
+  "actions": [
+    {
+      "id": "status",
+      "label": "Check batch",
+      "description": "Read the accepted job count, inventory and any recorded build evidence.",
+      "fields": []
+    },
+    {
+      "id": "attest",
+      "label": "Record verified build",
+      "description": "After job 15, verify a successful build yourself. Select the evidence file to review its digest and let the batch continue.",
+      "fields": [
+        {"id": "evidence", "label": "Build evidence", "kind": "file", "optional": false}
+      ]
+    },
+    {
+      "id": "recover",
+      "label": "Recover confirmation",
+      "description": "After an interrupted verification, look up the original confirmation and settle the batch. Recovery cannot submit a new confirmation.",
+      "fields": []
+    }
+  ]
+}

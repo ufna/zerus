@@ -19,13 +19,17 @@ import { ExtensionsSection } from "./Extensions";
 import { settingsIndex } from "./search";
 import { SECTIONS } from "./sections";
 
-const ipc = vi.hoisted(() => ({ registry: vi.fn(), views: vi.fn() }));
+const ipc = vi.hoisted(() => ({ registry: vi.fn(), views: vi.fn(), tools: vi.fn(), receipts: vi.fn() }));
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/core", async original => ({
   ...await original<object>(), invoke: (name: string, args: unknown) => {
     if (name === "extension_packages_list") return Promise.resolve({ revision: 1, packages: [] });
     if (name === "cancel_content_search") return Promise.resolve();
-    if (name === "local_provider") return ipc.registry(args);
+    if (name === "local_provider") {
+      const { request } = args as { request: { op: string; action?: string } };
+      if (request.op === "tool") return request.action === "receipt" ? ipc.receipts(args) : ipc.tools(args);
+      return ipc.registry(args);
+    }
     if (name === "provider_views") return ipc.views(args);
     throw new Error(name);
   },
@@ -63,6 +67,8 @@ function mount(component: Component) {
 
 beforeEach(async () => {
   await settingsReady;
+  ipc.tools.mockResolvedValue({ status: "disconnected" });
+  ipc.receipts.mockResolvedValue({ status: "empty" });
   vi.spyOn(bridge, "inTauri").mockReturnValue(true);
 });
 afterEach(async () => {
@@ -286,6 +292,73 @@ it("shows optional result notes before approval and during use without granting 
   expect(view.querySelector("header")?.textContent).not.toContain(notice);
   expect(document.querySelector("dialog")).toBeNull();
   expect(requests().map(v => v.request)).toEqual([{ op: "list" }, { op: "add" }, pin("enable", draft)]);
+});
+
+it("keeps Disable and Remove available during a companion run and drops its late reply", async () => {
+  let finish!: () => void;
+  ipc.registry.mockResolvedValueOnce(inventory(running)).mockResolvedValueOnce(inventory(ended))
+    .mockResolvedValueOnce(inventory());
+  ipc.tools.mockResolvedValueOnce({ status: "connected", label: "Reports", kit: "8".repeat(64),
+    actions: [{ id: "read", label: "Report", description: "Read a report.", fields: [] }] })
+    .mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ status: "done", message: "Earlier result" });
+    }));
+  mount(ExtensionsSection);
+  await settle();
+  action(card(running), "Open").click();
+  const view = mount(ProviderPage);
+  await settle();
+  view.querySelector<HTMLButtonElement>(".provider-tools button[aria-expanded=false]")!.click();
+  const select = view.querySelector("select")!;
+  select.value = "read";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  action(view, "Review action…").click();
+  expect(ipc.tools).toHaveBeenCalledTimes(2);
+  expect(action(view, "Disconnect").disabled).toBe(true);
+  expect(providerRegistry.pending()).toBeUndefined();
+  const disable = action(card(running), "Disable");
+  expect(document.getElementById(disable.getAttribute("aria-describedby")!)?.textContent).toContain("may keep running");
+  disable.click();
+  await settle();
+  expect(view.querySelector(".provider-tools")).toBeNull();
+  expand(ended);
+  action(card(ended), "Remove…").click();
+  await settle();
+  finish();
+  await settle();
+  expect(card(ended)).toBeNull();
+  expect(view.textContent).not.toContain("Earlier result");
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("disable", running), pin("remove", ended)]);
+  expect(ipc.views).toHaveBeenCalledOnce();
+});
+
+it("keeps the last tool result visible on collapsed session cards after expiry and disable", async () => {
+  vi.useFakeTimers();
+  const expired = { ...ended, generation: "5".repeat(32), session: { ...ended.session, phase: "expired" } } as const;
+  const receipt = { status: "running", kit: "8".repeat(64), scope: "7".repeat(64),
+    label: "Read a report", operation: "read", started: 1_798_000_000 };
+  ipc.registry.mockResolvedValueOnce(inventory(running)).mockResolvedValueOnce(inventory(expired))
+    .mockResolvedValueOnce(inventory(ended));
+  ipc.receipts.mockResolvedValueOnce(receipt).mockResolvedValueOnce(receipt)
+    .mockResolvedValue({ ...receipt, status: "done", message: "Export completed" });
+  mount(ExtensionsSection);
+  await settle();
+  expect(card(running).getAttribute("data-expanded")).toBe("false");
+  expect(card(running).textContent).toContain("may keep running");
+  refresh();
+  await settle();
+  expect(card(expired).textContent).toContain("Access expired");
+  expect(card(expired).textContent).toContain("Read a report");
+  action(card(expired), "Finish disabling").click();
+  await settle();
+  expect(card(ended).textContent).toContain("Access ended");
+  expect(card(ended).textContent).toContain("Export completed");
+  expect(card(ended).textContent).not.toContain("may keep running");
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(ipc.receipts.mock.calls.map(([args]) => args.request)).toEqual([running, expired, ended].map(item => ({
+    ...pin("tool", item), digest: item.digest, action: "receipt",
+  })));
+  expect(ipc.tools).not.toHaveBeenCalled();
 });
 
 const mac = "73310932-d95e-42ff-9456-c6c3b4119e19";

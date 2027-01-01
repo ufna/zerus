@@ -182,6 +182,120 @@ binds its directory when it accepts the grant. Zerus does not synchronize
 working files. Arrange shared storage yourself if multiple sessions need
 the same outputs. Use the source SDK below for program migration.
 
+## Companion tools
+
+A session provider can offer local actions to an operator on Linux and
+macOS. These run outside the isolated provider, as the signed-in OS user.
+Keep command policies, Git decisions and task rules in the kit. The
+desktop owns file selection, consent, version checks and the record of
+the last approved action. Read [the installation and recovery
+instructions](provider-sessions.md#attach-a-reviewed-local-tool) first.
+
+### Package
+
+Provide `SHA256SUMS`, `tool.json` and `tool.py` at the root of an unpacked
+directory. List every input except the checksum file itself, one per line,
+as 64 lowercase SHA-256 digits, two spaces, a relative name and LF. Include
+the final LF. Publish the exact manifest digest through a trusted channel.
+A checksum on its own does not identify a publisher.
+
+The manifest fits 128 KiB and 512 entries. Each path has at most eight
+components and 240 ASCII bytes. Use letters, digits, hyphens, underscores
+and interior periods. Avoid case collisions and links. The descriptor fits
+64 KiB, individual files 2 MiB and the complete listed content 16 MiB.
+Only the listed Python files and descriptor enter a private staging
+directory. The desktop verifies the whole kit again after consent.
+Unlisted source files, generated files from preview and a user's Python
+environment never supply modules to apply.
+
+### Describe the form
+
+```json
+{
+  "version": 1,
+  "label": "Local checks",
+  "actions": [{
+    "id": "inspect",
+    "label": "Inspect file",
+    "description": "Read the size of one file.",
+    "fields": [
+      {"id":"source","kind":"file","label":"Input file","optional":false}
+    ]
+  }]
+}
+```
+
+Offer 1–12 actions and up to 10 fields per action. IDs match
+`[a-z][a-z0-9_-]{0,31}` and are unique within each list. Labels fit 80
+characters and descriptions 240. Use short single lines without surrounding
+whitespace, control characters or directional overrides. Supply all fields
+including the boolean `optional`. A `choice` also needs 1–12 distinct
+`choices` of up to 80 characters. Choices and toggles always have a
+value. Optional text can be empty, up to 240 characters otherwise.
+`file` and `folder` fields ask for a native selection. A skipped optional
+path becomes JSON null. The webview can request a picker but cannot
+supply paths. Verify all resolved paths and text again in the tool.
+
+### Handle one request
+
+The desktop runs the staged entry point with the system Python 3 in
+isolated mode, no site packages or bytecode cache, a private temporary
+directory and a minimal environment. Use the script's own directory to
+load verified siblings. Read one JSON object from standard input.
+
+| Key | Value |
+| --- | --- |
+| `version` | 1 |
+| `registry` | Absolute local desktop registry directory |
+| `provider`, `generation`, `digest` | Installed ID, 32-hex public active generation and 64-hex program SHA-256 |
+| `operation`, `values` | Action ID and all field values. Text and choices are strings, toggles are booleans |
+| `expect` | null on review, exact 64-hex proposal digest on apply |
+
+Write a single UTF-8 JSON object to stdout, up to 32 KiB. Exit zero
+without stderr. For a read-only result or a terminal decision return
+`{"status":"done","message":"File contains 42 bytes."}`, substituting
+`refused` for a known refusal or `unknown` when the action may have taken
+effect. Messages must be nonempty single lines of up to 480 characters.
+The last reviewed action's response is visible in settings. Keep secrets
+and private paths out of it.
+
+To request a change, preview without effects. Compute a SHA-256 over
+a canonical proposal binding the installation, operation, inputs, current
+authority and exact effect. Describe every consequential choice in the
+review. Return `status` equal to `review`, the digest as `scopeSha256`
+and a `review` array of 1–24 objects with only `label` and `value`.
+Use up to 80 and 2,048 characters respectively, up to 6,000 UTF-8 bytes
+for the formatted rows including two spaces per pair. A review may also set
+`"unapplied":true` only after a locked journal lookup proves that no
+effect was admitted for this exact proposal. Missing or partial evidence
+must omit the field. The same kit can then request a new confirmation
+after an interrupted launch. A dedicated recovery action can instead
+set `"lookupOnly":true` when it can only retrieve and settle an existing
+request. Pin the original request, payload and guest identifier and call
+`notify(request, value, lookup_guest=guest)`. This requires an existing
+matching journal entry and cannot create one. The two flags are mutually
+exclusive. Either path requires the same trusted kit and a new review.
+Otherwise an identical proposal with an unknown outcome is refused.
+No action is automatically retried.
+
+Only a native confirmation supplies the digest in a fresh invocation. Rebuild and
+compare the proposal under the appropriate lease before acting. Record
+your own reservation before any effect and provide a way to inspect it
+without replay. Recheck authority between steps and before delivery.
+Allow up to 35 seconds to acquire a review lease and 100 seconds for
+settlement. The outer process deadlines are 180 seconds for preview
+and 8,100 seconds for apply. Enforce independent deadlines on children.
+During apply the native runner calls the staged script as `__main__`
+with `runpy`. Use Python's standard streams. The child records its own
+terminal result so that a desktop exit need not lose it. Uninstall
+refuses a running tool. A missing terminal result after entry stays
+unknown. The kit's journal remains the authority for actual work.
+
+See the [Foundry example](../examples/foundry/README.md) for a manual
+attestation and the [WhiteWh example](../examples/whitewh/console.md#use-tools-with-an-installed-team)
+for a measured action and recovery. The desktop treats both as data-driven
+forms. Neither receives a new session grant.
+
 ## Source SDK experiments
 
 Use one UTF-8 Python file with the Python 3.9 standard library only.

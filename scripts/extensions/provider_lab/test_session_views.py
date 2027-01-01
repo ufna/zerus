@@ -150,6 +150,33 @@ class Panels(Installation):
         self.assertEqual(self.service.request(offer), {"status": "stale"})
         self.assertEqual(self.host.audit(), [])
 
+    def test_lookup_only_requires_the_reviewed_admission_even_after_rollback(self):
+        key = uuid.uuid4().hex
+        with patch.object(channel.Worker, "invoke", side_effect=AssertionError):
+            for guest in (None, "", uuid.uuid4().hex):
+                with self.assertRaises(ValueError):
+                    self.host.notify(key, "sample", lookup_guest=guest)
+        self.assertFalse(self.host._has("notifications"))
+        with patch.object(channel.Worker, "invoke", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.host.notify(key, "sample")
+        guest, = self.host.db.execute("SELECT guest FROM notifications WHERE request=?", (key,)).fetchone()
+        with patch.object(channel.Worker, "invoke", side_effect=AssertionError):
+            for request, value, pin in ((key, "sample", uuid.uuid4().hex), (key, "other", guest),
+                                        (uuid.uuid4().hex, "sample", guest)):
+                with self.assertRaises(ValueError):
+                    self.host.notify(request, value, lookup_guest=pin)
+        self.assertTrue(self.host.unsettled())
+        with patch.object(channel.Worker, "invoke", return_value={"status": "absent"}) as calls:
+            for _ in range(2):
+                self.assertEqual(self.host.notify(key, "sample", lookup_guest=guest), {"status": "refused"})
+            calls.assert_called_once_with(self.host, "outcome", {"request": guest})
+        self.assertFalse(self.host.unsettled())
+        with self.host.db:
+            self.host.db.execute("DELETE FROM notifications WHERE request=?", (key,))
+        with patch.object(channel.Worker, "invoke", side_effect=AssertionError), self.assertRaises(ValueError):
+            self.host.notify(key, "sample", lookup_guest=guest)
+        self.assertFalse(self.host.unsettled())
+
     def test_command_key_cannot_supply_a_notification_outcome(self):
         offer = self.offer(self.page)
         self.assertEqual(self.service.request(offer), {"status": "applied"})

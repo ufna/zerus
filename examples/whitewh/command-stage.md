@@ -8,8 +8,9 @@ In **Designer → Pipeline catalog → Design a pipeline**, choose **Add gate**
 and **Command exit code**. Add the surrounding member stages in execution
 order. A custom pipeline has room for one gate. Save it, assign the pipeline
 to the task and [attach the kit](console.md#use-tools-with-an-installed-team)
-before approving the phase in Zerus. Use the installed `command` action
-with the policy below. The private source operator has its own approval path.
+before approving the phase in Zerus. Choose **Run Command** in Companion
+tools or use the installed `command` action with the policy below. The
+private source operator has its own approval path.
 
 ## Prepare a check
 

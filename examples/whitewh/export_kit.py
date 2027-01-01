@@ -66,7 +66,7 @@ FILES = [
         "control.py", "test_control.py", "control.md",
         "launcher.py", "launcher.md", "launch_team.py", "test_launch_team.py",
         "launch_gate.py", "test_launch_gate.py", "launch_runtime.py", "test_launch_runtime.py",
-        "console.py", "console.md", "console_gate.py", "console_history.py",
+        "console.py", "console.md", "console_gate.py", "console_history.py", "test_tool.py",
         "test_console.py", "test_console_gate.py", "test_console_history.py",
         "recovery.py", "recovery.md", "test_recovery_flow.py", "test_reassign.py",
         "test_park.py", "conditions.py", "test_conditions.py", "conditions.md",
@@ -136,6 +136,8 @@ def content(revision):
         if path.endswith(".md"):
             raw = re.sub(r"\]\(([^ )]+)\)", link, raw.decode()).encode()
         data[path] = raw
+    for name in ("tool.json", "tool.py"):
+        data[name] = git("cat-file", "blob", revision + ":examples/whitewh/" + name)
     data["new-team.html"] = wizard(data)
     # Only import our local packager. The pinned revision contributes data.
     sys.path.insert(0, str(Path(__file__).resolve().parent))

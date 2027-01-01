@@ -1,13 +1,15 @@
-import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { extensionsPaused } from "../../../extensions/diagnostics";
 import {
   canRemoveProvider, providerAction, providerLimit, providerRegistry, type InstalledProvider, type ProviderIssue,
 } from "../../../extensions/localProviders";
-import { openInstalledProvider, resultNoteNotice } from "../../../extensions/providerWorkspace";
+import { providerTools, watchToolReceipt } from "../../../extensions/providerTools";
+import { activeProvider, openInstalledProvider, resultNoteNotice } from "../../../extensions/providerWorkspace";
 import { tr, trNoop, uiLanguage } from "../../../i18n";
 import { platform } from "../../../store/shortcuts";
 import { Icon } from "../../lib/icons";
 import { ProviderConsole } from "../../providers/ProviderConsole";
+import { ProviderToolReceipt } from "../../providers/ProviderToolReceipt";
 import { ExtensionCard } from "./ExtensionCard";
 import { SessionPlacements, SessionSetup } from "./ProviderSessions";
 import { Group, Status } from "./ui";
@@ -105,6 +107,9 @@ export function LocalProviders(props: {
       const active = () => item.enabled && inventory()?.available && !extensionsPaused();
       const action = providerAction(item);
       const session = item.session;
+      const tools = session && activeProvider(item.id) === item ? providerTools(item) : undefined;
+      const history = session && watchToolReceipt(item, () => tools?.pending() === "run");
+      const warning = createUniqueId();
       const key = localProviderKey(item);
       const [editing, setEditing] = createSignal(false);
       const cannotEnable = () => !!pending() || !inventory()?.available || extensionsPaused();
@@ -118,6 +123,7 @@ export function LocalProviders(props: {
         tone={active() || session?.phase === "active" ? "active" :
           action === "disable" || session?.phase === "unavailable" ? "neutral" : "muted"}
         expanded={props.selected === key} onExpand={open => props.select(open ? key : undefined)}
+        footer={history && <ProviderToolReceipt history={history} warningId={warning} />}
         control={<>
           <Show when={active()}>
             <button type="button" class="btn small" disabled={!!pending()}
@@ -125,6 +131,7 @@ export function LocalProviders(props: {
           </Show>
           <Show when={!editing() && action}>{op =>
             <button type="button" class="btn small" disabled={op() === "enable" ? cannotEnable() : !!pending()}
+              aria-describedby={op() === "disable" && history?.pending() ? warning : undefined}
               onClick={() => current && !editing() && providerRegistry.change(op(), item)}>
               {op() === "enable" ? tr("Enable…") : item.enabled ? tr("Disable") : tr("Finish disabling")}
             </button>

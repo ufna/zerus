@@ -87,6 +87,9 @@ Unsupported sandbox configurations refuse admission. No project command
 runs outside confinement.
 
 The 16 MiB file and 1 MiB per-stream limits apply on both platforms.
+On macOS a separate monitor enforces the step's wall-clock deadline,
+including both compilation and linking. It stops its own sandbox child
+if the operator exits, even when the child is asleep.
 Darwin lacks the Linux address-space limit used by this runner. The Mac
 worker samples each process's resident bytes and checks the peak reported by
 `wait4` before accepting an exit. Exceeding `memoryMiB` fails the step.

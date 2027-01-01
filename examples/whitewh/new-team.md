@@ -82,7 +82,8 @@ Set `REVIEWED_SHA256` to the digest from the first command after checking
 the draft, package ID `whitewh.teams-docs` and limits. Use **Add provider**
 and check that same ID and digest. Repeat with a different name for the
 second team. Choose the active team on the providers page.
-For [installed tools](console.md#use-tools-with-an-installed-team), pass
+For [installed tools](console.md#use-tools-with-an-installed-team), connect
+the kit to this team under **Companion tools**. In a terminal, pass
 `--desktop-key docs` on every command for this team. Its program digest
 and approvals belong to that team alone.
 The [source operator](control.md) keeps the default package ID and separates

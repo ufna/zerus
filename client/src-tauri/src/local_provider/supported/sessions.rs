@@ -88,7 +88,7 @@ pub(super) fn review(
             return Err("stale");
         }
         (text!("Uninstall this session provider?"),
-         vec![render(&text!("Zerus removes the installed program. Its private session records, receipts, agent conversations and the original file stay on this computer."))],
+         vec![render(&text!("Zerus removes this program, its tool connection and the last tool action shown here. Check any unknown result first. Private session records, agent conversations and the original file stay on this computer."))],
          text!("Uninstall"))
     } else {
         if session["phase"] != "ready" {

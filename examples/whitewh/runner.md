@@ -75,6 +75,10 @@ area. A suite may execute the artifact or run a test such as
   bytes including newlines. Both pins are optional when caching is off.
 * To investigate intermittent failures, add `"retries": 1` or
   `"retries": 2` to a suite. The default is zero. Builds run once.
+  Retries share the suite's original deadline. A full recipe allows
+  at most 2,700 seconds across its build and eight suites, plus setup
+  and result handling. The installed runner checks that the team is
+  still active before each step and retry and before saving the result.
 
 ## Choose inputs and approve
 
