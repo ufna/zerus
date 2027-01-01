@@ -708,8 +708,13 @@ pub(super) fn queue_available(record: &Value) -> Result<()> {
     {
         return Err(CODEX_QUEUE_UNAVAILABLE.into());
     }
-    if effort::pending_ready(record) {
+    if effort::pending_ready(record) || input::settings_unconfirmed_metadata(record) {
         return Err(CODEX_QUEUE_SETTINGS.into());
+    }
+    if input::input_typing(record).is_some()
+        || (input::input_unconfirmed(record) && !input::shared_queue_acknowledged(record))
+    {
+        return Err(zerus_client_core::questions::CODEX_QUEUE_PENDING.into());
     }
     Ok(())
 }

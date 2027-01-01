@@ -809,6 +809,8 @@ fn shared_codex_shows_the_queue_destination_and_explains_older_hosts() {
     let ready = card(&shown, &draft, &ctx());
     assert!(ready.submit.enabled && ready.skip.enabled);
     assert_eq!(ready.submit.label.english(), "Queue answer");
+    assert_eq!(ready.progress.as_ref().unwrap().english(), "Draft");
+    assert!(ready.pending.is_none());
     assert!(ready
         .status
         .english()
@@ -824,6 +826,10 @@ fn shared_codex_shows_the_queue_destination_and_explains_older_hosts() {
     let old = card(&question(raw.clone()), &draft, &ctx());
     assert!(!old.submit.enabled);
     assert!(old.status.english().contains("Shift+←"));
+    raw["answer_unavailable_reason"] = json!(q::CODEX_QUEUE_PENDING);
+    let waiting = card(&question(raw.clone()), &draft, &ctx());
+    assert!(!waiting.submit.enabled);
+    assert_eq!(waiting.status.english(), q::CODEX_QUEUE_PENDING);
     raw["answer_unavailable_reason"] = json!(q::CODEX_QUEUE_UNAVAILABLE);
     let blocked = card(&question(raw), &draft, &ctx());
     assert!(!blocked.submit.enabled && blocked.skip.enabled);

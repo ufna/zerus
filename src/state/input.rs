@@ -229,7 +229,11 @@ fn checked_record_gate(
         name,
         &request.expected_run_id,
         &request.expected_conversation_id,
-        InputAdmission::Working,
+        if matches!(mode, SendMode::CodexQueue | SendMode::Ordinary) {
+            InputAdmission::Send
+        } else {
+            InputAdmission::Working
+        },
         process,
     )?;
     if !process.fresh_clear() && clear_context::send::fenced(&record)? {
@@ -391,6 +395,8 @@ impl SendMode {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum InputAdmission {
     Working,
+    /// Only submit_core can select the exact native queue on a shared TUI.
+    Send,
     Ready,
     Settings,
     Fork,
@@ -485,7 +491,7 @@ pub(crate) fn first_message_ready(record: &Value) -> bool {
 
 fn idle_only(record: &Value, admission: InputAdmission) -> Result<()> {
     let settled = match admission {
-        InputAdmission::Working => return Ok(()),
+        InputAdmission::Working | InputAdmission::Send => return Ok(()),
         InputAdmission::Ready | InputAdmission::Settings => telemetry::settled(record),
         InputAdmission::Fork => telemetry::fork_settled(record),
     };
@@ -978,10 +984,10 @@ fn checked_bound_record_gate(
     if agy_approval::current(&record).is_some() {
         return Err(Gate::Waiting { reason: "Antigravity is waiting for your tool approval. Choose an option in Activity or Terminal before sending a message.".into(), dialog: Some(Dialog::AgyApproval) });
     }
-    if string(&record, "agent") == "agy" && admission != InputAdmission::Working && agy_statusline::is_busy(&record) {
+    let allow_working = matches!(admission, InputAdmission::Working | InputAdmission::Send);
+    if string(&record, "agent") == "agy" && !allow_working && agy_statusline::is_busy(&record) {
         return Err(Gate::Other("Antigravity is currently busy; wait for it to finish before running this action.".into()));
     }
-    let allow_working = admission == InputAdmission::Working;
     let first_message =
         allow_working && conversation_id.is_empty() && first_message_candidate(&record);
     if first_message && !string(&record, "fork_parent_id").is_empty() {
@@ -1039,7 +1045,9 @@ fn checked_bound_record_gate(
     if ordinary_typing(&record).is_some() {
         return Err(Gate::PendingInput("previous input has not been confirmed yet: another message is being entered into this session; try again in a few seconds".into()));
     }
-    if input_unconfirmed(&record) {
+    if input_unconfirmed(&record)
+        && !(admission == InputAdmission::Send && shared_queue_acknowledged(&record))
+    {
         // zerus-iitw8.6: a busy agent may hold it in its own queue until it
         // takes it, which only then confirms it.
         if string(&record, "activity") == "busy" {
@@ -2914,6 +2922,13 @@ pub(super) fn submit_answer(name: &str, input: &[u8]) -> Result<Value> {
 
 pub(super) fn codex_queue_target(record: &Value) -> bool {
     codex_queue::verified_history(record).and_then(|account| account.verify()).is_ok()
+}
+
+/// This route never stages text or presses a key. Other actions (including
+/// terminal input and settings) still require the original input to settle.
+pub(super) fn shared_queue_acknowledged(record: &Value) -> bool {
+    codex_tasks::multiple(record) && !codex_tasks::unresolved(record)
+        && acceptance::queued_input(record)
 }
 
 /// Only the exact question reply can use the native queue while its own

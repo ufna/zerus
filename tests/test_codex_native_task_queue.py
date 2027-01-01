@@ -264,6 +264,103 @@ class FakeNativeTaskQueue(unittest.TestCase):
         self.assertFalse((self.state / 'input_receipts' / (payload['request_id'] + '.json')).exists())
         self.assertEqual(self.received(), b'')
 
+    def question_after_message(self):
+        account = self.prepare_queue()
+        self.record.update(activity='busy', phase='tool', main_done=False)
+        self.write_record()
+        sender = 'codex/example/helper'
+        message = (f'<zerus-message from="{sender}" host="fixture" '
+                   f'reference="zerus://session?machine={uuid.uuid4()}&amp;host=fixture'
+                   f'&amp;name=codex%2Fexample%2Fhelper&amp;run={uuid.uuid4()}">\nReview the branch\n</zerus-message>')
+        self.env['FIXTURE_QUEUE_MESSAGE'] = message
+        request = self.payload(text=message)
+        receipt = self.send(request)
+        self.assertEqual(receipt['native_queued_message_id'], self.queue_id)
+        self.transcript = self.rollout
+        self.options = ['One', 'Two']
+        card = questions.CodexAsync.request(self)
+        self.assertTrue(self.inspect_once()['previous_message_pending'])
+        self.env['FIXTURE_QUEUE_ID'] = str(uuid.uuid4())
+        reply = [dict(questionItemId=card['native_question_id'], question='Which option?', answer='Accepted answer')]
+        self.env['FIXTURE_QUEUE_MESSAGE'] = '\n'.join((wire.REPLY[0], json.dumps(
+            reply, sort_keys=True, separators=(',', ':')), wire.REPLY[1]))
+        return account, request, receipt, card
+
+    def test_exact_answer_can_follow_a_peer_queue_ack_without_consuming_it(self):
+        account, request, receipt, card = self.question_after_message()
+        db = sqlite3.connect(account / 'queue_1.sqlite', isolation_level=None)
+        self.addCleanup(db.close)
+        db.executescript('PRAGMA journal_mode=WAL; CREATE TABLE queued_items('
+                         'id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);')
+        db.execute('INSERT INTO queued_items VALUES(?,?,?)', (self.queue_id, self.conversation_id,
+                   json.dumps({'UserInput': {'client_id': str(uuid.uuid4())}})))
+        self.assertEqual(card['answer_transport'], 'codex_queue')
+        self.assertTrue(card['can_answer'])
+        result, payload = self.answer(card)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['status'], 'submitted')
+        self.assertEqual(self.send(request), receipt)
+        replay, _ = self.answer(card, request_id=payload['request_id'])
+        self.assertEqual(json.loads(replay.stdout), json.loads(result.stdout))
+        view = self.inspect_once()
+        self.assertEqual(view['pending_questions'][0]['answer_delivery']['request_id'], payload['request_id'])
+        self.assertFalse(view['pending_questions'][0]['can_answer'])
+        self.assertEqual([r['native_queued_message_id'] for r in view['codex_queued_messages']],
+                         [self.env['FIXTURE_QUEUE_ID']])
+        self.assertEqual([(p['request_id'], p['native_queue_state'], p['preview'])
+                          for p in view['queued_zerus_submissions']],
+                         [(request['request_id'], 'queued', 'Review the branch')])
+        self.assertNotIn('Review the branch', str(view['codex_task_queue_states']))
+        db.execute('UPDATE queued_items SET thread_id=?', (str(uuid.uuid4()),))
+        self.assertFalse(self.inspect_once().get('queued_zerus_submissions'))
+        self.assertEqual(self.queue_log.read_text().splitlines().count(f'queue {account}'), 2)
+        self.assertEqual(self.received(), b'')
+
+    def test_second_shared_send_appends_with_its_own_queue_receipt(self):
+        account = self.prepare_queue()
+        first = self.payload(text='Exact message for the original private task')
+        previous = self.send(first)
+        self.env['FIXTURE_QUEUE_ID'] = str(uuid.uuid4())
+        self.env['FIXTURE_QUEUE_MESSAGE'] = 'A separate request'
+        second = self.payload(text=self.env['FIXTURE_QUEUE_MESSAGE'])
+        current = self.send(second)
+        self.assertEqual(current['native_queued_message_id'], self.env['FIXTURE_QUEUE_ID'])
+        self.assertEqual(self.send(first), previous)
+        self.assertEqual(self.send(second), current)
+        self.assertEqual(self.queue_log.read_text().splitlines().count(f'queue {account}'), 2)
+        self.assertEqual(self.received(), b'')
+
+    def test_unproven_previous_input_blocks_question_before_the_queue_probe(self):
+        _, request, _, card = self.question_after_message()
+        path = self.state / 'input_receipts' / (request['request_id'] + '.json')
+        original = json.loads(path.read_text())
+        calls = self.queue_log.read_text()
+        for field, value in [('status', 'uncertain'), ('status', 'in_progress'), ('transport', 'terminal'),
+                             ('conversation_id', str(uuid.uuid4())), ('run_id', str(uuid.uuid4())),
+                             ('native_queued_message_id', 'invalid'), ('digest', '0' * 64)]:
+            with self.subTest(field=field, value=value):
+                path.write_text(json.dumps({**original, field: value}))
+                current = self.inspect_once()['pending_questions'][0]
+                self.assertFalse(current['can_answer'])
+                self.assertIn('previous input', current['answer_unavailable_reason'])
+                result, _ = self.answer(card)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.queue_log.read_text(), calls)
+        self.assertEqual(self.received(), b'')
+
+    def test_queue_ack_does_not_override_an_unconfirmed_settings_change(self):
+        _, _, _, card = self.question_after_message()
+        calls = self.queue_log.read_text()
+        self.record = json.loads(self.record_path.read_text())
+        self.record['settings_unconfirmed_at'] = time.time()
+        self.write_record()
+        blocked = self.inspect_once()['pending_questions'][0]
+        self.assertFalse(blocked['can_answer'])
+        self.assertIn('model or effort', blocked['answer_unavailable_reason'])
+        self.assertNotEqual(self.answer(card)[0].returncode, 0)
+        self.assertEqual(self.queue_log.read_text(), calls)
+        self.assertEqual(self.received(), b'')
+
     def test_new_task_or_pending_settings_block_an_earlier_queue_choice(self):
         card = self.optional_question()
         self.assertEqual(card['answer_transport'], 'codex_queue')
@@ -274,11 +371,17 @@ class FakeNativeTaskQueue(unittest.TestCase):
         self.record['codex_native_tasks']['pending'] = {}
         self.record['pending_settings'] = dict(request_id=str(uuid.uuid4()), run_id=self.run_id,
             conversation_id=self.conversation_id, model='gpt-5.5', effort='high')
-        self.write_record()
-        blocked = self.inspect()['pending_questions'][0]
-        self.assertFalse(blocked['can_answer'])
-        self.assertIn('model or effort', blocked['answer_unavailable_reason'])
-        self.assertNotEqual(self.answer(card)[0].returncode, 0)
+        # A matching resume choice permits ordinary messages in a shared
+        # terminal, but the stricter question gate still requires settlement.
+        for choice in (None, dict(model='gpt-5.5', effort='high')):
+            with self.subTest(resume_settings=choice):
+                if choice:
+                    self.record['resume_settings'] = choice
+                self.write_record()
+                blocked = self.inspect()['pending_questions'][0]
+                self.assertFalse(blocked['can_answer'])
+                self.assertIn('model or effort', blocked['answer_unavailable_reason'])
+                self.assertNotEqual(self.answer(card)[0].returncode, 0)
         self.assertFalse(self.queue_log.exists())
         self.assertEqual(self.received(), b'')
 

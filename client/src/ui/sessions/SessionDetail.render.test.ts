@@ -1691,6 +1691,35 @@ it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past s
   expect(card()).toBeNull();
 });
 
+it("keeps queued peer messages visible when a later answer replaces the pending marker", async () => {
+  const row = fixtureRow("Shared queue");
+  const key = (await open(row)).slice(1);
+  const { run_id, conversation_id } = row;
+  const peer = (id: number) => ({
+    request_id: uuid(id), run_id, conversation_id, submitted_at: now() - 10 + id,
+    sender: "codex/example/helper", preview: "Peer message " + id, transport: "codex_queue",
+    native_queue_state: "queued", native_queued_message_id: uuid(id + 10), shared_terminal: true,
+  });
+  const publish = (rev: number, rows: unknown[], pending = false) => receive({ ...emptyBatch(), activity: [
+    { computer: "", key, kind: "state", payload: { rev, value: { run_id, conversation_id,
+      previous_message_pending: pending, pending_zerus_submission: peer(2), queued_zerus_submissions: rows } } },
+  ] });
+  const card = () => host.querySelector(".act-zerus-submission");
+  publish(2, [peer(1), peer(2)], true);
+  expect(card()?.textContent).toContain("1 of 2");
+  expect(card()?.textContent).toContain("Peer message 2");
+  card()!.querySelector<HTMLButtonElement>('[aria-label="Older queued message"]')!.click();
+  expect(card()?.textContent).toContain("Peer message 1");
+  publish(3, [peer(1), peer(2), { ...peer(3), run_id: "stale" }, { ...peer(4), native_queue_state: "consumed" }]);
+  expect(card()?.textContent).toContain("2 of 2");
+  expect(card()?.textContent).toContain("Peer message 1");
+  publish(4, [peer(2)]);
+  expect(card()?.textContent).toContain("Peer message 2");
+  expect(card()?.querySelector('[aria-label="Older queued message"]')).toBeNull();
+  publish(5, []);
+  expect(card()).toBeNull();
+});
+
 it.each(["en", "ru"] as const)("keeps a submitted optional answer visible through Codex compaction in %s", async lang => {
   transport.language = lang;
   const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(400);
