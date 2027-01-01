@@ -104,6 +104,29 @@ export function mergeRankedPage<T>(old: readonly T[], added: readonly T[], rank:
   return joined;
 }
 
+// A row shown before its placement arrived can acquire a rank alongside
+// a new page. Check its proxy in the destination project, then search the
+// still sorted remainder. Equal ranks need the original arrival order.
+export function rerankOne<T>(rows: T[], row: T, rank: (row: T) => number) {
+  const at = rows.indexOf(row);
+  if (at < 0) return;
+  const value = rank(row);
+  let lo = 0, hi = rows.length - 1;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const other = rank(rows[mid < at ? mid : mid + 1]);
+    if (other === value) return;
+    if (other < value) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo === at) return rows;
+  const result = rows.slice();
+  if (lo < at) result.copyWithin(lo + 1, lo, at);
+  else result.copyWithin(at, at + 1, lo + 1);
+  result[lo] = row;
+  return result;
+}
+
 /** The list's rows by project, from the row ids and the assignments only. */
 const readMembership = createMembershipReader();
 let lastVisibility = 0;
@@ -112,8 +135,21 @@ export const membersByGroup = createMemo<Map<string, Session[]>>(previous => {
   const { order, fallback, assigned } = membership;
   const reset = terminalVisibility() !== lastVisibility;
   lastVisibility = terminalVisibility();
-  const from = reset ? 0 : membership.from, affected = reset ? undefined : membership.affected;
+  const affected = reset ? undefined : membership.affected;
   return untrack(() => {
+    const rank = (s: Session) => assigned[s.key]?.rank ?? Number.MAX_SAFE_INTEGER;
+    let from = reset ? 0 : membership.from;
+    let result: Map<string, Session[]> | undefined;
+    if (!reset && membership.single) {
+      const { id, from: start } = membership.single;
+      const group = assigned[id]?.group ?? fallback;
+      const old = previous.get(group), row = catalog.rows[id];
+      const sorted = old && row && !terminalHidden(row) && rerankOne(old, row, rank);
+      if (sorted) {
+        from = start;
+        result = new Map(previous).set(group, sorted);
+      }
+    }
     const page = groupMembers(from ? order.slice(from) : order, catalog.rows, assigned, fallback,
       affected ? { previous, affected } : undefined);
     if (!from) {
@@ -125,10 +161,9 @@ export const membersByGroup = createMemo<Map<string, Session[]>>(previous => {
       }
       return page;
     }
-    const result = new Map(previous);
-    const rank = (s: Session) => assigned[s.key]?.rank ?? Number.MAX_SAFE_INTEGER;
+    result ??= new Map(previous);
     for (const [id, added] of page) {
-      const old = previous.get(id);
+      const old = result.get(id);
       result.set(id, old ? mergeRankedPage(old, added, rank) : added);
     }
     return result;
