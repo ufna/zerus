@@ -491,7 +491,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertNotIn("windeployqt", windows)
         self.assertNotIn("gui.sh", windows)
         self.assertNotIn("pip install", windows)
-        self.assertIn("uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1", windows)
+        self.assertIn("uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", windows)
         self.assertIn("package-manager-cache: false", windows)
         self.assertIn("npm ci </dev/null", windows)
         self.assertIn("npm run tauri -- build --ci --no-bundle --config src-tauri/tauri.windows.conf.json --features video </dev/null", windows)
@@ -2560,7 +2560,7 @@ class PullRequestRunCancellationTests(unittest.TestCase):
         for name in ("teams", "teams-kimi"):
             with self.subTest(job=name):
                 self.assertEqual(field(job(text, name), "if"), guard.removeprefix("if: "))
-        self.assertIn("actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0", job(text, "teams"))
+        self.assertIn("actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0", job(text, "teams"))
         # The header names the fixes the waiting cases wait for; which ones is checked
         # against the waiting list by test_teams_native.TeamsWaitingList.
         self.assertRegex(text.split("\non:", 1)[0], r"zerus-63rru\.\d+", "the header names what a green run does not cover yet")
