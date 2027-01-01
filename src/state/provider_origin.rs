@@ -333,7 +333,6 @@ pub(crate) fn matches_launch(
         && record["launch_dir"] == folder
         && (record["cwd"].is_null() || record["cwd"] == folder)
         && account.is_none_or(|id| super::account_binding(&record)["id"] == id)
-        && model.is_none_or(|id| record["model"] == id)
         && machine()
             .and_then(|owner| {
                 if wanted.conversation_id.is_empty() {
@@ -344,6 +343,15 @@ pub(crate) fn matches_launch(
             })
             .as_ref()
             == Some(wanted)
+        && model.is_none_or(|id| {
+            // A Codex prompt can precede SessionStart. Later, a change in
+            // Terminal can also precede the next hook. Require the exact
+            // effective model inspect reports and reject conflicting pins.
+            // Neither the launch argv nor an account default is evidence.
+            (record["model"] == id
+                || (agent == "codex" && (record["model"].is_null() || record["model"] == "")))
+                && super::effort::native_model(&record) == id
+        })
 }
 
 /// Use this process's markers only to locate the claimed record. The strict

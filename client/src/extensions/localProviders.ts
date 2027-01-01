@@ -4,7 +4,7 @@ import { inTauri } from "../bridge";
 import { validInput } from "../ui/providers/view";
 import { extensionsPaused } from "./diagnostics";
 import { checkedTargets, sessionOwnerLimit, sessionTargetLimit, validPlacement,
-  type Placement, type SessionTarget } from "./providerTargets";
+  type Placement, type ProviderModels, type SessionTarget } from "./providerTargets";
 import { publishInstalledProviders, validProviderId } from "./providerWorkspace";
 
 type SessionAccess = {
@@ -193,7 +193,7 @@ export const providerRegistry = {
     const next = await send({ op: "add" });
     return next?.providers.find(item => !previous.providers.some(p => p.id === item.id));
   },
-  change(op: Change, item: InstalledProvider, choices?: SessionTarget[]) {
+  change(op: Change, item: InstalledProvider, choices?: SessionTarget[], catalogs?: readonly (ProviderModels | undefined)[]) {
     const snapshot = inventory();
     if (!snapshot?.providers.includes(item) ||
         (op === "remove" ? !canRemoveProvider(item) : op !== providerAction(item)) ||
@@ -201,7 +201,7 @@ export const providerRegistry = {
     const request: Request = { op, id: item.id, generation: item.generation };
     if (choices !== undefined) {
       if (op !== "enable" || item.session?.phase !== "ready") return;
-      const targets = checkedTargets(choices, item.session.targets);
+      const targets = checkedTargets(choices, item.session.targets, catalogs);
       if (!targets) return;
       request.targets = targets;
     }

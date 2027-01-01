@@ -53,6 +53,29 @@ impl Fixture {
 }
 
 #[test]
+fn a_model_guard_cannot_be_added_to_a_default_slot_or_rewritten_on_retry() {
+    for pinned in [false, true] {
+        let mut f = Fixture::new();
+        if pinned {
+            f.approval["slots"][0]["model"] = json!("pinned");
+        }
+        let auth = f.grant();
+        let mut request = f.request(&auth);
+        request["expected_model"] = json!("different");
+        for _ in 0..2 {
+            assert_eq!(
+                f.call("start", &request).unwrap(),
+                json!({"status":"refused"})
+            );
+        }
+        request["expected_model"] = json!("pinned");
+        assert_eq!(f.call("start", &request), Err("conflict"));
+        request.as_object_mut().unwrap().remove("expected_model");
+        assert_eq!(f.call("start", &request), Err("conflict"));
+    }
+}
+
+#[test]
 fn sixteen_distinct_targets_keep_the_original_slot_and_grant_limits() {
     let mut f = Fixture::new();
     let slot = f.approval["slots"][0].clone();

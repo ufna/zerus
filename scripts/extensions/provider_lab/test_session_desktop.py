@@ -59,7 +59,7 @@ class Installed(unittest.TestCase):
         if argv[-2] == "caller":
             return b'{"status":"verified"}'
         if argv[-1].endswith("--describe"):
-            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true,"maxTargets":16}}'
+            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true,"maxTargets":16,"observedModel":true}}'
         if argv[0] == "/usr/bin/ssh":
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             route, op = argv[-2], argv[-1].split()[-2]
@@ -449,6 +449,33 @@ class Installed(unittest.TestCase):
                 self.assertEqual(slots[0]["account"], "local-claude")
         self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
         self.assertEqual(self.calls, ["authorize", "authorize", "revoke", "revoke"])
+
+    def test_only_the_launch_owner_receives_the_chosen_account_model(self):
+        explicit = dict(self.peer, account="remote", model="A_3." * 30, separateFolder=True)
+        local = dict(self.local, model="model-local")
+        active = self.configure(self.add(), [explicit, local, self.peer])
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        for (_, route), approval in self.grants.items():
+            slots = approval["slots"]
+            intended = explicit if route else local
+            for key in ("account", "model"):
+                self.assertEqual(slots[0][key], intended[key])
+                self.assertNotIn(intended[key], json.dumps(active))
+            if route:
+                self.assertNotIn("model", slots[1])
+        self.assertEqual(len(self.grants), 2)
+        self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+
+    def test_model_selection_needs_a_new_slot_and_an_exact_account(self):
+        selected, _ = self.selected(self.local)
+        for row in (selected, self.peer):
+            with self.assertRaises(manager.Failure):
+                manager._targets(dict(targets=[dict(row, model="example")]), self.machine, 1)
+        for row in (self.local, dict(self.peer, account="explicit")):
+            for model in (None, False, [], "a" * 121, "0123\n", "before/after", "-flag", ""):
+                with self.subTest(model=model), self.assertRaises(manager.Failure):
+                    manager._targets(dict(targets=[dict(row, model=model)]), self.machine, 1)
+        self.assertFalse(self.calls)
 
     def test_separate_folder_is_explicit_and_never_relaxes_other_slots(self):
         remote = dict(self.peer, separateFolder=True, folder="/peer/individual")

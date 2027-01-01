@@ -14,6 +14,8 @@ type Props = Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, "value" | "onChan
   value: string | number | undefined | null;
   /** An action picker has no current choice. Only explicit activation runs the action. */
   actionLabel?: string;
+  /** Set false when moving focus must never accept a highlighted fallback. */
+  commitOnTab?: boolean;
   options: readonly DropdownOption[];
   onChange(value: string): void;
 };
@@ -22,7 +24,7 @@ let dismissCurrent: (() => void) | undefined;
 
 /** A controlled select with the app's menu styling, including inside modal dialogs. */
 export function Dropdown(props: Props) {
-  const [own, attrs] = splitProps(props, ["value", "actionLabel", "options", "onChange", "class", "disabled", "id"]);
+  const [own, attrs] = splitProps(props, ["value", "actionLabel", "commitOnTab", "options", "onChange", "class", "disabled", "id"]);
   const uid = createUniqueId(), id = () => own.id || `dropdown-${uid}`;
   let button!: HTMLButtonElement, popup: HTMLDivElement | undefined;
   const [open, setOpen] = createSignal(false), [active, setActive] = createSignal<string>();
@@ -63,7 +65,7 @@ export function Dropdown(props: Props) {
     if (disabled() || e.ctrlKey || e.metaKey) return;
     if (e.key === "Escape") { if (open()) { e.preventDefault(); e.stopPropagation(); close(); } return; }
     if (e.key === "Tab") {
-      if (open() && own.actionLabel) close(false);
+      if (open() && (own.actionLabel || own.commitOnTab === false)) close(false);
       else if (open()) choose(active(), false);
       return;
     }

@@ -24,13 +24,34 @@ import tty
 
 # Some Codex launches expose an empty composer before their first SessionStart.
 deferred_start = agent == "codex" and (home / "deferred-start").exists()
+if "--model" in args:
+    assert os.environ["HGS_ACCOUNT_ID"] == "native-" + agent
+
+def session_start():
+    # Echo argv independently of the approved slot. Some delayed hooks
+    # report no model, or a different one from the displayed footer.
+    reported = home / "reported-model"
+    if reported.exists():
+        event("SessionStart", model=reported.read_text(), require_success=True)
+    elif "--model" in args and not deferred_start:
+        event("SessionStart", model=args[args.index("--model") + 1], require_success=True)
+    else:
+        event("SessionStart", require_success=deferred_start)
+
 if not deferred_start:
-    event("SessionStart")
+    session_start()
 first = True
 
 def prompt(text=""):
     marker = "❯ " if agent == "claude" else "› "
     shown = marker + text
+    footer = home / "model-footer"
+    if agent == "codex" and not text and footer.exists():
+        size = os.get_terminal_size(0)
+        row = size.lines - 3
+        shown = (f"\x1b[{row};1H\x1b[48;5;234m› " + " " * (size.columns - 6)
+                 + f"\x1b[{row+1};1H   \x1b[49m\x1b[{row+2};1H  " + footer.read_text()
+                 + f" · /fixture\x1b[{row+3};1H  ? for shortcuts\x1b[{row};3H")
     if agent == "claude" and text:
         rule = "─" * os.get_terminal_size(0).columns
         shown = f"{rule}\r\n{shown}\r\n{rule}\r\n  paste again to expand\x1b[2;{len(shown)+1}H"
@@ -48,6 +69,14 @@ BRIEF += "a" * (1024 - len((BRIEF + QUESTION).encode())) + QUESTION
 ANSWER = '    value = ' + repr({"Add 19 and 23": 42, QUESTION: 1, BRIEF: 1}) + '[item]'
 
 PROBE = r'''
+    if not pending and line == b"f" and agent == "codex":
+        prompt()
+        continue
+    if not pending and line == b"m" and agent == "claude" and "--model" in args:
+        model = args[args.index("--model") + 1]
+        event("PostModelSwitch", from_model=model, to_model="claude-other", source="auto", require_success=True)
+        prompt()
+        continue
     # A single typed character can win the race with a guarded send.
     if not pending and line == b"d":
         prompt("existing draft")
@@ -67,7 +96,7 @@ PROBE = r'''
     pending = b""
     if deferred_start:
         if first:
-            event("SessionStart", require_success=True)
+            session_start()
             first = False
         event("UserPromptSubmit", prompt=text, require_success=True)
     if agent == "claude":
@@ -244,11 +273,13 @@ class SessionHost(unittest.TestCase):
         self.enterContext(patch.object(Host, "_run", run))
         self.enterContext(patch.object(Host, "connect", watch))
 
-    def install(self, name, agent, source, *, per_hour=None, existing=None):
+    def install(self, name, agent, source, *, per_hour=None, existing=None, model=None):
         root = self.fixture.root / name
         program = root.with_suffix(".py")
         program.write_text(source)
         slot = dict(agent=agent, account="native-" + agent, folder=str(self.fixture.project))
+        if model is not None:
+            slot["model"] = model
         if existing is not None:
             slot["existing"] = existing
         review = dict(package="test." + name, project=self.project, sha256=sha256(program.read_bytes()).hexdigest(),
@@ -272,6 +303,181 @@ class SessionHost(unittest.TestCase):
         send = self.calls[-1]
         self.assertEqual((send["op"], send["id"]), ("send", "b"))
         return send
+
+    def check_model_launch(self, name, agent, model):
+        binding = self.fixture.binding(name)
+        launches = (self.fixture.root / "argv.jsonl").read_text().splitlines()
+        launch, = (r for r in map(json.loads, launches) if r["hgs_session_id"] == binding["session_id"])
+        self.assertEqual(launch["agent"], agent)
+        args = launch["argv"]
+        self.assertNotIn("--account", args)  # Account is a Zerus flag, never forwarded to the agent.
+        self.assertNotIn("-m", args)
+        self.assertFalse(any(arg.startswith("--model=") for arg in args))
+        self.assertEqual(args.count("--model"), int(model is not None))
+        if model is not None:
+            self.assertEqual(args[args.index("--model") + 1], model)
+        info = json.loads(self.fixture.hgs("inspect", name, "--summary"))
+        self.assertEqual(info["account_id"], "native-" + agent)
+        self.assertEqual(info["session_id"], binding["session_id"])
+        return info["model"]
+
+    def test_owner_launch_model_and_account_survive_reopen_and_explicit_results(self):
+        for name, agent, model, source, answer, expected in (
+                ("tally", "codex", "gpt-6.1-" + "x" * 112, TALLY, 42, {"sum": 42}),
+                ("catalog", "claude", "claude-fixture_A.2", CATALOG, 1, {"plum": "fruit"})):
+            with self.subTest(agent=agent):
+                with closing(self.install(name, agent, source, model=model)) as host:
+                    self.enqueue_send(host)
+                    worker = host.audit()[0]["name"]
+                    self.assertEqual(self.check_model_launch(worker, agent, model), model)
+                with closing(self.Host(self.fixture.root / name, cli=test_pause.HGS)) as host:
+                    self.pump_until(host, lambda: host.step() == expected)
+                    self.wait_for_result(agent)
+                    request = host.audit()[-1]["request"]
+                    self.assertEqual(self.fixture.cli("receipt", self.lookups[request]),
+                                     dict(status="confirmed", active=True, value=answer))
+                    self.assertEqual(host.audit()[-1]["delivery"], "submitted")
+                    self.assertEqual(self.check_model_launch(worker, agent, model), model)
+                    self.assertEqual(host.step(), expected)
+        self.assertEqual(len(self.sends), 2)
+
+    def test_reported_model_must_match_the_launch_slot_before_work(self):
+        (self.fixture.root / "reported-model").write_text("different-model")
+        with closing(self.install("tally", "codex", TALLY, model="approved-model")) as host:
+            self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+            self.pump_until(host, lambda: host.step() == dict(phase="start", status="refused"))
+            launch, = host.audit()
+            self.assertEqual(self.check_model_launch(launch["name"], "codex", "approved-model"), "different-model")
+            self.assertFalse(self.lookups or self.sends)
+
+    def switch_claude_model(self, name):
+        before = json.loads(self.fixture.hgs("extension", "provider", "origin", name, "--json"))
+        self.fixture.t("send-keys", "-t", "=" + name + ":", "-l", "m")
+        self.fixture.wait(lambda: self.fixture.binding(name).get("model") == "claude-other")
+        after = json.loads(self.fixture.hgs("extension", "provider", "origin", name, "--json"))
+        self.assertEqual(before, after)  # Same launch, process, run and conversation.
+
+    def test_changed_model_declines_work_before_requesting_a_ticket(self):
+        with closing(self.install("tally", "claude", TALLY, model="claude-approved")) as host:
+            job = self.enqueue_send(host)
+            self.switch_claude_model(host.audit()[0]["name"])
+            host.pump()
+            self.assertEqual(host.connect(host.generation)(dict(op="receipt", request=job)),
+                             dict(status="refused", reason="stale"))
+            self.assertFalse(self.lookups or self.sends)
+
+    def check_model_switch_after_ticket(self, host, agent, switch):
+        job = self.enqueue_send(host)
+        worker = host.audit()[0]["name"]
+        original = host._run
+
+        def change_after_expect(argv, stdin):
+            output = original(argv, stdin)
+            if "expect" in argv:
+                switch(worker)
+            return output
+
+        with patch.object(host, "_run", change_after_expect):
+            host.pump()
+        self.assertEqual(host.connect(host.generation)(dict(op="receipt", request=job)),
+                         dict(status="refused", reason="stale"))
+        (_, request, _), = self.sends  # One guarded owner call. Nothing reached native input.
+        lookup = self.lookups[request]
+        self.assertEqual(self.fixture.cli("action", lookup), {"status": "refused"})
+        self.assertEqual(self.fixture.cli("receipt", lookup), dict(status="abandoned", active=False, late=None))
+        self.assertFalse((self.fixture.root / "state/input_receipts" / (request + ".json")).exists())
+        self.assertFalse((self.fixture.root / ("answers-" + agent)).exists())
+
+    def test_owner_rechecks_model_if_it_changes_after_the_ticket(self):
+        with closing(self.install("tally", "claude", TALLY, model="claude-approved")) as host:
+            self.check_model_switch_after_ticket(host, "claude", self.switch_claude_model)
+
+    def codex_footer(self):
+        catalog = self.fixture.root / ".codex"
+        catalog.mkdir(exist_ok=True)
+        models = [dict(slug=label.lower(), display_name=label, supported_reasoning_levels=[dict(effort=effort)])
+                  for label, effort in (("GPT-6.1-Sol", "high"), ("GPT-6.1-Astra", "low"))]
+        (catalog / "models_cache.json").write_text(json.dumps(dict(models=models)))
+        (self.fixture.root / "model-footer").write_text("GPT-6.1-Sol high")
+
+    def switch_codex_footer(self, name):
+        (self.fixture.root / "model-footer").write_text("GPT-6.1-Astra low")
+        self.fixture.t("send-keys", "-t", "=" + name + ":", "-l", "f")
+        self.fixture.wait(lambda: json.loads(self.fixture.hgs("inspect", name, "--summary"))["model"]
+                          == "gpt-6.1-astra")
+
+    def test_first_codex_job_uses_observed_model_before_session_start(self):
+        (self.fixture.root / "deferred-start").touch()
+        self.codex_footer()
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol")) as host:
+            job = self.enqueue_send(host)
+            name = host.audit()[0]["name"]
+            original = self.fixture.binding(name)
+            self.assertFalse(original.get("conversation_id") or original.get("model"))
+            self.assertEqual(self.check_model_launch(name, "codex", "gpt-6.1-sol"), "gpt-6.1-sol")
+            self.pump_until(host, lambda: host.step() == {"sum": 42})
+            self.wait_for_result("codex")
+            (_, request, _), = self.sends
+            reply = self.fixture.cli("receipt", self.lookups[request])
+            self.assertEqual((reply["status"], reply["value"]), ("confirmed", 42))
+            self.assertEqual(reply["origin"]["run_id"], original["run_id"])
+            self.assertTrue(reply["origin"]["conversation_id"])
+            # SessionStart supplied a conversation but no model. Recheck the
+            # same footer on the second, now conversation-bound message.
+            self.assertFalse(self.fixture.binding(name).get("model"))
+            port = host.connect(host.generation)
+            follow = dict(job, id="c", text=QUESTION)
+            self.assertEqual(port(follow), dict(status="unknown"))
+            query = dict(op="receipt", request=follow)
+            self.pump_until(host, lambda: port(query) == dict(status="confirmed", result=1))
+            self.wait_for_result("codex", count=2)
+            self.assertEqual(len(self.sends), 2)
+
+    def test_missing_codex_model_waits_but_no_input_can_bootstrap_it(self):
+        (self.fixture.root / "deferred-start").touch()
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol")) as host:
+            self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+            self.pump_until(host, lambda: bool(self.first_queries))
+            launch, = host.audit()
+            self.assertEqual(launch["state"], "launched")
+            with host.db:
+                host.db.execute("UPDATE effects SET stamp=stamp-60 WHERE request=?", (launch["request"],))
+            self.pump_until(host, lambda: host.step() == dict(phase="start", status="refused"))
+            self.assertEqual(host.audit()[0]["problem"], "model_unconfirmed")
+            self.assertFalse(self.lookups or self.sends)
+
+    def test_matching_footer_cannot_override_conflicting_session_start(self):
+        (self.fixture.root / "deferred-start").touch()
+        (self.fixture.root / "reported-model").write_text("gpt-6.1-astra")
+        self.codex_footer()
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol")) as host:
+            job = self.enqueue_send(host)
+            self.pump_until(host, lambda: host.step() == {"sum": 42})
+            self.wait_for_result("codex")
+            worker = host.audit()[0]["name"]
+            self.assertEqual(self.fixture.binding(worker)["model"], "gpt-6.1-astra")
+            self.assertEqual(self.check_model_launch(worker, "codex", "gpt-6.1-sol"), "gpt-6.1-sol")
+            port = host.connect(host.generation)
+            follow = dict(job, id="c", text=QUESTION)
+            self.assertEqual(port(follow), dict(status="unknown"))
+            host.pump()
+            self.assertEqual(port(dict(op="receipt", request=follow)), dict(status="refused", reason="stale"))
+            _, (_, request, _) = self.sends
+            self.assertEqual(self.fixture.cli("action", self.lookups[request]), {"status": "refused"})
+            self.assertFalse((self.fixture.root / "state/input_receipts" / (request + ".json")).exists())
+            self.wait_for_result("codex", count=1)
+
+    def test_first_codex_job_refuses_changed_footer_after_ticket(self):
+        (self.fixture.root / "deferred-start").touch()
+        self.codex_footer()
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol")) as host:
+            self.check_model_switch_after_ticket(host, "codex", self.switch_codex_footer)
+
+    def test_owner_rechecks_codex_footer_even_if_the_startup_model_still_matches(self):
+        self.codex_footer()
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol")) as host:
+            self.check_model_switch_after_ticket(host, "codex", self.switch_codex_footer)
+            self.assertEqual(self.fixture.binding(host.audit()[0]["name"])["model"], "gpt-6.1-sol")
 
     def test_long_catalog_instruction_round_trips_as_one_exact_native_input(self):
         header = '# zerus-provider: {"id":"test.catalog","name":"Catalog","api":"provider.session/1",' \
@@ -772,6 +978,8 @@ class SessionHost(unittest.TestCase):
                 closing(self.install("catalog", "claude", CATALOG)) as catalog:
             add = self.enqueue_send(tally)
             label = self.enqueue_send(catalog)
+            self.check_model_launch(tally.audit()[0]["name"], "codex", None)
+            self.check_model_launch(catalog.audit()[0]["name"], "claude", None)
             self.assertNotEqual(add["session"], label["session"])
             self.assertEqual(tally.connect(catalog.generation)(dict(op="targets")),
                              dict(status="refused", reason="inactive"))

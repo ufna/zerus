@@ -113,19 +113,23 @@ def _targets(scope, machine, count):
         if "account" in item:
             _check(type(item["account"]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", item["account"]))
             spec["account"] = item["account"]
+        if "model" in item:
+            _check("account" in spec and "selected" not in item and type(item["model"]) is str
+                   and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}", item["model"]))
+            spec["model"] = item["model"]
         if "selected" in item:
             selected = item["selected"]
             _check(type(selected) is dict and set(selected) == _SESSION_FIELDS
                    and _session_identity(selected, spec["agent"]), "destination")
             spec["selected"] = selected
         if not alias:
-            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account", "selected")}
+            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account", "model", "selected")}
             spec["expected_directory"] = _folder(local)
             target = dict(machine=machine, slots=[spec])
         else:
             # Native resolves the registered computer. Only that owner can
             # inspect its directory and pin it during authorization.
-            _check(set(item) - {"account", "selected"} == {"agent", "computer", "machine", "folder"}
+            _check(set(item) - {"account", "model", "selected"} == {"agent", "computer", "machine", "folder"}
                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", alias)
                    and _id(item["machine"]) and item["machine"] != machine
                    and aliases.setdefault(alias.lower(), item["machine"]) == item["machine"]

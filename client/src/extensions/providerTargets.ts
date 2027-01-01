@@ -9,8 +9,12 @@ export const sessionOwnerLimit = 4;
 export type Placement = { agent: "codex" | "claude"; computer: string; name?: string };
 export type SelectedSession = { launch_id: string; session_id: string; run_id: string; conversation_id: string };
 export type SessionTarget = Placement & {
-  machine?: string; folder?: string; separateFolder?: true; account?: string; selected?: SelectedSession;
+  machine?: string; folder?: string; separateFolder?: true; account?: string; model?: string; selected?: SelectedSession;
 };
+export type ProviderModels = { key: string; choices: ReadonlyMap<string, string> };
+// Model IDs must also fit the launcher's 120-byte hook record.
+export const validModelId = (id: unknown): id is string =>
+  typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id);
 
 export function selection(row: Session | undefined): SelectedSession | undefined {
   if (!row?.tracked || row.state !== "running" || row.archiveId || row.backend ||
@@ -67,20 +71,41 @@ export function providerAccounts(computer: string, agent: Placement["agent"]) {
   return choices;
 }
 
+// Group and profile keys only identify the catalog for this open editor.
+// Refresh on profile changes, independent of other accounts' revisions.
+// A replacement profile or machine under the same alias needs a fresh choice.
+export function providerModelSource({ computer, agent, account, machine }: SessionTarget) {
+  if (!account || (computer ? !machine || peerId(computer) !== machine : machine !== undefined)) return;
+  let source;
+  for (const group of accountsPage().accounts) for (const profile of group.members) {
+    if (profile.host !== computer || profile.provider !== agent || profile.id !== account) continue;
+    if (source || !group.key || !profile.key || !profile.model_supported ||
+        !profile.online || !profile.installed || profile.state === "signed-out") return;
+    const expected = { computer, ...(machine && { machine }), provider: agent, id: account,
+      home: profile.home ?? "", auth_revision: profile.auth_revision ?? "" };
+    const identity = JSON.stringify([group.key, profile.key, expected, machine ?? machineCards[""]?.machine_id]);
+    const key = JSON.stringify([identity, profile.model, profile.effort, profile.state, profile.signed_in]);
+    source = { account: group.key, profile: profile.key, expected, identity, key };
+  }
+  return source;
+}
+
 // Recheck at submission. An SSH alias may have moved while the form was open.
 // The native owner verifies identity and binds the actual working folder.
-export function checkedTargets(rows: SessionTarget[], count: number): SessionTarget[] | undefined {
+export function checkedTargets(rows: SessionTarget[], count: number,
+  catalogs?: readonly (ProviderModels | undefined)[]): SessionTarget[] | undefined {
   if (!Array.isArray(rows) || rows.length !== count || count < 1 || count > sessionTargetLimit) return;
   const checked: SessionTarget[] = [];
   for (const row of rows) {
     if (!validPlacement(row)) return;
-    const { agent, computer, machine, folder, separateFolder, account, selected } = row;
+    const { agent, computer, machine, folder, separateFolder, account, model, selected } = row;
     if (computer) {
       if (!machine || peerId(computer) !== machine ||
           checked.some(prev => prev.machine === machine && prev.computer !== computer)) return;
     } else if (machine !== undefined || folder !== undefined) return;
     if (selected !== undefined) {
-      if (account !== undefined || folder !== undefined || separateFolder !== undefined || !existingRow(computer, agent, selected) ||
+      if (account !== undefined || model !== undefined || folder !== undefined || separateFolder !== undefined ||
+          !existingRow(computer, agent, selected) ||
           Object.keys(row).length !== (computer ? 4 : 3) ||
           checked.some(prev => prev.computer === computer && prev.selected?.session_id === selected.session_id)) return;
       checked.push({ agent, computer, selected: { ...selected }, ...(machine && { machine }) });
@@ -88,7 +113,13 @@ export function checkedTargets(rows: SessionTarget[], count: number): SessionTar
     }
     if (separateFolder !== undefined && separateFolder !== true) return;
     if (account !== undefined && !providerAccounts(computer, agent).has(account)) return;
-    const identity: SessionTarget = { agent, computer, ...(account && { account }), ...(separateFolder && { separateFolder }) };
+    if (model !== undefined) {
+      const source = providerModelSource(row), catalog = catalogs?.[checked.length];
+      if (!validModelId(model) || accountsPage().catalog_loading || !source || !catalog ||
+          catalog.key !== source.key || !catalog.choices.has(model)) return;
+    }
+    const identity: SessionTarget = { agent, computer, ...(account && { account }), ...(model && { model }),
+      ...(separateFolder && { separateFolder }) };
     if (Object.keys(row).length !== Object.keys(identity).length + (computer ? 2 : 0)) return;
     if (!computer) {
       checked.push(identity);

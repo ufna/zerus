@@ -14,6 +14,7 @@ pub(super) struct Target {
     agent: &'static str,
     peer: Option<Peer>,
     account: Option<String>,
+    model: Option<String>,
     selected: Option<Value>,
     binding: Option<Value>,
     separate: bool,
@@ -82,15 +83,27 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             _ => return Err("invalid"),
         };
         let alias = row["computer"].as_str().ok_or("invalid")?;
-        let account = fields
-            .get("account")
-            .map(|v| {
-                v.as_str()
-                    .filter(|s| identifier(s, 128))
-                    .map(str::to_owned)
-                    .ok_or("invalid")
-            })
-            .transpose()?;
+        let optional_identifier = |key: &str| {
+            fields
+                .get(key)
+                .map(|v| {
+                    v.as_str()
+                        .filter(|s| identifier(s, 128))
+                        .map(str::to_owned)
+                        .ok_or("invalid")
+                })
+                .transpose()
+        };
+        let account = optional_identifier("account")?;
+        let model = optional_identifier("model")?;
+        // The native hook journal can retain 120 ASCII characters of a
+        // model identity. A longer choice cannot round-trip exactly.
+        if model
+            .as_ref()
+            .is_some_and(|id| id.len() > 120 || account.is_none())
+        {
+            return Err("invalid");
+        }
         // Renderer input is only a lookup key and refusal constraints.
         // Session label, account and directory come from the native mirror.
         let selection = fields.get("selected");
@@ -101,6 +114,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         };
         if let Some(pin) = selection {
             if account.is_some()
+                || model.is_some()
                 || fields.contains_key("folder")
                 || !pin.as_object().is_some_and(|v| v.len() == 4)
                 || !["launch_id", "session_id", "run_id", "conversation_id"]
@@ -113,6 +127,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         }
         let width = fields.len()
             - usize::from(account.is_some())
+            - usize::from(model.is_some())
             - usize::from(selection.is_some())
             - usize::from(separate);
         let peer = if alias.is_empty() {
@@ -155,6 +170,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             agent,
             peer,
             account,
+            model,
             selected: selection.cloned(),
             binding: None,
             separate,
@@ -349,11 +365,14 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
             targets[index]["separateFolder"] = json!(true);
         }
         let account = target.account.as_deref().unwrap_or(&default_account);
+        message.push_str(&format!("\n{}. {name} — {label} — {account}", index + 1));
+        if let Some(model) = &target.model {
+            targets[index]["model"] = json!(model);
+            let title = render(&text!("Model"));
+            message.push_str(&format!("\n{title} — {model}"));
+        }
         let dir = targets[index]["folder"].as_str().ok_or("invalid")?;
-        message.push_str(&format!(
-            "\n{}. {name} — {label} — {account}\n{dir}",
-            index + 1
-        ));
+        message.push_str(&format!("\n{dir}"));
     }
     let risk = render(&text!("The extension can start agents and send instructions on these computers without asking again. Agents use the accounts shown above and their normal permissions. They can act outside the selected folders."));
     let limit = render(&text!("Access is limited to 128 launches and messages in total over 24 hours. Disable the extension to stop new work. Existing sessions stay open."));
@@ -453,7 +472,7 @@ mod tests {
             );
         }
         assert!(parse(&json!([target, target])).is_err());
-        for field in ["folder", "account", "existing", "name"] {
+        for field in ["folder", "account", "model", "existing", "name"] {
             let mut forged = target.clone();
             forged[field] = json!("substitution");
             assert!(parse(&json!([forged])).is_err());
@@ -465,7 +484,10 @@ mod tests {
         let entry = &confirmed_scope(&plan, None).unwrap().0["targets"][0];
         assert_eq!(entry["machine"], OTHER);
         assert_eq!(entry["folder"], row.cwd);
-        assert!(entry.get("inode").is_none());
+        assert!(entry.get("inode").is_none() && entry.get("model").is_none());
+        let mut forged = remote;
+        forged["model"] = json!("foreign");
+        assert!(parse(&json!([forged])).is_err());
     }
 
     #[test]
@@ -512,6 +534,78 @@ mod tests {
     }
 
     #[test]
+    fn model_requires_an_exact_owner_identifier_on_new_slots() {
+        for invalid in [
+            Value::Null,
+            json!(false),
+            json!(12),
+            json!([]),
+            json!(""),
+            json!("_hidden"),
+            json!("-flag"),
+            json!(".dot"),
+            json!("a/b"),
+            json!("a:b"),
+            json!("a b"),
+            json!("a\n"),
+            json!("a\u{202e}b"),
+            json!("модель"),
+            json!("m".repeat(121)),
+        ] {
+            for mut slot in [local(), remote()] {
+                slot["account"] = json!("fixture");
+                slot["model"] = invalid.clone();
+                assert!(parse(&json!([slot])).is_err(), "{invalid}");
+            }
+        }
+        let mut slot = local();
+        slot["model"] = json!("model-1");
+        assert!(parse(&json!([slot])).is_err());
+        slot["account"] = json!("fixture");
+        slot["effort"] = json!("high");
+        assert!(parse(&json!([slot])).is_err());
+    }
+
+    #[test]
+    fn mixed_review_pages_keep_models_with_their_approved_launches() {
+        let longest = "A8_.".repeat(30);
+        let mut first = local();
+        first["model"] = json!(longest);
+        first["account"] = json!("writer");
+        let mut last = remote();
+        last["model"] = json!("9-Pro.v2_B");
+        last["account"] = json!("second");
+        last["separateFolder"] = json!(true);
+        last["folder"] = json!("/other");
+        let rows = json!([first, remote(), local(), remote(), last]);
+        let request =
+            json!({"op":"enable","id":"example.demo","generation":"c".repeat(32),"targets":rows});
+        assert_eq!(super::super::super::validate(&request), Ok("enable"));
+        let plan = parse(&rows).unwrap();
+        let pin = json!({"folder":"/local","device":"7","inode":"22"});
+        let (scope, pages) = confirmed_scope(&plan, Some(&pin)).unwrap();
+        assert_eq!(
+            scope["targets"][0],
+            json!({"agent":"codex","computer":"","folder":"/local",
+            "device":"7","inode":"22","account":"writer","model":longest})
+        );
+        assert_eq!(scope["targets"][1], remote());
+        assert!(scope["targets"][2].get("model").is_none());
+        assert_eq!(scope["targets"][4], last);
+        assert!(pages.len() >= 2);
+        let label = render(&text!("Model"));
+        assert!(pages[0].contains(&format!("writer\n{label} — {longest}\n/local")));
+        let end = pages.last().unwrap();
+        assert!(end.contains(&format!(
+            "5. Claude — studio — second\n{label} — 9-Pro.v2_B\n/other"
+        )));
+        assert_eq!(
+            pages.join("\n").matches(&format!("\n{label} — ")).count(),
+            2
+        );
+    }
+
+    #[test]
     fn refuses_ambiguous_remote_destinations() {
         for (key, value) in [
             ("machine", "unknown"),
@@ -549,7 +643,10 @@ mod tests {
 
     #[test]
     fn review_uses_live_cards_and_rejects_reassignment() {
-        let plan = parse(&json!([remote(), local(), remote()])).unwrap();
+        let mut explicit = remote();
+        explicit["account"] = json!("fixture");
+        explicit["model"] = json!("chosen");
+        let plan = parse(&json!([remote(), local(), explicit])).unwrap();
         let card = MachineMeta {
             machine_id: Some(NODE.into()),
             ok: Some(true),

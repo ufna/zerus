@@ -2150,6 +2150,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         screens::session_usage,
         screens::accounts_view,
         screens::account_edits::account_edit_open,
+        screens::account_edits::account_profile_models,
         screens::account_edits::account_edit_apply,
         screens::account_edits::account_edit_close,
         screens::account_edits::account_mark_migrate,

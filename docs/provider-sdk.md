@@ -110,8 +110,15 @@ prefixes `studio`, `zerus` and `review` are reserved.
    launches, expand the card and choose **Choose agents and computers**.
    For each slot choose Codex or Claude, a computer and an account.
    **Automatic at launch** follows the computer's current account settings
-   and project priorities. Selecting a profile pins its ID. By default
-   new sessions share one folder per computer. Turn on **Separate folder**
+   and project priorities. Selecting a profile pins its ID. For a new
+   session you can then keep **Account defaults** or choose a model
+   offered by that profile on the selected computer. Review the exact
+   model ID in the native dialog. A missing or changed choice needs a
+   fresh selection. Existing sessions keep their own model settings.
+   The [owner's model check](provider-sessions.md#choosing-a-model)
+   can refuse a launch or a later message.
+
+   By default new sessions share one folder per computer. Turn on **Separate folder**
    for each new session that needs a different working directory. For
    remote sessions enter the absolute paths of existing folders.
    To keep a running session, select its agent and computer, then

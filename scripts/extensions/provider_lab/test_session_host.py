@@ -40,7 +40,7 @@ class Operator(unittest.TestCase):
         if args[-1] == "version":
             return b"hgs"
         if args[-1] == "--describe":
-            return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+            return b'{"sessionAuthority":{"api":"session.owner/1","observedModel":true}}'
         if args[-2] == "caller":
             return b'{"status":"verified"}'
         if args[-2] == "authorize":
@@ -383,6 +383,21 @@ class Operator(unittest.TestCase):
             self.assertFalse(self.root.exists())
             self.assertFalse(self.calls)
 
+    def test_model_choice_requires_owner_support_before_contact(self):
+        self.review["targets"][0]["slots"][0]["model"] = "chosen"
+        self.review["targets"] = self.review["targets"][:1]
+        with closing(host.Host.prepare(self.root, self.program, self.review, cli=self.cli)) as pending:
+            for flag in ({}, {"observedModel": 1}, {"observedModel": False}):
+                description = dict(sessionAuthority=dict(api="session.owner/1", **flag))
+                with patch.object(pending, "_call", return_value=description), \
+                        patch.object(pending, "_provider") as contact, \
+                        self.assertRaisesRegex(ValueError, "unsupported model"):
+                    pending.enroll()
+                contact.assert_not_called()
+                self.assertEqual(pending.db.execute("SELECT attempted FROM owners").fetchone()[0], 0)
+            pending.enroll()
+            self.assertEqual(pending._status(), "active")
+
     def test_owner_gets_only_its_own_slots_and_secrets_travel_in_stdin(self):
         remote = str(uuid.uuid4())
         self.review["per_hour"] = 2
@@ -395,7 +410,7 @@ class Operator(unittest.TestCase):
             if argv[-1] == "version":
                 return b"hgs"
             if argv[-1].endswith("--describe"):
-                return b'{"sessionAuthority":{"api":"session.owner/1"}}'
+                return b'{"sessionAuthority":{"api":"session.owner/1","observedModel":true}}'
             if argv[-2] == "caller":
                 self.assertIsNone(stdin)
                 return b'{"status":"verified"}'
@@ -615,6 +630,32 @@ class Operator(unittest.TestCase):
                     conversation_id=None, first_message_can_send=True)
         api = dict(sessionAuthority=dict(api="session.owner/1", firstMessage=True))
         return snap, api, before
+
+    def test_late_footer_can_bind_the_same_launch_with_no_extra_effect(self):
+        self.review["targets"][0]["slots"][0]["model"] = "chosen"
+        h = self.install()
+        snap, api, before = self.fresh(h)
+        first, = h.audit()
+        for missing in (None, ""):
+            with patch.object(h, "_call", side_effect=[dict(snap, model=missing), api, before]):
+                h.pump()
+            self.assertEqual(h.audit(), [first])
+        with patch.object(h, "_call", side_effect=[dict(snap, model="chosen"), api, before]):
+            h.pump()
+        self.assertEqual(h.audit(), [dict(first, state="confirmed")])
+
+    def test_absent_model_expires_without_default_or_repeat(self):
+        self.review["targets"][0]["slots"][0]["model"] = "chosen"
+        h = self.install()
+        snap, api, before = self.fresh(h)
+        first, = h.audit()
+        with patch.object(host.time, "time", return_value=first["stamp"] + 60), \
+                patch.object(h, "_call", side_effect=[snap, api, before]):
+            h.pump()
+        self.assertEqual(h.audit(), [dict(first, state="refused", problem="model_unconfirmed")])
+        with patch.object(h, "_call") as call:
+            h.pump()
+            call.assert_not_called()
 
     def test_first_job_needs_fresh_codex_readiness_and_owner_support(self):
         h = self.install()
