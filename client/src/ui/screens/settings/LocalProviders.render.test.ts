@@ -1256,6 +1256,19 @@ it.each([
   expect(ipc.views).not.toHaveBeenCalled();
 });
 
+it("finds the local console without installing or probing a provider and hides it during diagnostics", async () => {
+  ipc.registry.mockResolvedValueOnce(inventory());
+  mount(ExtensionsSection);
+  await settle();
+  search("console");
+  expect(group().querySelector(".provider-console")?.textContent).toContain("Connect local console");
+  expect(document.querySelector(".catalog-empty")).toBeNull();
+  setExtensionsPaused(true);
+  expect(document.querySelector(".provider-console")).toBeNull();
+  expect(requests()).toEqual([{ request: { op: "list" } }]);
+  expect(ipc.views).not.toHaveBeenCalled();
+});
+
 it("requires a fresh list after stale or unconfirmed changes without disclosing native errors or retrying", async () => {
   ipc.registry.mockResolvedValueOnce(inventory(first, second)).mockRejectedValueOnce("stale")
     .mockResolvedValueOnce(inventory(active, second)).mockRejectedValueOnce(new Error("/private/path"))

@@ -4,7 +4,8 @@ import { createEffect, createSignal, lazy, on, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr, trNoop } from "../i18n";
 import { detailTab, page, selected, setDetailTab, setPage, subagentOpen } from "../store/ui";
-import { retireProvider } from "../ui/providers/provider";
+import { providerNames, retireProvider } from "../ui/providers/provider";
+export { providerNames, validProviderId } from "../ui/providers/provider";
 import type { Session } from "../ui/sessions/types";
 import { extensionsPaused } from "./diagnostics";
 import type { InstalledProvider } from "./localProviders";
@@ -15,18 +16,6 @@ export const localProviders = () => extensionsPaused() ? [] : installed()?.map(p
 export const activeProvider = (id: string) => installed()?.find(item => item.id === id);
 const visible = () => localProviders().length > 0;
 let probed = false;
-
-export function validProviderId(id: unknown): id is string {
-  return typeof id === "string" && id.length <= 64 && /^[a-z0-9-]+\.[a-z0-9-]+$/.test(id);
-}
-
-export function providerNames(value: unknown): string[] {
-  if (!value || typeof value !== "object" || Object.keys(value).length !== 1 || !("providers" in value)) return [];
-  const list = value.providers;
-  if (!Array.isArray(list) || list.length > 4 || new Set(list).size !== list.length) return [];
-  for (const id of list) if (!validProviderId(id)) return [];
-  return list;
-}
 
 async function discover() {
   if (probed || installed() || !inTauri()) return;

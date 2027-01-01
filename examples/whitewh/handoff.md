@@ -39,8 +39,9 @@ receipt, use the [private Linux source operator](examples/whitewh/control.md).
 The `release` pipeline includes Build and ends at Lead. For Land, select
 the [local Git update pipeline](examples/whitewh/publication.md).
 A [foreground watch](examples/whitewh/auto.md) can drive approved work
-and measure one named attempt. Keep the operator separate from the
-desktop registry.
+and measure one named attempt. To edit the plan and inspect builds in
+your running Linux desktop, [connect the local console](examples/whitewh/console.md#connect).
+Keep the operator separate from the desktop registry.
 
 For a manual build decision in the desktop app, change each `release`
 task to `desktop` before generating the program. In the app, select

@@ -406,8 +406,27 @@ An operator can register up to four installations for the existing desktop
 preview. In a separate process, open the approved hosts, create
 `SessionViews([first, second])` from `session_views` and call
 `serve(path)` with a fresh absolute socket path in a private directory.
-Set `ZERUS_PROVIDER_V1_SOCKET` to that path when starting a development
-desktop. Keep the private operator directories outside the socket directory.
+Keep the private operator directories outside the socket directory.
+
+On Linux, use the socket name `views.sock` inside a dedicated directory
+owned by your desktop user. Use mode 0700 on the directory and set umask
+0077 before binding. In the running app, choose **Settings → Extensions
+→ Local providers → Connect local console…**. Select the directory and
+confirm only an operator you trust. Its pages receive actions, text and
+files you submit to them. The panel supports page views, commands and
+outcome checks. Its page names and tickets stay separate from installed
+providers. It never grants access to sessions. The operator continues to
+use any authority already approved for it.
+
+Leaving the panel disconnects the display. This neither revokes an
+installation nor cancels a submitted action. If the socket is replaced,
+disconnect and review a new connection. Check uncertain outcomes before
+submitting more work. This mode requires Linux procfs and a matching
+local user. It never stores the path as a startup preference.
+
+For session tabs or groups, set `ZERUS_PROVIDER_V1_SOCKET` to the socket
+path when starting a development desktop. This selects the operator for
+the entire process and temporarily replaces installed provider views.
 The [view contract](provider-sdk.md) lets the desktop list providers,
 display pages, tabs and session groups, submit offered commands and recover command
 outcomes. A command changes private state. A subsequent scheduled step may

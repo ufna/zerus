@@ -5,6 +5,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import threading
 import time
@@ -272,12 +273,37 @@ class Console:
             return
 
 
+def panel_endpoint(value):
+    """The picker and console agree on one socket inside an existing private directory."""
+    try:
+        directory = control.canonical(value)
+        info = directory.lstat()
+    except (OSError, RuntimeError, ValueError, control.Refused):
+        raise control.Refused("private_panel_required") from None
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o700, "private_panel_required")
+    path = directory / "views.sock"
+    # Linux pathname sockets need a terminating NUL in sun_path[108].
+    require(len(os.fsencode(path)) < 108, "panel_path_too_long")
+    try:
+        existing = path.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        # Only the gateway can recover its own recorded interrupted socket.
+        require(stat.S_ISSOCK(existing.st_mode) and existing.st_uid == os.geteuid(), "occupied_panel_socket")
+    return path, info
+
+
 def parse(argv):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("serve", "review"))
     parser.add_argument("--operator", required=True)
     parser.add_argument("--generation", required=True)
-    parser.add_argument("--socket")
+    endpoint = parser.add_mutually_exclusive_group()
+    endpoint.add_argument("--panel", action="append", metavar="DIR",
+                          help="Serve views.sock in an existing private directory (mode 0700) for Connect local console")
+    endpoint.add_argument("--socket", metavar="PATH", help="Serve a custom display socket path (advanced)")
     parser.add_argument("--usage", action="store_true")
     parser.add_argument("--tools", nargs=2, action="append", metavar=("RECIPE", "SHA256"),
                         help="Check local prerequisites once for the current Build, without proposing a run")
@@ -311,15 +337,21 @@ def execute(args):
         require(args.until and args.repo and args.head and args.build_file, "incomplete_scope")
         gate = console_gate.Gate(root, **fields)
     if args.action == "review":
-        require(gate and not args.socket and not args.usage and not args.expect, "invalid_review")
+        require(gate and args.panel is None and args.socket is None and not args.usage and not args.expect,
+                "invalid_review")
         candidate = gate.review()
         require(candidate["generation"] == args.generation, "different_installation")
         print(json.dumps(candidate, sort_keys=True))
         return
-    require(args.socket, "missing_socket")
-    path = Path(args.socket)
-    require(path.is_absolute() and str(path) == args.socket and path.parent.resolve(strict=True) == path.parent
-            and path.parent != root and root not in path.parents, "private_socket_required")
+    if args.panel:
+        require(len(args.panel) == 1, "one_panel_required")
+        path, directory_info = panel_endpoint(args.panel[0])
+    else:
+        require(args.socket, "missing_socket")
+        path = Path(args.socket)
+        require(path.is_absolute() and str(path) == args.socket
+                and path.parent.resolve(strict=True) == path.parent, "private_socket_required")
+    require(root not in path.parents, "private_socket_required")
     control.private(path.parent)
     control.outside_checkout(path)
     with closing(control.session_host._open(root)) as db:
@@ -333,6 +365,11 @@ def execute(args):
     snapshot = usage.collect(root, args.generation) if args.usage else None
     with closing(control.OperatorHost(root, cli="/usr/bin/false")) as owner:
         console = Console(owner, args.generation, gate=gate, expected=args.expect, snapshot=snapshot, tools=tools)
+        if args.panel:
+            # Usage collection or proposal review may have taken time.
+            _, current = panel_endpoint(args.panel[0])
+            require(os.path.samestat(directory_info, current), "changed_panel")
+            control.outside_checkout(path)
         with gateway.serve_at(path) as server:
             server.settimeout(1)
             print('{"status":"ready"}', flush=True)

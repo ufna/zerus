@@ -11,7 +11,8 @@ team's current controls can apply a decision.
 
 When a Lead request has been pending for **20 minutes or more**, **Needs
 attention** shows the count alongside any replies to review. This works
-with installed teams and teams connected through the [Linux console](console.md).
+with installed teams and the Linux console's [advanced socket mode](console.md#advanced-socket-mode).
+The [local console panel](console.md#connect) shows team pages only.
 Open **Workflow → Team operations → Lead inbox** to see which requests
 are still queued, starting or running. **Waiting for you** shows the count
 as well. The timer starts when the request is created and includes time

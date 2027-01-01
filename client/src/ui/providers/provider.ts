@@ -9,7 +9,19 @@ type Receipt = { pin: Pin; status: "busy" | "stale" | "refused" | "unknown" | "a
 type Unresolved = Surface & { token: string };
 type Snapshot = { token: string; view: View; unresolved?: Unresolved };
 
-function opaque(value: unknown): value is string {
+export function validProviderId(id: unknown): id is string {
+  return typeof id === "string" && id.length <= 64 && /^[a-z0-9-]+\.[a-z0-9-]+$/.test(id);
+}
+
+export function providerNames(value: unknown): string[] {
+  if (!value || typeof value !== "object" || Object.keys(value).length !== 1 || !("providers" in value)) return [];
+  const list = value.providers;
+  if (!Array.isArray(list) || list.length > 4 || new Set(list).size !== list.length) return [];
+  for (const id of list) if (!validProviderId(id)) return [];
+  return list;
+}
+
+export function opaque(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
 }
 
@@ -24,9 +36,14 @@ function validUnresolved(value: unknown): value is Unresolved {
      (value.surface === "tab" && (opaque(value.selection) || memberSelection(value.selection))));
 }
 
-export async function readView(binding: Binding): Promise<Snapshot | undefined> {
+function exchange<T>(connection: string | undefined, request: object) {
+  if (connection !== undefined) return invoke<T>("provider_console_views", { connection, request });
+  return invoke<T>("provider_views", { request });
+}
+
+export async function readView(binding: Binding, connection?: string): Promise<Snapshot | undefined> {
   try {
-    const data = await invoke<Partial<Snapshot>>("provider_views", { request: { op: "view", ...binding } });
+    const data = await exchange<Partial<Snapshot>>(connection, { op: "view", ...binding });
     if (!data || !opaque(data.token) || !validView(data.view, binding.surface)) return;
     const snapshot = { token: data.token, view: data.view };
     const count = Object.keys(data).length;
@@ -38,7 +55,7 @@ export async function readView(binding: Binding): Promise<Snapshot | undefined> 
 // Keep only the last operation per discovered provider (at most four), even
 // across page and session changes. The recovery path never retains input and
 // cannot reconstruct the original command.
-function channel() {
+export function createProviderChannel(connection?: string) {
   const [last, setLast] = createSignal<Receipt>();
   const busy = () => last()?.status === "busy";
   const blocked = () => !!last() && last()?.status !== "applied";
@@ -46,7 +63,7 @@ function channel() {
     setLast({ pin, status: "busy" });
     const request = action ? { op: "command", ...pin, ...action } : { op: "outcome", ...pin };
     try {
-      const data = await invoke<{ status: unknown }>("provider_views", { request });
+      const data = await exchange<{ status: unknown }>(connection, request);
       if (data && Object.keys(data).length === 1 &&
           (data.status === "applied" || data.status === "stale" || data.status === "refused")) {
         setLast({ pin, status: data.status });
@@ -57,6 +74,7 @@ function channel() {
   }
   return {
     last, busy, blocked,
+    read: (binding: Binding) => readView(binding, connection),
     restore(pin: Pin) {
       if (!busy() && last()?.status !== "unknown" && last()?.pin.token !== pin.token)
         setLast({ pin, status: "unknown" });
@@ -81,7 +99,8 @@ function channel() {
   };
 }
 
-const operations = new Map<string, ReturnType<typeof channel>>();
+export type ProviderChannel = ReturnType<typeof createProviderChannel>;
+const operations = new Map<string, ProviderChannel>();
 // Late command replies belong to the old channel. Deleting its entry keeps
 // a replacement installation from inheriting either its pin or its outcome.
 export function retireProvider(provider: string) {
@@ -90,6 +109,6 @@ export function retireProvider(provider: string) {
 
 export function providerOperations(provider: string) {
   let state = operations.get(provider);
-  if (!state) operations.set(provider, state = channel());
+  if (!state) operations.set(provider, state = createProviderChannel());
   return state;
 }

@@ -33,7 +33,10 @@ later at `/usr/bin/python3`. On Linux it uses Bubblewrap at
 `/usr/bin/bwrap` with user namespaces. On macOS it uses the standard
 Xcode or Command Line Tools Python framework and `/usr/bin/sandbox-exec`.
 If the isolated test worker cannot start, the manager reports an unavailable
-runtime. There is no unrestricted fallback. Setting
+runtime. There is no unrestricted fallback. On Linux you can also
+[connect a local console](provider-sessions.md#display-and-trusted-input)
+from Settings to open a running operator's pages alongside installed
+tools. The console uses its existing approvals. Setting
 `ZERUS_PROVIDER_V1_SOCKET` explicitly selects the separate development
 operator for that run. Restart without it to use the installed tools.
 

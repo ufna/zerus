@@ -1,5 +1,13 @@
 @layer components {
   .provider-screen { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 18px 20px; }
+  .provider-console {
+    margin-block: 10px; padding: 12px; border-radius: var(--z-radius-md); background: var(--z-color-tile);
+    font-size: var(--fs-sm); color: var(--z-color-text-2); overflow-wrap: anywhere;
+  }
+  .provider-connect { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .provider-connect > :first-child { flex: 1 1 16rem; }
+  .provider-connect .btn { max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal; }
+  .provider-connect [role=alert] { flex-basis: 100%; margin: 0; }
   .tab-body .provider-screen { padding: 12px; }
   .provider-panel {
     display: flex; flex-wrap: wrap; align-items: center; gap: 12px;

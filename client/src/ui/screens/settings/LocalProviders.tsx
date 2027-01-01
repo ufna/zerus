@@ -5,7 +5,9 @@ import {
 } from "../../../extensions/localProviders";
 import { openInstalledProvider, resultNoteNotice } from "../../../extensions/providerWorkspace";
 import { tr, trNoop, uiLanguage } from "../../../i18n";
+import { platform } from "../../../store/shortcuts";
 import { Icon } from "../../lib/icons";
+import { ProviderConsole } from "../../providers/ProviderConsole";
 import { ExtensionCard } from "./ExtensionCard";
 import { SessionPlacements, SessionSetup } from "./ProviderSessions";
 import { Group, Status } from "./ui";
@@ -94,6 +96,9 @@ export function LocalProviders(props: {
     }</Show>
     <Show when={issue()}>{reason => <p role="alert" class="set-foot">{providerError(reason())}</p>}</Show>
     <Show when={issue() === "store" || issue() === "read"}><AccessHelp /></Show>
+    <Show when={platform === "linux" && !extensionsPaused() && inventory()?.reason !== "operator"}>
+      <ProviderConsole tr={tr} />
+    </Show>
     <For each={props.entries}>{item => {
       let current = true;
       onCleanup(() => { current = false; });

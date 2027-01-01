@@ -1,4 +1,4 @@
-//! Desktop providers or an explicitly configured development operator.
+//! Desktop providers, a configured development operator, or a separately trusted console.
 //! The webview never supplies a path, executable, session identity or native action.
 #[cfg(test)]
 use serde_json::json;
@@ -8,6 +8,9 @@ const FAILED: &str = "provider unavailable";
 const DOCUMENT_BYTES: u64 = 65_536;
 #[cfg(unix)]
 const FRAME_BYTES: usize = 4096;
+
+#[cfg(target_os = "linux")]
+mod console;
 
 fn forbidden(c: char) -> bool {
     c.is_control()
@@ -127,10 +130,13 @@ mod local {
 
     static SLOTS: Semaphore = Semaphore::const_new(4);
 
-    async fn exchange(path: PathBuf, data: Vec<u8>) -> io::Result<Value> {
-        // SAFETY: geteuid has no arguments or preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let checked = path.clone();
+    enum Address {
+        Development(PathBuf),
+        #[cfg(target_os = "linux")]
+        Console(std::sync::Arc<console::Endpoint>),
+    }
+
+    async fn development(checked: PathBuf, uid: u32) -> io::Result<PathBuf> {
         tokio::task::spawn_blocking(move || {
             let root = checked.parent().ok_or(io::ErrorKind::InvalidInput)?;
             let dir = root.symlink_metadata()?;
@@ -144,12 +150,29 @@ mod local {
             {
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied));
             }
-            Ok(())
+            Ok(checked)
         })
-        .await??;
+        .await?
+    }
+
+    async fn exchange<T: serde::de::DeserializeOwned>(
+        address: Address,
+        data: Vec<u8>,
+    ) -> io::Result<T> {
+        // SAFETY: geteuid has no arguments or preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let path = match &address {
+            Address::Development(path) => development(path.clone(), uid).await?,
+            #[cfg(target_os = "linux")]
+            Address::Console(endpoint) => endpoint.checked_address(uid).await?,
+        };
         let mut socket = UnixStream::connect(path).await?;
         if socket.peer_cred()?.uid() != uid {
             return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        #[cfg(target_os = "linux")]
+        if let Address::Console(endpoint) = &address {
+            endpoint.checked_address(uid).await?;
         }
         socket.write_u32(data.len() as u32).await?;
         socket.write_all(&data).await?;
@@ -159,10 +182,33 @@ mod local {
         }
         let mut body = vec![0; size as usize];
         socket.read_exact(&mut body).await?;
+        // Serde also accepts positional arrays for derived structs. Every
+        // console response, including the typed inventory, must be an object.
+        #[cfg(target_os = "linux")]
+        if matches!(address, Address::Console(_))
+            && body.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{')
+        {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         Ok(serde_json::from_slice(&body)?)
     }
 
     pub(super) async fn call(path: PathBuf, request: Value) -> Result<Value, &'static str> {
+        framed(Address::Development(path), request).await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn pinned<T: serde::de::DeserializeOwned>(
+        endpoint: std::sync::Arc<console::Endpoint>,
+        request: Value,
+    ) -> Result<T, &'static str> {
+        framed(Address::Console(endpoint), request).await
+    }
+
+    async fn framed<T: serde::de::DeserializeOwned>(
+        address: Address,
+        request: Value,
+    ) -> Result<T, &'static str> {
         let _slot = SLOTS.try_acquire().map_err(|_| FAILED)?;
         // A member command has two additional read-only roster checks.
         // Allow five seconds per callback plus two for the exchange.
@@ -186,7 +232,7 @@ mod local {
         if data.len() > bound {
             return Err(FAILED);
         }
-        tokio::time::timeout(Duration::from_secs(timeout), exchange(path, data))
+        tokio::time::timeout(Duration::from_secs(timeout), exchange(address, data))
             .await
             .map_err(|_| FAILED)?
             .map_err(|_| FAILED)
@@ -278,6 +324,41 @@ pub async fn provider_views(app: tauri::AppHandle, request: Value) -> Result<Val
     crate::local_provider::display(&app, request)
         .await
         .map_err(|_| FAILED)
+}
+
+#[tauri::command]
+pub async fn provider_console_connect(
+    app: tauri::AppHandle,
+) -> Result<Option<Value>, &'static str> {
+    #[cfg(target_os = "linux")]
+    if console::available() {
+        return console::connect(app).await;
+    }
+    let _ = app;
+    Err(FAILED)
+}
+
+#[tauri::command]
+pub async fn provider_console_views(
+    connection: String,
+    request: Value,
+) -> Result<Value, &'static str> {
+    #[cfg(target_os = "linux")]
+    if console::available() {
+        return console::views(&connection, request).await;
+    }
+    let _ = (connection, request);
+    Err(FAILED)
+}
+
+#[tauri::command]
+pub async fn provider_console_disconnect(connection: String) -> Result<(), &'static str> {
+    #[cfg(target_os = "linux")]
+    if console::available() {
+        return console::disconnect(&connection).await;
+    }
+    let _ = connection;
+    Err(FAILED)
 }
 
 #[test]
