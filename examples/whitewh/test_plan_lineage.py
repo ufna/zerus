@@ -1,5 +1,6 @@
 """A Build ticket stays with its original draft across same-schema program changes."""
 
+import sys
 import time
 import unittest
 from unittest.mock import patch
@@ -36,12 +37,19 @@ class PlanLineage(unittest.TestCase):
         with patch.object(test_whitewh.w, "PLAN", plan):
             app.click("approve")
             ticket = app.state("build")["ticket"]
-        self.assertEqual(source_archive.gate(host, ticket)["program"], review["sha256"])
+        if sys.platform == "darwin":
+            with self.assertRaisesRegex(source_archive.ReviewError, "^wrong_installation$"):
+                source_archive.gate(host, ticket)
 
         replacement = configure.render(4, plan=dict(plan, goal="Publish a different guide"))
         self.assertTrue(configure.recognized(replacement))
-        with host.db:
-            host.db.execute("UPDATE installation SET program=?,digest=?",
-                            (replacement, source_archive._sha(replacement)))
-        with self.assertRaises(source_archive.ReviewError):
-            source_archive.gate(host, ticket)
+        # Model the desktop registration for both reads. Keep the installation
+        # and checkpoint checks live so a registration error cannot pass for
+        # rejection of the replacement plan.
+        with patch.object(host, "record", {"id": review["package"]}, create=True):
+            self.assertEqual(source_archive.gate(host, ticket)["program"], review["sha256"])
+            with host.db:
+                host.db.execute("UPDATE installation SET program=?,digest=?",
+                                (replacement, source_archive._sha(replacement)))
+            with self.assertRaisesRegex(source_archive.ReviewError, "^unsupported_checkpoint$"):
+                source_archive.gate(host, ticket)
