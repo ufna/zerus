@@ -43,7 +43,7 @@ The module accepts one UTF-8 JSON document up to 64 KiB. It refuses
 duplicate keys, invalid dependencies, first-pass costs above the
 installation limit or a different number of slots. The desktop limit
 is 128. For a [larger plan](quota.md), save the JSON and open it in
-the Linux launcher. For Build, Command or Land on the default desktop ID,
+the Linux launcher. For Build, Command or Land in Zerus,
 [attach the Linux kit](console.md#use-tools-with-an-installed-team) before approval. For manual
 build review use the `desktop` pipeline.
 
@@ -82,6 +82,9 @@ Set `REVIEWED_SHA256` to the digest from the first command after checking
 the draft, package ID `whitewh.teams-docs` and limits. Use **Add provider**
 and check that same ID and digest. Repeat with a different name for the
 second team. Choose the active team on the providers page.
+For [installed tools](console.md#use-tools-with-an-installed-team), pass
+`--desktop-key docs` on every command for this team. Its program digest
+and approvals belong to that team alone.
 The [source operator](control.md) keeps the default package ID and separates
 teams by private operator directory. Omit `--desktop-key` for that workflow.
 
@@ -200,7 +203,7 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    generated Python program together. Do not mix a new plan with an older
    team's history or use a plan as an update to an existing installation.
 3. If any task uses `release`, [attach the matching Linux kit](console.md#use-tools-with-an-installed-team)
-   to the default installation before phase approval. Keep the file in a private directory
+   to the same installation before phase approval. Keep the file in a private directory
    with file mode 0600. The CLI writes that mode by default. The measured
    Build must belong to that same installation. For a manual build decision in the [desktop](README.md),
    change each such task to `desktop` before generating the program.

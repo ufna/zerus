@@ -696,7 +696,8 @@ def _read_result(db, ticket, *, original=False):
              and (not scope.get("requiresLanding") or scope["full"] and not scope["selected"])
              and row["measured"] == (not scope["reuse"]) and row["cache_key"] == _cache_key(scope), "changed_approval")
     install = db.execute("SELECT generation,project,package FROM control ORDER BY seq LIMIT 1").fetchone()
-    _require(install and tuple(install) == (scope["installation"], scope["project"], "whitewh.teams"),
+    package = scope.get("package", source.DEFAULT_PACKAGE)
+    _require(install and tuple(install) == (scope["installation"], scope["project"], package),
              "wrong_installation")
     result = dict(status="unconfirmed", request=row["request"], scope=scope, scopeSha256=row["approved"])
     proof = db.execute("SELECT * FROM whitewh_receipts WHERE ticket=?", (ticket,)).fetchone()
@@ -851,7 +852,8 @@ def verified(host, ticket):
     _require(install["generation"] == host.generation == scope["generation"] and install["state"] == "active"
              and install["expires"] > time.time() and time.monotonic() < host._until
              and install["digest"] == _sha(install["program"]) == scope["program"]
-             and source.recognized(install["program"]) and not source.session_update.pending(host)
+             and source.package_for(host) == scope.get("package", source.DEFAULT_PACKAGE)
+             and source.reviewed_program(host, install["program"]) and not source.session_update.pending(host)
              and not host.unsettled(), "stale_generation")
     info = {key: scope[key] for key in ("installation", "project", "generation", "program", "ticket",
             "task", "attempt", "selected", "full", "snapshotSha256", "recipeSha256")}
@@ -1231,6 +1233,7 @@ def history(root, *, before=None, limit=10, suite=None):
 
 def recover(host, ticket, *, reviewed=None):
     with host._lock(seconds=1):
+        source.require_installation(host)
         result = _read_result(host.db, ticket)
         if reviewed is not None:
             _require(reviewed == result and not result.get("missingNotification"), "changed_notification")

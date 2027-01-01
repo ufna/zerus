@@ -402,10 +402,13 @@ def _installed_review(args, host):
     action = args.action
     with host._lock(seconds=1):
         program, expires = host.db.execute("SELECT program,expires FROM installation").fetchone()
-        control.require(control.recognized(program) and control.digest(program) == args.program,
+        control.require(source.reviewed_program(host, program) and control.digest(program) == args.program,
                         "wrong_kit_or_program")
         pin = dict(format="whitewh.installed/1", program=args.program, generation=host.generation,
                    installation=host.record["installation"], expires=expires)
+        # Preserve default installations' existing attachment and recovery bindings.
+        if args.desktop_key is not None:
+            pin["package"] = host.record["id"]
         binding = _digest(pin)
         if action in ("status", "recover", "cancel"):
             return _installed_receipt(args, host, pin, binding, program)
@@ -469,7 +472,11 @@ def _installed_review(args, host):
 def installed(args):
     """The desktop remains the only scheduler. Review an attachment or one exact gate."""
     control.require(sys.platform == "linux", "linux_required")
-    with session_desktop.local_tool(args.registry, control.PAGE["provider"], args.program) as host:
+    try:
+        package = source.DEFAULT_PACKAGE if args.desktop_key is None else source.desktop_package(args.desktop_key)
+    except ValueError:
+        raise control.Refused("invalid_desktop_key") from None
+    with session_desktop.local_tool(args.registry, package, args.program) as host:
         summary, execute = _installed_review(args, host)
         digest = _digest(summary)
         if args.action == "status":

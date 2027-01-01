@@ -12,7 +12,7 @@ sessions, records their numeric verdicts and owns the plan. The **Test**
 stage records what an agent reports. To require a measured run, add a
 **Build** gate and verify the evidence for that attempt. On Linux you
 can [attach tools](console.md#use-tools-with-an-installed-team) to the
-default desktop installation for Build, Command and Land. Operator steps
+default or a named desktop installation for Build, Command and Land. Operator steps
 below use the [source operator CLI](control.md) and its [session contract](../../docs/provider-sessions.md).
 The [Linux console](console.md) can attach the app to this same source
 operator through the existing display socket. It supports team controls,

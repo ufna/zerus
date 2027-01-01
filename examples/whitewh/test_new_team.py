@@ -50,6 +50,12 @@ class NewTeam(unittest.TestCase):
             self.assertNotEqual(named, plain)
             self.assertEqual(plain.partition(b"\n")[2], named.partition(b"\n")[2])
             self.assertFalse(configure.recognized(named))
+            self.assertTrue(configure.recognized(named, desktop_key=key))
+            self.assertFalse(configure.recognized(named, desktop_key="other"))
+            self.assertFalse(configure.recognized(plain, desktop_key=key))
+            self.assertFalse(configure.recognized(named + b"\n", desktop_key=key))
+            self.assertFalse(configure.recognized(named.replace(b"WhiteWh Teams / ", b"WhiteWh Teams # ", 1),
+                                                  desktop_key=key))
             self.assertEqual(preview["plan"], data)
         for key in ("", "2a", "-a", "1", "a-", "b.", "a" * 25, "док", "x\n", 'q"', "a/b", True, 9):
             with self.subTest(key=key), self.assertRaises(ValueError):

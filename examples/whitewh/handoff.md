@@ -26,15 +26,19 @@ Open [New team](new-team.html) from this folder. Pick a template or open a
 JSON proposal from an agent. Review the team and each assignment, then
 download the Python provider. The page works offline. Save the JSON too
 if you want to edit the plan later. See [the agent format and CLI](examples/whitewh/new-team.md)
-to prepare or verify the exact same program from a terminal.
+to prepare or verify the exact same program from a terminal. The wizard
+enables review notes by default. To reproduce that choice, add `--findings`
+to both CLI commands. Keep the same `--desktop-key` for a named team.
 To start with one local Lead and review several rounds, follow
 [Planning rounds](examples/whitewh/planner.md). You can also give the
 downloaded request to an ordinary session yourself.
 
 The **Game project** template uses the `code` pipeline. Replace the sample
 filenames and choose a shared folder at installation. The Test stage asks
-a member for a verdict. For an isolated build, choose a pipeline with
-Build and follow the [shared project recipe](examples/whitewh/auto.md#separate-a-shared-task-from-pre-existing-edits).
+a member for a verdict. To measure a committed candidate, choose a
+pipeline with Build and attach the tools below. If you need selected
+uncommitted edits, the [shared project recipe](examples/whitewh/auto.md#separate-a-shared-task-from-pre-existing-edits)
+uses a separate private operator. Choose that setup before starting work.
 
 ## Install the extension
 
@@ -42,7 +46,8 @@ Choose the evidence you need before generating your program.
 
 * **A person's decision.** Use the `desktop` pipeline for manual build
   evidence on Linux or macOS.
-* **A measured check.** Use the default `whitewh.teams` ID on Linux.
+* **A measured check.** Use the default `whitewh.teams` ID or a
+  [named team](examples/whitewh/new-team.md#keep-several-teams-in-the-desktop) on Linux.
   The `release` pipeline measures Build and ends at Lead. For a local
   branch update choose [Land](examples/whitewh/publication.md). A custom
   pipeline can use [Command](examples/whitewh/command-stage.md).

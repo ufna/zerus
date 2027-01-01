@@ -116,7 +116,7 @@ def _cleared(host, ticket):
     verified = runner.verified(host, ticket)
     _require(verified["full"] is True and verified["selected"] == 0, "need_full_committed_run")
     active = host.db.execute("SELECT program FROM installation").fetchone()
-    _require(source.recognized(active["program"]), "unreviewed_program")
+    _require(source.reviewed_program(host, active["program"]), "unreviewed_program")
     checkpoint = host.state_dir / "checkpoint"
     _require(checkpoint.resolve(strict=True) == checkpoint and
              checkpoint.with_name("checkpoint.initialized").is_file(), "missing_gate")
@@ -316,6 +316,7 @@ def decline(host, ticket):
 def cancel(host, ticket, expected):
     with host._lock(seconds=1), host.db as db:
         db.execute("BEGIN IMMEDIATE")
+        source.require_installation(host)
         row = find(db, ticket)
         _require(row["status"] in ("queued", "cancelled", "held", "checking")
                  and row["scopeSha256"] == expected, "not_queued")
@@ -380,6 +381,7 @@ def status(root, ticket, repo=None):
 def deliver(host, ticket):
     """Report one recorded decision. Neither retrying nor recovering this step invokes Git."""
     with host._lock(seconds=1):
+        source.require_installation(host)
         row = find(host.db, ticket)
         outcome = row["status"]
         _require(outcome in ("confirmed", "cancelled"), "no_landing_outcome")

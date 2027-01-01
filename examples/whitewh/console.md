@@ -3,27 +3,35 @@
 ## Use tools with an installed team
 
 For a Linux team in **Local providers**, keep that installation and the
-matching maintainer kit. This path supports the default `whitewh.teams`
-ID. Named installations and macOS can still use the manual evidence
-pipeline. The kit runs with your own OS rights. Use it only from a trusted
+matching maintainer kit. Both the default `whitewh.teams` and
+[named teams](new-team.md#keep-several-teams-in-the-desktop) can use these tools.
+On macOS use the manual evidence pipeline. The kit runs with your own OS
+rights. Use it only from a trusted
 source outside projects and agent folders. The attachment enables gate
 selection. Each actual build, command or Git change has a separate review.
 The desktop stays in charge of sessions. Do not start a second scheduler.
 
-Run the following from the kit root. Set `PROGRAM` to the reviewed SHA-256
-of the exact installed file. The example uses the standard Linux data
-directory. A different application ID has its own directory.
+Run the following from the kit root. Set `PROGRAM_SHA256` to the reviewed
+digest of the exact installed file. The example uses the standard Linux
+data directory. A different application ID has its own directory. For
+`whitewh.teams-docs`, set `TEAM_KEY=docs` in place of the empty value.
+Keep this key for every operation, including status and recovery.
 
 ```bash
 REGISTRY="${XDG_DATA_HOME:-$HOME/.local/share}/dev.zerus.next/local-providers-v1"
+TEAM_KEY=
 installed_tool() {
+  if [ -n "$TEAM_KEY" ]; then
+    set -- "$@" --desktop-key "$TEAM_KEY"
+  fi
   python3 -IB examples/whitewh/console.py installed "$@" \
-    --registry "$REGISTRY" --program "$PROGRAM"
+    --registry "$REGISTRY" --program "$PROGRAM_SHA256"
 }
 installed_tool attach
 ```
 
 Check the installation, generation, program and expiry against your team.
+For a named team, also check `package` against its full ID in Settings.
 Only after reviewing them, use the outer `scopeSha256` as `APPROVAL` and
 run `installed_tool attach --expect "$APPROVAL"`. This attaches once.
 The team survives a console restart. If the reply is lost, repeat this

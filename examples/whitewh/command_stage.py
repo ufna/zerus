@@ -91,6 +91,7 @@ def status(root, ticket):
 def recover(host, ticket):
     """Only the saved result may be delivered. A reserved script never runs again."""
     with host._lock(seconds=1):
+        source.require_installation(host)
         result = _result(host.db, ticket)
         if result["status"] not in ("unknown", "measured"):
             return result
