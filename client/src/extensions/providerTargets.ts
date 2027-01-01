@@ -6,7 +6,7 @@ import type { Session } from "../ui/sessions/types";
 export const sessionTargetLimit = 16;
 export const sessionOwnerLimit = 4;
 
-export type Placement = { agent: "codex" | "claude"; computer: string; name?: string };
+export type Placement = { agent: "codex" | "claude" | "kimi"; computer: string; name?: string };
 export type SelectedSession = { launch_id: string; session_id: string; run_id: string; conversation_id: string };
 export type SessionTarget = Placement & {
   machine?: string; folder?: string; separateFolder?: true; account?: string; model?: string; effort?: string; selected?: SelectedSession;
@@ -19,15 +19,19 @@ export const validModelId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id);
 const commonEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 export const validTargetEffort = (agent: Placement["agent"], value: unknown): value is string =>
-  typeof value === "string" && (commonEfforts.includes(value) || agent === "codex" && value === "persistent");
+  agent !== "kimi" && typeof value === "string" && (commonEfforts.includes(value) || agent === "codex" && value === "persistent");
+
+const uuid = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
+  && id !== "00000000-0000-0000-0000-000000000000";
 
 export function selection(row: Session | undefined): SelectedSession | undefined {
   if (!row?.tracked || row.state !== "running" || row.archiveId || row.backend ||
       catalog.computers[row.computer]?.status !== "live" ||
       !row.launchId || !row.sessionId || !row.runId || !row.conversationId) return;
   const pin = { launch_id: row.launchId, session_id: row.sessionId, run_id: row.runId, conversation_id: row.conversationId };
-  if (Object.values(pin).every(id => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
-    && id !== "00000000-0000-0000-0000-000000000000")) return pin;
+  const native = row.agent === "kimi" ? pin.conversation_id.startsWith("session_") && uuid(pin.conversation_id.slice(8))
+    : (row.agent === "codex" || row.agent === "claude") && uuid(pin.conversation_id);
+  if (native && uuid(pin.launch_id) && uuid(pin.session_id) && uuid(pin.run_id)) return pin;
 }
 
 export function existingRow(computer: string, agent: Placement["agent"], pin: SelectedSession) {
@@ -44,7 +48,8 @@ const alias = (name: unknown): name is string =>
 // Paths belong to one review. An existing session can also show its original label.
 export function validPlacement(row: unknown): row is Placement {
   return !!row && typeof row === "object" && !Array.isArray(row) &&
-    "agent" in row && (row.agent === "codex" || row.agent === "claude") &&
+    "agent" in row && (row.agent === "codex" || row.agent === "claude" ||
+      row.agent === "kimi" && ("selected" in row || "name" in row)) &&
     "computer" in row && (row.computer === "" || alias(row.computer));
 }
 
@@ -52,8 +57,7 @@ export function peerId(computer: string) {
   const card = machineCards[computer], id = card?.machine_id;
   if (alias(computer) && card?.ok === true && card.local_sessions !== false &&
       (card.platform === "linux" || card.platform === "macos") && catalog.computers[computer]?.status === "live" &&
-      id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) &&
-      id !== "00000000-0000-0000-0000-000000000000" && id !== machineCards[""]?.machine_id) return id;
+      id && uuid(id) && id !== machineCards[""]?.machine_id) return id;
 }
 
 export function validRemoteFolder(folder: unknown): folder is string {
@@ -116,7 +120,7 @@ export function checkedTargets(rows: SessionTarget[], count: number,
       checked.push({ agent, computer, selected: { ...selected }, ...(machine && { machine }) });
       continue;
     }
-    if (separateFolder !== undefined && separateFolder !== true) return;
+    if (agent === "kimi" || separateFolder !== undefined && separateFolder !== true) return;
     if (account !== undefined && !providerAccounts(computer, agent).has(account)) return;
     if (model !== undefined || effort !== undefined) {
       const source = providerModelSource(row), catalog = catalogs?.[checked.length];

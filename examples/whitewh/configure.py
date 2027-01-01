@@ -14,11 +14,12 @@ BASE = Path(__file__).resolve().with_name("whitewh.py")
 MAX_SIZE = 524288
 if __package__:
     from .import_fork import read_snapshot, validate
-    from . import continuity, whitewh
+    from . import continuity, resume, whitewh
 else:
     sys.path.insert(0, str(BASE.parent))
     from import_fork import read_snapshot, validate
     import continuity
+    import resume
     import whitewh
     sys.path.pop(0)
 
@@ -33,6 +34,11 @@ def check(ok, reason="Invalid installation configuration"):
 def validate_transfer(data):
     check(type(data) is dict)
     history = dict(data)
+    if "continuation" in history:
+        continuation = history.pop("continuation")
+        validate(history)
+        resume.validate(history, continuation)
+        return
     seed = history.pop("cutover", None)
     validate(history)
     if "cutover" in data:
@@ -91,9 +97,12 @@ def render(count, transfer=None, *, plan=None, findings=False):
         whitewh.validate_plan(plan)
         check(transfer is None and len(plan["members"]) == count)
     source = BASE.read_bytes()
-    extra = b',"maxTextBytes":"1024"' if findings or whitewh.extended_messages(plan) else b""
+    previous = whitewh.resumed_plan(transfer)
+    if previous is not None:
+        check(len(previous["members"]) == count)
+    extra = b',"maxTextBytes":"1024"' if findings or whitewh.extended_messages(plan or previous) else b""
     if findings:
-        check(transfer is None, "Use a new installation for review findings")
+        check(transfer is None or previous is not None, "Use a new installation for review findings")
         extra += b',"resultTextBytes":"384"'
         marker = b"\nRESULT_TEXT_BYTES = 0\n"
         check(source.count(marker) == 1, "Missing findings support")
@@ -130,7 +139,7 @@ def checkpoint_team(db, source, *, minimum=1):
     """Direct readers need the same seed check as the guest after a program switch."""
     version = whitewh.checkpoint_version(db)
     check(version >= minimum, "Unsupported WhiteWh checkpoint")
-    check((version >= 1000) == (b'"resultTextBytes":"384"' in source.partition(b"\n")[0]),
+    check(whitewh.has_text(version) == (b'"resultTextBytes":"384"' in source.partition(b"\n")[0]),
           "Different WhiteWh result contract")
     item = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
     count = int(re.search(rb'"targets":"([0-9]+)"', source[:256])[1])

@@ -56,16 +56,26 @@ fn valid(request: &Value) -> bool {
         "view" => fields.len() == 4,
         "outcome" => fields.len() == 5 && request["token"].as_str().is_some_and(hex),
         "command" => {
+            // This renderer hint can only size the IPC envelope. The operator
+            // checks the actual limit on the exact, freshly rendered action.
+            let limit = match fields.get("editMax") {
+                None => 96,
+                Some(n) => match n.as_u64() {
+                    Some(n @ 1..=480) if fields.contains_key("value") => n as usize,
+                    _ => return false,
+                },
+            };
             request["token"].as_str().is_some_and(hex)
                 && request["id"]
                     .as_str()
                     .is_some_and(|s| identifier(&s.replace('.', "-")))
                 && (fields.len() == 6 && !fields.contains_key("value")
-                    || fields.len() == 7
+                    || fields.len() == 7 + usize::from(fields.contains_key("editMax"))
                         && request["value"].as_str().is_some_and(|s| {
                             !s.is_empty()
+                                && s.len() <= limit * 4
                                 && s.trim() == s
-                                && s.chars().count() <= 96
+                                && s.chars().count() <= limit
                                 && !s.chars().any(|c| {
                                     c.is_control()
                                         || matches!(c,
@@ -181,11 +191,17 @@ mod local {
     }
 }
 
-#[tauri::command]
-pub async fn provider_views(app: tauri::AppHandle, request: Value) -> Result<Value, &'static str> {
+fn operator_request(mut request: Value) -> Result<Value, &'static str> {
     if !valid(&request) {
         return Err(FAILED);
     }
+    request.as_object_mut().ok_or(FAILED)?.remove("editMax");
+    Ok(request)
+}
+
+#[tauri::command]
+pub async fn provider_views(app: tauri::AppHandle, request: Value) -> Result<Value, &'static str> {
+    let request = operator_request(request)?;
     #[cfg(unix)]
     if let Some(path) = std::env::var_os("ZERUS_PROVIDER_V1_SOCKET") {
         return local::call(path.into(), request).await;
@@ -193,6 +209,43 @@ pub async fn provider_views(app: tauri::AppHandle, request: Value) -> Result<Val
     crate::local_provider::display(&app, request)
         .await
         .map_err(|_| FAILED)
+}
+
+#[test]
+fn extended_input_has_a_bounded_transport_and_no_limit_on_the_operator_wire() {
+    let mut command = json!({"op":"command","provider":"org.item","surface":"page","selection":null,
+        "token":"1".repeat(32),"id":"apply","value":"🌊".repeat(480)});
+    assert!(!valid(&command));
+    let expected = command.clone();
+    command["editMax"] = json!(480);
+    assert_eq!(operator_request(command.clone()).unwrap(), expected);
+    for bad in [
+        json!(481),
+        json!(479),
+        json!(0),
+        json!(true),
+        json!("480"),
+        Value::Null,
+    ] {
+        command["editMax"] = bad;
+        assert!(!valid(&command));
+    }
+    command["editMax"] = json!(480);
+    for bad in [
+        "🌊".repeat(481),
+        "".into(),
+        "x\ny".into(),
+        " x".into(),
+        "x\u{202e}".into(),
+    ] {
+        command["value"] = json!(bad);
+        assert!(!valid(&command));
+    }
+    command.as_object_mut().unwrap().remove("value");
+    assert!(!valid(&command));
+    command.as_object_mut().unwrap().remove("editMax");
+    command["value"] = json!("x".repeat(97));
+    assert!(!valid(&command));
 }
 
 #[test]

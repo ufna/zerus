@@ -52,6 +52,8 @@ first = True
 def prompt(text=""):
     marker = "❯ " if agent == "claude" else "› "
     shown = marker + text
+    if agent == "kimi":
+        shown = f" ╭──────────────────╮\r\n │ > {text:<14} │\r\n ╰──────────────────╯\x1b[2;{len(text)+6}H"
     footer = home / "model-footer"
     if agent == "codex" and not text and footer.exists():
         size = os.get_terminal_size(0)
@@ -67,6 +69,7 @@ def prompt(text=""):
 tty.setraw(0)
 prompt(os.environ.get("ZERUS_FIXTURE_DRAFT", ""))
 pending = b""
+turn = 0
 sys.stdin = iter(lambda: os.read(0, 4096), b"")
 '''
 
@@ -113,6 +116,10 @@ PROBE = r'''
             session_start()
             first = False
         event("UserPromptSubmit", prompt=text, require_success=True)
+    if agent == "kimi":
+        turn += 1
+        event("UserPromptSubmit", agent_id="main", prompt=text, require_success=True)
+        event("TurnStarted", agent_id="main", turn_id=turn, origin_kind="user", prompt=text, require_success=True)
     if agent == "claude":
         stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         with (home / "history" / (sid + ".jsonl")).open("a") as transcript:
@@ -140,6 +147,9 @@ __ANSWER__
             break
     if deferred_start:
         event("Stop", require_success=True, last_assistant_message="OK")
+        prompt()
+    if agent == "kimi":
+        event("Stop", agent_id="main", turn_id=turn, require_success=True, last_assistant_message="OK")
         prompt()
     with (home / ("answers-" + agent)).open("a") as log:
         log.write(json.dumps([submission.returncode, submission.stdout, submission.stderr]) + "\n")
@@ -614,12 +624,14 @@ class SessionHost(unittest.TestCase):
             self.wait_for_result("claude")
             self.assertEqual(len(self.sends), 1)
 
-    def test_catalog_collects_a_classification_reason_on_the_original_ticket(self):
+    def catalog_with_reasons(self):
         header = '# zerus-provider: {"id":"test.catalog","name":"Catalog","api":"provider.session/1",' \
                  '"targets":"1","resultTextBytes":"384"}\n'
-        source = header + CATALOG.replace('text=f"Classify', 'resultTextBytes=384, text=f"Classify').replace(
+        return header + CATALOG.replace('text=f"Classify', 'resultTextBytes=384, text=f"Classify').replace(
             'return {fruit:', 'return {"reason": reply["resultText"], fruit:')
-        with closing(self.install("catalog", "claude", source)) as first:
+
+    def test_catalog_collects_a_classification_reason_on_the_original_ticket(self):
+        with closing(self.install("catalog", "claude", self.catalog_with_reasons())) as first:
             request = self.enqueue_send(first)
             self.assertEqual(request["resultTextBytes"], 384)
             self.pump_until(first, lambda: len(self.sends) == 1)
@@ -732,6 +744,47 @@ class SessionHost(unittest.TestCase):
         name = self.fixture.launch(agent, "chosen")
         return json.loads(self.fixture.hgs("extension", "provider", "origin", name, "--json"))
 
+    def test_owner_refuses_fresh_kimi_or_a_changed_attachment(self):
+        origin = self.existing("kimi")
+        verify = self.fixture.cli
+        verify("first", dict(name=origin["name"], session_id=origin["session_id"]), error="origin")
+        slot = dict(target="1"*32, slot=0, agent="kimi", folder=str(self.fixture.project))
+        grant = dict(owner=self.machine, package="test.kimi", generation=native.uid(), project=self.project,
+                     key=native.uid(), sha256="a"*64, expires=int(time.time()) + 600, limit=2)
+        verify("authorize", dict(grant, slots=[slot]), error="slot")
+        attached = dict(slot, existing=origin)
+        verify("authorize", dict(grant, slots=[dict(attached, account="native-kimi", model="fixture",
+                                                      effort="high")]), error="slot")
+        for change in (dict(account="other"), dict(model="other"), dict(folder=str(self.fixture.root)),
+                       dict(agent="codex"), dict(existing=dict(origin, launch_id=native.uid())),
+                       dict(existing=dict(origin, conversation_id=origin["conversation_id"].removeprefix("session_")))):
+            verify("authorize", dict(grant, slots=[dict(attached, **change)]), error="origin")
+        self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
+        self.assertFalse(self.sends)
+
+    def test_existing_kimi_settles_two_independent_providers_after_lost_send_replies(self):
+        origin = self.existing("kimi")
+        self.assertTrue(origin["conversation_id"].startswith("session_"))
+        argv = self.fixture.root / "argv.jsonl"
+        before = argv.read_bytes()
+        for n, (package, source, expected) in enumerate((
+                ("tally", TALLY, {"sum": 42}),
+                ("catalog", self.catalog_with_reasons(), {"plum": "fruit", "reason": "One stone inside the ripe fruit."})), 1):
+            with self.subTest(package=package):
+                with closing(self.install(package, "kimi", source, existing=origin)) as host:
+                    request = self.enqueue_send(host)
+                    self.lose_send_reply(host)
+                with closing(self.Host(self.fixture.root / package, cli=test_pause.HGS)) as host:
+                    self.check_recovery(host, request, expected)
+                self.wait_for_result("kimi", n)
+                self.assertEqual(len(self.sends), n)
+                self.assertEqual(self.sends[-1][0], origin["name"])
+                self.assertEqual(argv.read_bytes(), before)
+                binding = self.fixture.binding(origin["name"])
+                self.assertEqual(binding["input_native_hook_context"]["turn_id"], n)
+                self.assertEqual(binding["input_native_hook_context"]["request_id"], self.sends[-1][1])
+        self.assertFalse(self.first_queries)
+
     def check_reattachment(self, origin):
         agent = origin["name"].split("/")[0]
         with closing(self.install("successor", agent, TALLY, existing=origin)) as successor:
@@ -747,9 +800,15 @@ class SessionHost(unittest.TestCase):
         self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
 
     def test_existing_draft_after_registration_settles_without_offering_input(self):
-        origin = self.existing("claude")
+        self.check_existing_draft("claude")
+
+    def test_existing_kimi_draft_prevents_input_after_registration(self):
+        self.check_existing_draft("kimi")
+
+    def check_existing_draft(self, agent):
+        origin = self.existing(agent)
         pane = "=" + origin["name"] + ":"
-        with closing(self.install("catalog", "claude", CATALOG, existing=origin)) as host:
+        with closing(self.install("catalog", agent, CATALOG, existing=origin)) as host:
             self.enqueue_send(host)
             run = host._run
 
@@ -774,7 +833,7 @@ class SessionHost(unittest.TestCase):
             self.assertEqual(self.fixture.cli("action", lookup), refused)
         self.check_reattachment(origin)
         self.assertIn("existing draft", self.fixture.t("capture-pane", "-p", "-t", pane))
-        self.assertFalse((self.fixture.root / "answers-claude").exists())
+        self.assertFalse((self.fixture.root / ("answers-" + agent)).exists())
         self.assertEqual(len(self.sends), 1)
 
     def private_inbox(self):

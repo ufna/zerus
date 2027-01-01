@@ -59,7 +59,8 @@ class Installed(unittest.TestCase):
         if argv[-2] == "caller":
             return b'{"status":"verified"}'
         if argv[-1].endswith("--describe"):
-            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true,"maxTargets":16,"observedModel":true,"observedEffort":true}}'
+            return manager._bytes(dict(sessionAuthority=dict(api="session.owner/1", existingSession=True,
+                existingAgents=["codex", "claude", "kimi"], maxTargets=16, observedModel=True, observedEffort=True)))
         if argv[0] == "/usr/bin/ssh":
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             route, op = argv[-2], argv[-1].split()[-2]
@@ -115,6 +116,22 @@ class Installed(unittest.TestCase):
                       session_id=str(uuid.uuid4()), run_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4()))
         origin = dict(chosen, machine_id=target.get("machine", self.machine), fingerprint="d"*64)
         return dict(target, selected=chosen), origin
+
+    def test_existing_kimi_keeps_the_native_conversation_on_remote_approval(self):
+        ready = self.add()
+        remote, origin = self.selected(dict(self.peer, agent="kimi"))
+        with self.assertRaises(manager.Failure):
+            self.configure(ready, [self.local, remote, self.peer])
+        with self.assertRaises(manager.Failure):
+            self.configure(ready, [self.local, dict(self.peer, agent="kimi"), self.peer])
+        self.assertFalse(self.calls)
+        remote["selected"]["conversation_id"] = origin["conversation_id"] = "session_" + str(uuid.uuid4())
+        with patch.object(manager._OwnerCLI, "_run", autospec=True,
+                          side_effect=[b'{"status":"verified"}', manager._bytes(origin)]):
+            active = self.configure(ready, [self.local, remote, self.peer])
+        self.assertEqual(active["session"]["placements"][1], dict(agent="kimi", computer="mac", name=origin["name"]))
+        remote_grant, = [g for (_, route), g in self.grants.items() if route == "mac"]
+        self.assertEqual(remote_grant["slots"][0]["existing"], origin)
 
     def test_selected_targets_pin_verified_owner_origins_before_approval(self):
         ready = self.add()
@@ -869,6 +886,26 @@ class Installed(unittest.TestCase):
             self.assertEqual(list(host.state_dir.iterdir()), [state])
             self.assertFalse(host._has("view_tickets"))
         self.assertEqual(self.calls, ["authorize"])
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_long_edit_uses_actual_utf8_wire_budget(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"2"').replace(
+            'API = {"view": 1}', 'API = {"view": 1, "input.edit": 1, "command": 1, "outcome": 1}').replace(
+            '"actions": []', '"actions": [dict(id="save", label="Save", input="Memo", edit=dict(initial="", max=480))]')
+        source += """
+def command(path, event):
+    assert event["value"] == "🚀" * 480
+    path.write_text(event["request"])
+    return {"status": "applied"}
+def outcome(path, event):
+    return {"status": "applied" if path.read_text() == event["request"] else "absent"}
+"""
+        ready, = self.request("add", source=source)["providers"]
+        active, = self.change(ready, "enable")
+        page = dict(provider=active["id"], surface="page", selection=None)
+        token = self.request("display", request=dict(page, op="view"))["token"]
+        command = dict(page, op="command", token=token, id="save", value="🚀" * 480)
+        self.assertEqual(self.request("display", request=command), {"status": "applied"})
 
     @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
     def test_tick_lease_does_not_admit_a_command_or_drop_membership(self):

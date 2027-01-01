@@ -1,4 +1,4 @@
-# Measure a full build on a second Linux worker
+# Measure a full build on a Linux or macOS worker
 
 For an automated handoff, use the [SSH worker link](link.md). The two
 routes use the same build gate. Choose the route before issuing a request.
@@ -19,13 +19,16 @@ network service or grant the worker access to a session.
 ## Issue one request
 
 Use the same reviewed kit on both sides. Set up [worker storage](worker.md)
-and pin its `workerSha256` through the trusted channel. Approve a
+and pin its `workerSha256` and `platform` through the trusted channel. Approve a
 [recipe](runner.md) separately on each side, with identical bytes and
 both caches off. All recipe suites run against a committed HEAD.
 Working-copy overlays, external assets and quarantine resets require
-the local runner. A quarantined suite blocks this route.
+the local runner. A quarantined suite blocks this route. Check the
+[supported C and Python commands](worker.md#macos-recipes) before
+requesting a macOS measurement.
 
-On the controller set `TICKET` to the current Build ticket, `HEAD_OID` to
+On the Linux controller set `PLATFORM` to `linux` or `macos`,
+`TICKET` to the current Build ticket, `HEAD_OID` to
 the full commit ID and `UNTIL` to a Unix timestamp in the next 24 hours,
 no later than the current installation deadline. Use absolute paths.
 Choose a new private directory outside the operator and any checkout.
@@ -36,12 +39,12 @@ mkdir -m 700 -- "$OUT"
 tool=examples/whitewh/offload.py
 build=(--operator "$OPERATOR" --ticket "$TICKET" --repo "$REPO"
        --head "$HEAD_OID" --recipe "$RECIPE")
-send=(--worker "$WORKER_SHA256" --folder "$OUT" --until "$UNTIL")
+send=(--worker "$WORKER_SHA256" --platform "$PLATFORM" --folder "$OUT" --until "$UNTIL")
 python3 -IB "$tool" plan "${build[@]}" "${send[@]}"
 ```
 
 Check the roster approval, generation, task and attempt, source,
-snapshot, tool arguments, expected results, worker and expiry. Set
+snapshot, tool arguments, expected results, worker, platform and expiry. Set
 `APPROVED` to this controller plan's `scopeSha256`.
 
 ```bash
@@ -52,8 +55,9 @@ Check the successful response. Only then transfer `source.tar` and
 `request.json` into a fresh private directory on the pinned worker.
 Keep its recipe separate. Never transfer the operator database.
 Follow [worker planning and measurement](worker.md) and check the
-worker plan against the exact issued request, including the full ordered
-suite list. A reservation consumes the original Build ticket, even if a
+worker plan against the exact issued request, including the platform and
+full ordered suite list. Omitting `--platform` selects Linux. A reservation
+consumes the original Build ticket, even if a
 file transfer or process fails. Never issue it again. A copy already
 delivered to the worker may run until its deadline after the controller
 closes. Revocation prevents a new acceptance on the controller.
@@ -63,7 +67,7 @@ closes. Revocation prevents a new acceptance on the controller.
 Obtain the worker plan's `scopeSha256` and the original `status` response's
 `evidenceSha256` directly through the trusted worker channel. Save its JSON
 result in a private file with mode 600. The controller checks the original
-scope, repository, generation and outstanding Build before publishing the
+scope, platform, repository, generation and outstanding Build before publishing the
 outcome. Keep the approved checkout and kit unchanged until it finishes.
 
 ```bash

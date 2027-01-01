@@ -60,6 +60,25 @@ the task waits for inspection. No partial correction goes out. Notes
 for other verdicts stay in history. A successful answer identifies the
 sender and does not establish that the check was thorough.
 
+## Check a short answer
+
+Use this for research or a numerical question with no shared document.
+In an installation with **Allow review notes**, open a draft `docs` or
+`check` task. Choose **Preview workflow → Require and share answer**.
+The selection edits the draft. Simulated passes and failures stay local.
+To undo it before release, choose **Stop sharing answers**.
+
+Work must now return code 1 with a one-line answer in the ticket's
+`text` field, up to 384 UTF-8 bytes. For example, a worker counting
+letters can return `"value":1,"text":"four"` with its ticket. A pass
+without an answer holds the task. The checker receives the exact quoted
+answer from that successful attempt as untrusted evidence. A correction
+must produce its own answer. A missing receipt or an oversized review
+stops dispatch. Inspect **Attempts and findings** before retrying.
+Never put private information in these answers. Both sessions and the
+team journal can retain copies. This option raises the checkpoint to
+1301 or 1302 even if subsequently cleared.
+
 ## Ask the owner
 
 If work depends on a decision only you can make, let the member pause to

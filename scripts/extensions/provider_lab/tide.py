@@ -120,7 +120,8 @@ def _step(path, call, native):
     return _summary(state)
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notices": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notices": 1, "input.choices": 1, "input.edit": 1}
+TITLE_LIMIT = 48
 
 
 def groups(path, event):
@@ -159,14 +160,21 @@ def view(path, event):
     labels = ["Awaiting report", "Healthy", "Degraded"]
     value = reports[selected] if selected < len(reports) else 0
     native = "answers" in state
-    title = "Synthetic gauges" if native else "Machine health"
+    title = panel.get("title", "Synthetic gauges" if native else "Machine health")
+    actions = [{"id": "next", "label": "Show other probe"}]
+    if "input.choices/1" in event.get("features", ()):
+        actions.append(dict(id="probe", input="Probe", label="Inspect probe",
+                            choices=[dict(value=str(i), label=n) for i, n in enumerate(PROBE_NAMES)]))
+    if event["surface"] == "page" and "input.edit/1" in event.get("features", ()):
+        actions.append(dict(id="title", input="Panel title", label="Rename panel",
+                            edit=dict(initial=title, max=TITLE_LIMIT)))
     return {
         "title": title if event["surface"] == "page" else "Health check",
         "revision": 1 + 3 * panel["edits"] + len(reports) + int(native),
         "rows": [{"label": "Probe", "value": PROBE_NAMES[selected]},
                  {"label": "Status", "value": labels[value]},
                  {"label": "Healthy", "value": f"{reports.count(1)} of 2"}],
-        "actions": [{"id": "next", "label": "Show other probe"}],
+        "actions": actions,
     }
 
 
@@ -177,6 +185,17 @@ def command(path, event):
         return outcome(path, event)
     if view(path, event)["revision"] != event["revision"]:
         result = "stale"
+    elif (event["id"] == "title" and event["surface"] == "page" and "input.edit/1" in event.get("features", ())
+          and type(event.get("value")) is str and 1 <= len(event["value"]) <= TITLE_LIMIT
+          and event["value"].strip() == event["value"] and event["value"].isprintable()):
+        panel["title"] = event["value"]
+        panel["edits"] += 1
+        result = "applied"
+    elif (event["id"] == "probe" and event.get("value") in ("0", "1")
+          and "input.choices/1" in event.get("features", ())):
+        panel["selected"] = int(event["value"])
+        panel["edits"] += 1
+        result = "applied"
     elif event["id"] != "next" or "value" in event:
         result = "refused"
     else:

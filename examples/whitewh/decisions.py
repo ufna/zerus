@@ -93,7 +93,7 @@ def _assignments(data, tasks, phases):
     """Plan cards omit long details, role constraints and some routes. Keep whole draft fields."""
     allowed = set("n phase text details criteria deps minutes owner routes rounds pipeline automatic_slot "
                   "output paths advisory standby parent children sublead work_role stage_roles model_routes "
-                  "urgent escalate may_wait state ordinal index reason note created".split())
+                  "urgent escalate may_wait read_only share_report state ordinal index reason note created".split())
     assignments = []
     for task in tasks.values():
         if task["phase"] not in phases:
@@ -140,7 +140,7 @@ def _gate(host, program, path, item, team, *, applying):
             AND kind!='start' ORDER BY rowid LIMIT 9""", (n, attempt))]
         author = db.execute("SELECT slot,state FROM attempt WHERE task=? AND ordinal=?", (n, attempt)).fetchone()
     require(data["revision"] == team["revision"] and data.get("previous_team") == control.source_pin(program)
-            and (version >= 1000) == bool(host.message_limits(program)[1])
+            and whitewh.has_text(version) == bool(host.message_limits(program)[1])
             and data["targets"] == list(host.targets) and len(data["roles"]) == len(host.targets)
             and team["remaining"] == attention.one(host.db, "SELECT budget FROM installation")[0], "changed_item")
     stages = ["work", *data["catalog"][task["pipeline"]]]
@@ -240,10 +240,12 @@ def _approval(host, program, path, item, team, *, applying=False):
                           existing="existing" in slot, remote=bool(target.get("alias")), targetSha256=_target_digest(target),
                           **{k: slot[k] for k in ("model", "effort") if k in slot}))
     maximum, result = host.message_limits(program)
-    require((version >= 1000) == bool(result), "changed_installation")
+    require(whitewh.has_text(version) == bool(result), "changed_installation")
     authority = dict(limit=limit, perOwnerHour=hourly, remaining=remaining, expires=expires, slots=slots, onePass=one_pass,
                      maxTextBytes=maximum, resultTextBytes=result, paused=data["paused"],
                      pools=data.get("pools", {}), unavailable=data["unavailable"])
+    if (policy := data.get("planning")) and policy["phase"] in selected:
+        authority["leadScheduling"] = {key: policy[key] for key in ("phase", "remaining", "revision")}
     return dict(authority=authority, checkpointVersion=version, phases=phases, assignments=assignments)
 
 

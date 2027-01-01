@@ -117,7 +117,7 @@ prefixes `studio`, `zerus` and `review` are reserved.
 2. Install the file as above. Check the digest. For local Codex choose
    **Enable…** and select an empty disposable folder. To customize the
    launches, expand the card and choose **Choose agents and computers**.
-   For each slot choose Codex or Claude, a computer and an account.
+   For each new session choose Codex or Claude, a computer and an account.
    **Automatic at launch** follows the computer's current account settings
    and project priorities. Selecting a profile pins its ID. For a new
    session you can then keep **Account defaults** or choose a model
@@ -133,7 +133,9 @@ prefixes `studio`, `zerus` and `review` are reserved.
    for each new session that needs a different working directory. For
    remote sessions enter the absolute paths of existing folders.
    To keep a running session, select its agent and computer, then
-   **Use an existing session**. Search by name and select the session.
+   **Use an existing session**. Choosing **Kimi** opens this picker
+   directly. It supports [existing Kimi Code sessions](provider-sessions.md#use-an-existing-session)
+   with an established conversation. Search by name and select the session.
    The native dialog shows its current folder, account and session ID.
    Check these carefully. Instructions enter the existing conversation.
    A resumed or replaced process requires a fresh approval. A failed
@@ -189,7 +191,7 @@ No network, shell, credentials, subprocesses, symlinks or external files.
 Workers can be replaced at every call. Return a JSON object in five seconds.
 Activation, migrations and calls are serialized. Code must be trusted.
 This is a developer experiment. The simulator below uses fixture identities.
-For ordinary Codex and Claude sessions use the separate
+For Codex, Claude and existing Kimi Code sessions use the separate
 [session/1 operator](provider-sessions.md) and implement `native_step`.
 That contract has four calls, unsigned 32-bit results and a single operator
 approval per installation. Keep owner keys and worker identity outside the guest.
@@ -307,8 +309,40 @@ for the methods provided. Each receives `(path, event)` without a call port.
   names a distinct visible node. No cycles. For paging, offer next and
   previous actions and keep the cursor yourself. Use plain text, no controls,
   invisible direction marks or formatting. Labels, title, input prompts
-  and form submissions have 1 to 96 Unicode characters without edge spaces.
+  and ordinary form submissions have 1 to 96 Unicode characters without edge spaces.
   Row values may have 0 to 256 characters.
+* To prefill a text input, declare `"input.edit":1` in `API`. Include
+  `edit` only when the event's `features` contains `"input.edit/1"`.
+  The feature is advertised on both `view` and `command`. For example,
+  [Tide](../scripts/extensions/provider_lab/tide.py) offers a panel title.
+
+```json
+{"id":"title","label":"Rename panel","input":"Panel title",
+ "edit":{"initial":"Machine health","max":48}}
+```
+
+  Supply exactly `initial` and `max`. The limit is an integer from 1 to
+  480 Unicode code points. The initial text may be empty. Every other
+  value, including any submission, must be one nonempty printable line
+  within that limit, without leading or trailing spaces. Above 96 the
+  editor wraps long text across several visible lines.
+
+  Several of the eight actions can each offer their own edit. Keep choices
+  and graph dependency editing on separate actions. Submitting one field
+  sends only that action's `id` and `value` with the usual command context.
+  A successful edit refreshes the whole view, replacing all drafts.
+  A changed prefill or limit invalidates the previous offer. Check your
+  current revision and field limits again when saving the value.
+* To offer a finite set of values, declare `"input.choices":1` in
+  `API`. Only include `choices` on an input action if the event's
+  `features` contains `"input.choices/1"`. Use an ordinary text input
+  with a format hint on an older host. For example, an action can offer
+  `"input":"Priority","choices":[{"label":"Normal","value":"1"},{"label":"Urgent","value":"2"}]`.
+  Supply 1 to 64 options, each with a unique plain label and a unique
+  plain value following the input limits. The person picks explicitly.
+  The operator checks membership on the current offer and passes only
+  the value to `command`. Recheck eligibility in your state transaction.
+  Use a separate action for editing graph dependencies.
 * For an interactive dependency map add `"graph.edit":1` to the module's
   `API`. Only send `graphEdit` when `"graph.edit/1"` occurs in the
   `features` array of the view or command event. An older host omits the

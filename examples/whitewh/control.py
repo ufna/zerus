@@ -111,6 +111,9 @@ def proposal(root, config, *, planning=False):
     require(set(data) - {"per_hour"} == {"project", "limit", "expires", "targets"}, "invalid_config")
     code = read(program, MAX_SIZE, public=planning or program == BASE)
     require(planning or recognized(code), "wrong_program")
+    if not planning and (source_pin(code) or "").startswith("resume/"):
+        require(all("existing" not in slot for target in data["targets"] for slot in target["slots"]),
+                "continuation_requires_fresh_sessions")
     review = dict(data, package="whitewh.lead" if planning else PAGE["provider"], sha256=digest(code))
     session_host._scope(review)
     require(review["limit"] <= 128 and review.get("per_hour", 1) <= review["limit"], "invalid_budget")
@@ -330,10 +333,21 @@ class OperatorHost(session_host.Host):
             with self._branches() as branches:
                 branches.inform(self)
 
+    def recovery(self):
+        sys.path.insert(0, str(KIT / "examples/whitewh"))
+        try:
+            import recovery
+        finally:
+            sys.path.pop(0)
+        return recovery
+
     def step(self):
         # A confirmed result becomes visible to the scheduler only after
         # its frozen Git evidence is in the guest's own checkpoint.
         self.report_commits()
+        if self.db.execute("""SELECT 1 FROM effects WHERE generation=? AND op='send'
+                           AND state='confirmed' AND result IS NULL LIMIT 1""", (self.generation,)).fetchone():
+            self.recovery().supervise(self)
         return super().step()
 
 
@@ -519,6 +533,8 @@ def execute(args, *, before_pump=None):
             return status(host)
         row = host.db.execute("SELECT program,digest,expires FROM installation").fetchone()
         require(recognized(row[0]) and digest(row[0]) == row[1] and row[2] > time.time(), "inactive")
+        if action in ("run", "watch") and host.unsettled() and host._has("whitewh_exits"):
+            host.recovery().settle_notification(host)
         if action == "enroll":
             enroll(host)
             return status(host)

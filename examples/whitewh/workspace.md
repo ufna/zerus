@@ -7,6 +7,11 @@ bytes and executable bits come from the pinned commit. Unrelated edits,
 staged versions, deletions and untracked files stay out. If two people
 edited the same file, review their combined changes before including it.
 
+For a game whose complete Git tree exceeds the archive limits, the
+[Linux runner can build a selected working set](assets.md#build-a-working-set-in-a-large-shared-game).
+To move one file between two approved source slots, use the
+[SSH exchange](sync.md). Each transfer creates a new file.
+
 The output is an uncompressed source tar. A digest identifies its bytes.
 Build and test it separately. The tool runs no project code and sends no
 decision to [WhiteWh](README.md#choose-the-build-gate-before-approval).

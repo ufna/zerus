@@ -23,7 +23,8 @@ FORMAT = "whitewh.continuity/1"
 MAX_PAGE = 12
 FINISHED = {"accepted", "rejected", "cancelled"}
 OPEN = {"assigned", "in_progress", "submitted", "in_review", "in_test"}
-ALERTS = ("stale_report", "handout_unconfirmed", "stage_unconfirmed", "stop_unconfirmed", "brief_unconfirmed")
+ALERTS = ("stale_report", "handout_unconfirmed", "stage_unconfirmed", "stop_unconfirmed", "brief_unconfirmed",
+          "unconfirmed", "attempt_resend_uncertain", "own_paste_uncertain", "working_unread_expired")
 HANDOFF = "park hold waits prepare continuation merge untested_merge rework_since subteam"
 
 
@@ -97,7 +98,7 @@ def history(task, issues):
                 issues.add("open_question")
 
 
-def audit(db, data):
+def audit(db, data, *, project=None):
     """Inspect fields deliberately omitted from the portable, redacted installation history."""
     team = data["team"]
     blockers, issues, manual = set(), defaultdict(set), defaultdict(set)
@@ -112,7 +113,7 @@ def audit(db, data):
         remaining -= len(payload)
         require(len(payload) <= source.MAX_ROW and remaining >= 0, "audit_limit")
         pin.update(encode([*row[:-1], hashlib.sha256(payload).hexdigest()]) + b"\n")
-        obj = json.loads(raw, object_pairs_hook=source.unique)
+        obj = source.parse(raw)
         require(type(obj) is kind)
         return obj
 
@@ -275,9 +276,6 @@ def audit(db, data):
                     issues[no].add(kind)
                 else:
                     blockers.add(kind)
-    if any(issues.values()):
-        blockers.add("reconcile_history")
-
     metadata = {}
     for phase in data["phases"]:
         no = phase["n"]
@@ -292,8 +290,15 @@ def audit(db, data):
         metadata[1] = dict(n=1, title="", state="approved", barrier=False, order=1, unsupported=False)
     if len({p["order"] for p in metadata.values()}) != len(metadata):
         blockers.add("ambiguous_phase_order")
-    return dict(data=data, phases=metadata, issues=issues, manual=manual, blockers=blockers,
-                records=pin.hexdigest())
+    snapshot = dict(data=data, phases=metadata, issues=issues, manual=manual, blockers=blockers)
+    if project is not None:
+        # A continuation needs the old assignees and receipts. Extract only
+        # the reviewed projection here, on the very same immutable copy.
+        project(snapshot, head, tasks, phases, db, table, pin)
+    if any(issues.values()):
+        blockers.add("reconcile_history")
+    snapshot["records"] = pin.hexdigest()
+    return snapshot
 
 
 def plain(text, limit):
@@ -374,10 +379,8 @@ def commands(row):
     return steps
 
 
-def _compare(before, after, team, expect):
-    """Derive all output from the same two verified copies, independently of page size."""
-    require(expect is None or type(expect) is str and re.fullmatch("[a-f0-9]{64}", expect), "invalid_digest")
-
+def read_pair(before, after, team, *, project=None):
+    """Audit the same records on two independent, closed copies."""
     def identity(path):
         state = os.stat(path, follow_symlinks=False)
         require(not any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-journal", "-shm")))
@@ -385,27 +388,40 @@ def _compare(before, after, team, expect):
 
     pins = identity(before), identity(after)
     require(pins[0][:2] != pins[1][:2], "need_distinct_backups")
-    first, second = [source.read_snapshot(path, team, audit=audit) for path in (before, after)]
+
+    def inspect(db, data):
+        return audit(db, data, project=project)
+
+    first, second = [source.read_snapshot(path, team, audit=inspect) for path in (before, after)]
     require(pins == (identity(before), identity(after)), "changed_inputs")
-    rows = classify(second)
     blockers = first["blockers"] | second["blockers"]
     for key in ("layout", "revision", "status"):
         if first["data"][key] != second["data"][key]:
             blockers.add("changed_" + key)
     if first["records"] != second["records"]:
         blockers.add("changed_records")
-    counts = Counter(row["classification"] for row in rows)
-    if not counts["draft"]:
-        blockers.add("no_drafts")
 
     def pin(snapshot):
         data = snapshot["data"]
         return dict(sha256=data["source"], recordsSha256=snapshot["records"], layout=data["layout"],
                     status=data["status"], revision=data["revision"])
 
+    second["blockers"] = blockers
+    return second, dict(team=team, before=pin(first), after=pin(second))
+
+
+def _compare(before, after, team, expect):
+    """Derive all output from the same two verified copies, independently of page size."""
+    require(expect is None or type(expect) is str and re.fullmatch("[a-f0-9]{64}", expect), "invalid_digest")
+    second, pins = read_pair(before, after, team)
+    rows = classify(second)
+    blockers = second["blockers"]
+    counts = Counter(row["classification"] for row in rows)
+    if not counts["draft"]:
+        blockers.add("no_drafts")
     drafts = [row for row in rows if row["classification"] == "draft"] if not blockers else []
     instructions = [commands(row) for row in drafts]
-    scope = dict(format=FORMAT, team=team, before=pin(first), after=pin(second),
+    scope = dict(format=FORMAT, **pins,
                  counts=dict(counts), blockers=sorted(blockers), rowsSha256=digest(rows),
                  sourceTasks=[row["task"] for row in drafts],
                  destination="empty_standard_draft", commandsSha256=digest(instructions))

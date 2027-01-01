@@ -207,3 +207,162 @@ class Assets(unittest.TestCase):
         self.assertFalse(test.host._has("notifications"))
         with self.assertRaisesRegex(ReviewError, "already_reserved"):
             test.execute(self.job)
+
+
+@unittest.skipUnless(sys.platform == "linux" and Path("/usr/bin/git").is_file(), "Linux Git companion")
+class SharedGame(unittest.TestCase):
+    def setUp(self):
+        test = self.case = fixtures.Runner()
+        self.addCleanup(test.doCleanups)
+        test.setUp()
+        self.file = test.root.parent / "working-set.json"
+        self.path = "Content/Maps/hangar.umap"
+        self.map = test.repo / self.path
+        self.map.parent.mkdir(parents=True)
+        self.map.write_bytes(b"latest level")
+        self.sources = ["src/", "other/", "pack.py", "check.py"]
+        self.selection = dict(format="whitewh.working-set/1", sources=self.sources, assets=[self.path])
+        self.save(self.selection)
+        test.spec["suites"][0]["paths"].append("Content/Maps/")
+        test.save()
+        self.job = replace(test.job, assets=self.file, base=test.head)
+
+    def save(self, data):
+        self.file.write_bytes(runner.canonical(data))
+        self.file.chmod(0o600)
+
+    def test_only_named_paths_enter_the_sealed_pack_and_identity(self):
+        def review():
+            with patch.object(os, "scandir", side_effect=AssertionError("no directory enumeration")):
+                return assets.review(self.job, self.case.root)[0]
+
+        reviewed = review()
+        self.assertEqual(reviewed["files"], [dict(path=self.path, bytes=12,
+            sha256=hashlib.sha256(b"latest level").hexdigest())])
+        (self.map.parent / "unrelated").write_bytes(b"other member's edits")
+        self.assertEqual(reviewed, review())
+        with ExitStack() as stack:
+            sealed, descriptors = assets.review(self.job, self.case.root, stack)
+            self.assertEqual(sealed, reviewed)
+            self.assertEqual(list(descriptors), [self.path])
+            self.map.write_bytes(b"replacement!")
+            self.assertEqual(os.pread(descriptors[self.path], 20, 0), b"latest level")
+            with self.assertRaisesRegex(ReviewError, "changed_assets"):
+                assets.check(self.file, sealed, self.job.repo)
+
+    def test_refuse_ambiguous_malformed_or_unsafe_selections(self):
+        for invalid in (dict(assets=[]), dict(assets=[self.path] * 2), dict(assets=["../escape"]),
+                        dict(assets=[".git/config"]), dict(assets=["src/input.txt"]),
+                        dict(sources=["Content/"]), dict(sources=["src/", "src/input.txt"]),
+                        dict(sources=["../tests/"]), dict(sources=["*.py"]), dict(sources=["SRC/", "src/"]),
+                        dict(sources=["f" + str(i) for i in range(33)]), dict(repo="/other")):
+            self.save(dict(self.selection, **invalid))
+            with self.subTest(invalid=invalid), self.assertRaises(ReviewError):
+                assets.review(self.job, self.case.root)
+        self.save(self.selection)
+        self.file.chmod(0o644)
+        with self.assertRaisesRegex(ReviewError, "private_selection"):
+            assets.review(self.job, self.case.root)
+        self.file.chmod(0o600)
+        (self.map.parent / ".git").touch()
+        with self.assertRaisesRegex(ReviewError, "nested_checkout"):
+            assets.review(self.job, self.case.root)
+        (self.map.parent / ".git").unlink()
+        hidden = self.map.parent.with_name("hidden")
+        self.map.parent.rename(hidden)
+        self.map.parent.symlink_to(hidden)
+        with self.assertRaises(ReviewError):
+            assets.review(self.job, self.case.root)
+
+    def test_refuse_full_offload_uncovered_or_incomplete_sources(self):
+        with self.assertRaisesRegex(ReviewError, "affected_build_required"):
+            self.case.plan(replace(self.job, full=True, base=None))
+        with self.assertRaisesRegex(ReviewError, "local_working_set_only"):
+            runner._inputs(self.job, self.case.root, remote=True)
+        self.save(dict(self.selection, sources=["absent/"]))
+        with self.assertRaisesRegex(ReviewError, "empty_source|incomplete_source_selection"):
+            self.case.plan(self.job)
+        self.save(dict(self.selection, sources=["src/"]))
+        with self.assertRaisesRegex(ReviewError, "change_outside"):
+            self.case.plan(replace(self.job, base=self.case.job.base))
+        self.save(self.selection)
+        self.case.spec["suites"][0]["paths"].remove("Content/Maps/")
+        self.case.save()
+        with self.assertRaisesRegex(ReviewError, "unmapped_change"):
+            self.case.plan(self.job)
+
+    @fixtures.isolated
+    def test_shared_game_uses_only_selected_inputs_beside_300_gib_of_content(self):
+        test = self.case
+        game = test.repo / "Hangar.uproject"
+        game.write_text("{}")
+        self.sources.append(game.name)
+        self.save(self.selection)
+        large = test.repo / "Content/unrelated.uasset"
+        with large.open("wb") as stream:
+            stream.truncate(17 << 20)  # A tracked Git blob above the ordinary per-file cap.
+        check = b"""
+from pathlib import Path
+assert Path('Hangar.uproject').is_file()
+assert not Path('sum.c').exists()
+assert not Path('Content').exists()
+assert not Path('/assets/Content/unrelated.uasset').exists()
+room = Path('/assets/Content/Maps/hangar.umap')
+assert room.read_bytes() == b'finished level'
+try:
+    room.write_bytes(b'unapproved')
+except OSError:
+    pass
+else:
+    raise AssertionError('writable asset')
+"""
+        (test.repo / "check.py").write_bytes(check + fixtures.CHECK)
+        test.commit()
+        # The real build must neither enumerate nor copy this unrelated working file.
+        with large.open("wb") as stream:
+            stream.truncate(300 << 30)
+        before = large.stat()
+        (test.repo / "other/half.txt").write_text("unfinished edit by another worker")
+        (test.repo / "pack.py").write_bytes(check + fixtures.PACK)
+        self.map.write_bytes(b"finished level")
+        job = replace(self.job, head=test.head, base=test.head, files=("pack.py",))
+        with self.assertRaisesRegex(ReviewError, "source_limit"):
+            test.plan(replace(job, assets=None))
+        review = test.plan(job)
+        scope = review["scope"]
+        self.assertEqual(scope["source"]["paths"], self.sources)
+        self.assertEqual(scope["source"]["files"], 5)
+        self.assertLess(scope["source"]["sourceBytes"], 8192)
+        self.assertEqual(scope["source"]["workingSetSha256"], scope["assets"]["workingSetSha256"])
+        self.assertEqual((scope["assets"]["bytes"], scope["changed"], scope["full"]), (14, 2, False))
+        self.assertNotIn(str(test.repo), json.dumps(scope))
+        result = test.execute(job, review)
+        self.assertEqual([x["state"] for x in result["receipt"]["steps"]], ["passed", "passed"])
+        self.assertEqual(result["status"], "applied")
+        after = large.stat()
+        self.assertEqual((after.st_size, after.st_blocks, after.st_mtime_ns, after.st_atime_ns),
+                         (300 << 30, before.st_blocks, before.st_mtime_ns, before.st_atime_ns))
+        self.assertEqual((test.repo / "other/half.txt").read_text(), "unfinished edit by another worker")
+        with test.host._lock():
+            self.assertFalse(runner.verified(test.host, job.ticket)["full"])
+
+    @fixtures.isolated
+    def test_asset_only_change_selects_suite_and_invalidates_cached_pass(self):
+        test = self.case
+        test.spec["cacheSeconds"] = 3600
+        test.save()
+        first = test.plan(self.job)
+        self.assertEqual(first["scope"]["changed"], 1)
+        self.assertEqual(test.execute(self.job, first)["receipt"]["verdict"], "pass")
+        other = replace(self.job, ticket=test.next_gate(2))
+        proposal = test.plan(other)
+        self.assertEqual(proposal["scope"]["reuse"]["ticket"], self.job.ticket)
+        self.map.write_bytes(b"updated data")
+        self.assertIsNone(test.plan(other)["scope"]["reuse"])
+        with self.assertRaisesRegex(ReviewError, "different_proposal"):
+            test.execute(other, proposal)
+        latest = test.plan(other)
+        self.save(dict(self.selection, sources=[*self.sources, "sum.c"]))
+        with self.assertRaisesRegex(ReviewError, "different_proposal"):
+            test.execute(other, latest)
+        self.assertIsNone(test.plan(other)["scope"]["reuse"])

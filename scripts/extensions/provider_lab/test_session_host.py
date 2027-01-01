@@ -148,6 +148,31 @@ class Operator(unittest.TestCase):
                 self.assertEqual(pending.db.execute("SELECT attempted FROM owners").fetchone()[0], 0)
                 pending.remove()
 
+    def test_kimi_is_existing_only_and_requires_owner_support(self):
+        slot = self.review["targets"][0]["slots"][0]
+        slot["agent"] = "kimi"
+        with self.assertRaisesRegex(ValueError, "invalid launch slot"):
+            self.install()
+        origin = self.existing()
+        origin["name"] = "kimi/demo/chosen"
+        for bad in (str(uuid.uuid4()), "session_" + str(uuid.UUID(int=0)), "session_" + uuid.uuid4().hex,
+                    "session_A1111111-2222-4333-8444-555555555555", "", None):
+            origin["conversation_id"] = bad
+            with self.assertRaisesRegex(ValueError, "invalid existing session"):
+                self.install()
+        self.assertFalse(self.calls)
+        origin["conversation_id"] = "session_" + str(uuid.uuid4())
+        self.assertFalse(host._native_origin(dict(origin, conversation_id=""), "kimi", first=True))
+        for n, support in enumerate(({}, {"existingAgents": "kimi"}, {"existingAgents": ["codex", "claude"]})):
+            self.root = self.root.with_name(str(n))
+            description = dict(sessionAuthority=dict(api="session.owner/1", existingSession=True, **support))
+            self.transport.side_effect = [b"hgs", host._bytes(description)]
+            with self.assertRaisesRegex(ValueError, "unsupported existing session"):
+                self.install()
+            with closing(host.Host(self.root, cli=self.cli)) as pending:
+                self.assertEqual(pending.db.execute("SELECT attempted FROM owners").fetchone()[0], 0)
+                pending.remove()
+
     def test_owner_program_pin_survives_lost_enrollment_and_prevents_rotation_before_revoke(self):
         self.existing()
         with closing(host.Host.prepare(self.root, self.program, self.review, cli=self.cli)) as pending:

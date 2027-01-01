@@ -50,6 +50,128 @@ class ViewTests(unittest.TestCase):
                     self.ui.request(bad)
             invoke.assert_not_called()
 
+    def test_picker_transmits_an_offered_value_once(self):
+        response = self.view(self.page)
+        picker = response["view"]["actions"][1]
+        self.assertEqual(picker["choices"], [dict(label="West", value="0"), dict(label="East", value="1")])
+        request = dict(self.page, op="command", token=response["token"], id="probe", value="1")
+        for value in ("East", "01", "2"):
+            self.assertEqual(self.ui.request(dict(request, value=value)), dict(status="refused"))
+            self.assertEqual(self.ui.request(request), dict(status="stale"))
+            self.assertEqual(self.ui.request(dict(self.page, op="outcome", token=request["token"])),
+                             dict(status="refused"))
+            request["token"] = self.view(self.page)["token"]
+        self.assertEqual(self.ui.request(request), dict(status="applied"))
+        self.assertEqual(self.ui.request(request), dict(status="stale"))
+        self.assertEqual(self.view(self.page)["view"]["rows"][0]["value"], "East")
+
+    def test_options_are_bounded_unambiguous_and_plain(self):
+        first = dict(label="First", value="a")
+        for choices in ([], [first, dict(first, label="Second")], [first, dict(first, value="b")],
+                        [dict(first, label="bad\nname")], [dict(first, link="other")],
+                        [dict(label=str(i), value=str(i)) for i in range(65)]):
+            with self.assertRaises(views.ProtocolError):
+                views.validate(dict(revision=1, title="Example", rows=[],
+                                    actions=[dict(id="a", label="Use", input="Option", choices=choices)]))
+
+    def test_tide_prefills_the_current_title_and_uses_its_own_limit(self):
+        response = self.view(self.page)
+        action = response["view"]["actions"][-1]
+        self.assertEqual(action["edit"], dict(initial="Machine health", max=48))
+        value = "🌊" * 48
+        req = dict(self.page, op="command", token=response["token"], id="title", value=value)
+        for bad in (dict(req, editMax=480), *(dict(req, value=v) for v in
+                     ("", None, " name", "name ", "a\nb", "a\u200bb", "a\u00adb", value + "x"))):
+            with self.assertRaises(views.ProtocolError):
+                self.ui.request(bad)
+        self.assertEqual(self.ui.request(req), dict(status="applied"))
+        self.assertEqual(self.ui.request(req), dict(status="stale"))
+        self.assertEqual(self.ui.request(dict(self.page, op="outcome", token=req["token"])), dict(status="applied"))
+        view = self.view(self.page)["view"]
+        self.assertEqual(view["title"], value)
+        self.assertEqual(view["actions"][-1]["edit"], dict(initial=value, max=48))
+
+    def test_edit_descriptors_are_plain_bounded_and_exclusive_to_text(self):
+        action = dict(id="name", label="Save", input="Name")
+        edit = dict(initial="", max=1)
+        field = dict(action, edit=edit)
+        view = dict(revision=1, title="Example", rows=[], actions=[field])
+        views.validate(view)
+        for bad in (None, {}, dict(initial=""), dict(max=1), dict(edit, extra=1),
+                    *(dict(edit, max=m) for m in (False, True, 0, 481, 1.5, "12")),
+                    *(dict(edit, initial=v) for v in (1, None, " ", "xx", "\n", "\u200b", "\u00ad"))):
+            with self.assertRaises(views.ProtocolError):
+                views.validate(dict(view, actions=[dict(action, edit=bad)]))
+        for changes in (dict(actions=[dict(id="name", label="Save", edit=edit)]),
+                        dict(actions=[dict(field, choices=[dict(label="A", value="a")])]),
+                        dict(graph=[dict(id="a", label="A", after=[])],
+                             graphEdit=dict(action="name", max=1, editable=["a"]))):
+            with self.assertRaises(views.ProtocolError):
+                views.validate(dict(view, **changes))
+
+    def test_edits_negotiate_individual_limits_without_extending_other_fields(self):
+        program = self.root / "press.py"
+        program.write_text("""
+API = {"view": 1, "command": 1, "input.edit": 1}
+def view(path, event):
+    assert event["features"] == ["input.edit/1"]
+    return dict(revision=1, title="Publish", rows=[], actions=[
+        dict(id="title", label="Name", input="Title", edit=dict(initial="", max=32)),
+        dict(id="body", label="Edit", input="Text", edit=dict(initial="🌊" * 480, max=480)),
+        dict(id="add", label="Add", input="Tag")])
+def command(path, event):
+    assert event["features"] == ["input.edit/1"]
+    assert "editMax" not in event and "edit" not in event
+    assert event["id"] == "body" and event["value"] == "🌇" * 480
+    return {"status": "applied"}
+""")
+        name = "press.editions"
+        review = lab.Review(name, sha256(program.read_bytes()).hexdigest(),
+                            "demo", (("one", "a"), ("two", "b")), (), 1, 1)
+        self.sdk.install(review, program)
+        viewer = views.Views(self.sdk, "demo", [name])
+        page = dict(self.page, provider=name)
+        token = viewer.request(dict(page, op="view"))["token"]
+        req = dict(page, op="command", token=token)
+        for key, size in (("title", 33), ("add", 97), ("body", 481)):
+            with self.assertRaises(views.ProtocolError):
+                viewer.request(dict(req, id=key, value="🌇" * size))
+        click = dict(req, id="body", value="🌇" * 480)
+        self.assertEqual(viewer.request(click), dict(status="applied"))
+        self.assertEqual(viewer.request(click), dict(status="stale"))
+
+    def test_a_changed_prefill_or_limit_alone_retires_the_ticket(self):
+        for change in (dict(initial="New"), dict(max=47)):
+            response = self.view(self.page)
+            response["view"]["actions"][-1]["edit"].update(change)
+            click = dict(self.page, op="command", id="title", value="West", token=response["token"])
+            with patch.object(self.sdk, "invoke", return_value=response["view"]) as invoke:
+                self.assertEqual(self.ui.request(click), dict(status="stale"))
+                invoke.assert_called_once_with(self.token, "view", dict(surface="page", selection=None))
+            self.assertEqual(self.ui.request(click), dict(status="stale"))
+
+    def test_guest_cannot_offer_an_input_feature_without_exact_opt_in(self):
+        program = self.root / "press.py"
+        for field in ("edit", "choices"):
+            program.write_text(f"""
+API = dict(view=1)
+API["graph.edit"] = 1
+API["input.{field}"] = True
+def view(path, event):
+    event["features"].append("input.{field}/1")
+    extras = dict(edit=dict(initial="", max=32), choices=[dict(label="A", value="a")])
+    item = dict(id="title", label="Name", input="Title")
+    item["{field}"] = extras["{field}"]
+    return dict(revision=1, title="Publish", rows=[], actions=(item,))
+""")
+            name = "press." + field
+            review = lab.Review(name, sha256(program.read_bytes()).hexdigest(),
+                                "demo", (("one", "a"), ("two", "b")), (), 1, 1)
+            self.sdk.install(review, program)
+            viewer = views.Views(self.sdk, "demo", [name])
+            with self.subTest(field=field), self.assertRaises((EOFError, views.ProtocolError)):
+                viewer.request(dict(self.page, provider=name, op="view"))
+
     def test_graph_edit_is_an_offered_input_on_a_fresh_view(self):
         program = self.root / "press.py"
         program.write_text("""

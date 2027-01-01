@@ -1,7 +1,7 @@
 # Results from managed workers
 
-A trusted operator can collect a number from a running Codex or Claude
-process on Linux or macOS. No chat needs to be available to receive it.
+A trusted operator can collect a number from a running Codex, Claude
+or Kimi Code process on Linux or macOS. No chat needs to be available to receive it.
 A provider can stop before the result arrives and read the original receipt
 after restarting. The CLI reports this contract as `provider.result/1` in
 `hgs extension provider --describe`. Check the operation version on each
@@ -66,7 +66,11 @@ UUIDs, lower-case hexadecimal SHA-256 and unsigned 32-bit integer results.
    bootstrap turn before a conversation UUID exists. A separately authorized
    [session operator](provider-sessions.md#owner-protocol) can send the first
    job through its own launch slot. Ordinary inboxes always require an
-   established conversation. Compare the returned
+   established conversation. For Kimi Code use an
+   [existing session](provider-sessions.md#use-an-existing-session).
+   Keep the full native `session_<uuid>` conversation ID including the
+   prefix listed under `conversationPrefixes.kimi` in `--describe`.
+   Compare the returned
    machine, session, launch, run and conversation against the original
    launch record. Save the whole object. Missing or ambiguous names,
    legacy launches without birth pins, resumed sessions and sessions without

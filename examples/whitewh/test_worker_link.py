@@ -48,7 +48,11 @@ class WorkerLink(unittest.TestCase):
     def configure(self):
         self.request = self.fixture.request
         common = dict(version=1, recipeSha256=self.request["recipeSha256"], slots=1, wait=0)
-        self.hello = dict(common, workerSha256=self.request["workerSha256"])
+        if worker._supports_recipe(self.fixture.recipe):
+            platform = worker.backend().toolchain([self.fixture.recipe["build"], *self.fixture.recipe["suites"]])
+            self.hello = dict(common, version=2, workerSha256=self.request["workerSha256"], platform="linux",
+                              runtimeSha256=worker._runtime(), platformSha256=worker._digest(platform),
+                              capacity=1, available=1)
         self.config = dict(common, root=str(self.fixture.job.root), recipe=str(self.fixture.job.recipe))
         test_worker.private(self.path, line(self.config))
         self.frame = dict(op="plan", request=self.request, bytes=len(self.fixture.data))
@@ -216,7 +220,7 @@ class WorkerLink(unittest.TestCase):
     @test_worker.isolated
     def test_withdrawn_policy_during_real_slot_wait_blocks_admission(self):
         test_worker.private(self.fixture.pool / "capacity", b"2\n")
-        self.hello.update(slots=2, wait=8)
+        self.hello.update(slots=2, wait=8, capacity=2, available=1)
         self.config.update(slots=2, wait=8)
         test_worker.private(self.path, line(self.config))
         with worker.runner.slots(self.fixture.pool):

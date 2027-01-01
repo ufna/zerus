@@ -114,7 +114,10 @@ impl Slot {
         let path = Path::new(&self.folder);
         if !valid_target(&self.target)
             || self.slot >= 8
-            || !matches!(self.agent.as_str(), "codex" | "claude")
+            || !matches!(
+                (self.agent.as_str(), self.existing.is_some()),
+                ("codex" | "claude", _) | ("kimi", true)
+            )
             || !path.is_absolute()
             || self.folder.len() > 4096
             || self.folder.chars().any(char::is_control)

@@ -134,6 +134,10 @@
   .provider-actions form { flex: 1 1 100%; }
   .provider-actions label { display: grid; gap: 4px; min-width: 0; flex: 1 1 12em; }
   .provider-actions .field { min-width: 0; width: 100%; }
+  .provider-actions textarea.field {
+    height: auto; min-height: 6em; max-height: 16em; resize: vertical;
+    padding-block: 6px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere;
+  }
   .provider-actions small { flex: 1 1 100%; font-size: var(--fs-xs); color: var(--z-color-danger); }
   .provider-actions .btn { max-width: 100%; height: auto; min-height: var(--control-h); white-space: normal; }
   .provider-actions .btn bdi { min-width: 0; }

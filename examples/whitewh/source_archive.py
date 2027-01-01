@@ -55,7 +55,7 @@ def validate_ticket(ticket):
     _require(isinstance(ticket, str) and re.fullmatch("[0-9a-f]{32}", ticket), "invalid_ticket")
 
 
-def manifest(repo, head, *, require_head=True):
+def manifest(repo, head, *, require_head=True, paths=None):
     """Describe committed files only. No checkout filters or archive attributes."""
     _require(re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head), "invalid_head")
     _, identity = repository(repo)
@@ -64,7 +64,17 @@ def manifest(repo, head, *, require_head=True):
              "changed_head")
     tree = git(repo, "rev-parse", "--verify", head + "^{tree}").strip()
     _require(re.fullmatch(b"[0-9a-f]+", tree) and len(tree) == len(head), "invalid_tree")
-    listing = git(repo, "ls-tree", "-rlz", "--full-tree", tree.decode(), limit=8 << 20)
+    if paths is None:
+        listing = git(repo, "ls-tree", "-rlz", "--full-tree", tree.decode(), limit=8 << 20)
+    else:
+        # A reviewed affected build can name source roots in a much larger tree.
+        # Ask Git only about those roots, including when obtaining object sizes.
+        _require(type(paths) is list and 1 <= len(paths) <= 32 and all(
+            type(p) is str and 0 < len(p) <= 240 and p.isprintable()
+            and all(part.lower() not in ("", ".", "..", ".git") for part in p.removesuffix("/").split("/"))
+            for p in paths), "invalid_source_paths")
+        listing = git(repo, "--literal-pathspecs", "ls-tree", "-rlz", "--full-tree", tree.decode(),
+                      "--", *paths, limit=8 << 20)
     entries, seen, size = [], set(), 0
     for line in listing.split(b"\0"):
         if not line:
@@ -87,6 +97,11 @@ def manifest(repo, head, *, require_head=True):
     _require(entries, "empty_source")
     source = dict(repository=identity, checkout=identity_of(repo, repo.stat()), head=head,
                   tree=tree.decode(), files=len(entries), sourceBytes=size, listingSha256=_sha(listing))
+    if paths is not None:
+        covered = {name for p in paths for name in seen if (name.startswith(p) if p.endswith("/") else name == p)}
+        _require(seen == covered and all(any(name.startswith(p) for name in seen) if p.endswith("/")
+                                        else p in seen for p in paths), "incomplete_source_selection")
+        source["paths"] = paths
     return source, entries
 
 

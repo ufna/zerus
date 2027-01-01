@@ -21,14 +21,19 @@ def _check(value):
         raise ProtocolError("invalid view protocol")
 
 
-def _text(value, label=True):
+def _text(value, label=True, *, limit=96):
     _check(isinstance(value, str))
     if label:
-        _check(1 <= len(value) <= 96 and value.strip() == value)
+        _check(1 <= len(value) <= limit and value.strip() == value)
     else:
         _check(len(value) <= 256)
     _check(not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200b-\u200f"
                          r"\u2028-\u202e\u2060-\u206f\ufeff]", value))
+
+
+def _edit_text(value, limit):
+    _text(value, limit=limit)
+    _check(value.isprintable())
 
 
 def _edit(view, graph):
@@ -47,7 +52,7 @@ def _edit(view, graph):
         return
     fields.add("action")
     _check(set(edit) in (fields, fields | {"allowed"}))
-    _check(any(a["id"] == edit["action"] and "input" in a for a in view["actions"]))
+    _check(any(a["id"] == edit["action"] and set(a) == {"id", "label", "input"} for a in view["actions"]))
     _check(type(ids) is list and 1 <= len(ids) <= len(graph))
     _check(all(valid_id(key) and key in graph for key in ids) and len(ids) == len(set(ids)))
     if "allowed" in edit:
@@ -88,12 +93,29 @@ def validate(view):
     _check(type(actions) is list and len(actions) <= 8)
     ids = set()
     for item in actions:
-        _check(type(item) is dict and set(item) in ({"id", "label"}, {"id", "label", "input"}))
+        _check(type(item) is dict and set(item) in ({"id", "label"}, {"id", "label", "input"},
+                                                     {"id", "label", "input", "choices"},
+                                                     {"id", "label", "input", "edit"}))
         _check(valid_id(item["id"]) and item["id"] not in ids)
         ids.add(item["id"])
         _text(item["label"])
         if "input" in item:
             _text(item["input"])
+        if "edit" in item:
+            edit = item["edit"]
+            _check(type(edit) is dict and set(edit) == {"initial", "max"}
+                   and type(edit["max"]) is int and 1 <= edit["max"] <= 480)
+            if edit["initial"] != "":
+                _edit_text(edit["initial"], edit["max"])
+        if "choices" in item:
+            options = item["choices"]
+            _check(type(options) is list and 1 <= len(options) <= 64)
+            for option in options:
+                _check(type(option) is dict and set(option) == {"label", "value"})
+                _text(option["label"])
+                _text(option["value"])
+            for field in ("label", "value"):
+                _check(len({option[field] for option in options}) == len(options))
     if "graph" in view:
         nodes = view["graph"]
         _check(type(nodes) is list and 1 <= len(nodes) <= (64 if "graphEdit" in view else 12))
@@ -255,7 +277,10 @@ class Views:
         _check(item and ("input" in item) == ("value" in req))
         event = dict(context, revision=view["revision"], request=key, id=item["id"])
         if "value" in req:
-            _text(req["value"])
+            if "edit" in item:
+                _edit_text(req["value"], item["edit"]["max"])
+            else:
+                _text(req["value"])
             if view.get("graphEdit", {}).get("action") == item["id"]:
                 _graph_value(view, req["value"])
             event["value"] = req["value"]
@@ -272,6 +297,13 @@ class Views:
             self.db.execute("INSERT INTO view_tickets VALUES(?,?,?,?,?,?,'unknown')", tuple(ticket)[:-1])
             if hasattr(self.sdk, "decision"):
                 self.sdk.decision(key, "unknown", hashlib.sha256(json.dumps(event, sort_keys=True).encode()).hexdigest())
+            if "choices" in item and not any(option["value"] == req["value"] for option in item["choices"]):
+                # Settle the original ticket without involving the guest. The
+                # client can recover the same refusal if its response is lost.
+                self.db.execute("UPDATE view_tickets SET status='refused' WHERE token=?", (key,))
+                if hasattr(self.sdk, "decision"):
+                    self.sdk.decision(key, "refused")
+                return {"status": "refused"}
         try:
             report = self.sdk.invoke(activation, "command", event)
         except UnsupportedMethod:

@@ -128,13 +128,31 @@ not copy standby choices.
   receives the original work instructions.
 * A busy worker, an uncertain result or a later refusal on a send receipt
   never triggers a switch. A stale receipt can follow actual delivery.
-  Once work has been delivered the standby expires. The provider never
-  tries a second alternate automatically.
+  Delivery ends a standard standby. For explicitly repeatable inspections
+  you can [preapprove one new attempt after a verified exit](recovery.md#allow-a-read-only-retry).
+  The provider never tries a second alternate automatically.
 
 The draft estimate includes the standby launch and, where allowed, a new
 first assignment. **Standby activated** on the task shows the two slots.
 Setting a standby selects checkpoint level 601 or 602. Clearing it preserves
 this level so earlier programs cannot misinterpret the history.
+
+## Delegate the next choice
+
+Open the phase and choose **Workflow → Board and layers → Lead scheduling**.
+Select a limit from one to eight requests and choose **Let the Lead choose**.
+The Lead sees the numbers and titles of up to four ready ordinary tasks
+in that phase. Its number selects the next task. Zero keeps normal order.
+The task set, checks, slots and approval rules remain in force. Urgent work
+and independent checks can still run. Allow room in the operation budget
+for the Lead session and each request beyond the ordinary pass estimate.
+
+The scheduler waits at most two minutes per choice and ignores changed or
+stale proposals. Open **Lead inbox** for the outcome. **Return to normal
+order**, a pause or an error ends the delegation. A delivered consultation
+can still receive its original reply. Releasing another phase gives it no
+such permission. This choice raises the checkpoint to 1201 or 1202, or
+1301 or 1302 for an installation with review notes.
 
 ## Operate a queue
 

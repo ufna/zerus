@@ -8,6 +8,13 @@ maintenance. See [the comparison matrix](../../docs/whitewh-qualification.md)
 for the scope of the port. The [scenario guide](examples/whitewh/compatibility.md)
 compares each workflow with the fork.
 
+For an existing deployment, reconcile the original attempts with the
+[transfer guide](examples/whitewh/resume.md) before enabling a new team.
+The [operator report](examples/whitewh/usage.md) summarizes usage and
+waiting decisions for a desktop or phone. For cross-computer work, see
+[file exchange](examples/whitewh/sync.md) and
+[build worker selection](examples/whitewh/link.md#select-an-available-worker).
+
 ## Create a team
 
 Open [New team](new-team.html) from this folder. Pick a template or open a

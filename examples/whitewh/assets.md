@@ -1,4 +1,8 @@
-# Supply a private asset pack to a build
+# Supply assets to a build
+
+For a game with large tracked or untracked data, [select a working
+set](#build-a-working-set-in-a-large-shared-game) directly from a shared
+checkout. For a separate, reusable collection, prepare a private pack.
 
 Use the [Linux runner](runner.md) when a shared project needs data such as
 a large texture or model outside the Git snapshot. Prepare a dedicated
@@ -88,3 +92,69 @@ suites. If the check fails after reservation, the ticket stays
 `unconfirmed`. Follow [recovery](runner.md#recover-after-interruption).
 The receipt binds the measured input through its scope digest, and
 `runner.verified` includes `assetsSha256` for jobs using a pack.
+
+## Build a working set in a large shared game
+
+For a local **affected** build, pass a private JSON file as `--assets`
+to select exactly which parts of a large Git checkout the recipe needs.
+This works even when the checkout contains tracked assets above the
+ordinary [source limits](workspace.md#limits). Choose a new file under
+a private directory you own outside Git, the operator and the slot pool.
+Use mode 0600 for the file and 0700 for its parent. Keep it separate
+from the recipe.
+
+```json
+{
+  "format": "whitewh.working-set/1",
+  "sources": ["Hangar.uproject", "Source/", "Tests/"],
+  "assets": ["Content/Maps/hangar.umap", "Content/Props/Door.uasset"]
+}
+```
+
+Each path starts at the checkout root. The recipe sees three kinds of input.
+
+| Input | Build location and contents |
+| --- | --- |
+| `sources` | Files under `/src` from the pinned HEAD. A trailing slash selects an entire source directory. Other source names select exact files. |
+| `--file` | Whole working files overlaid on those tracked source paths. An unselected coworker's edits stay out. |
+| `assets` | Selected working bytes under `/assets`, for example `/assets/Content/Maps/hangar.umap`. These can be tracked or untracked. |
+
+Use the [runner's input array](runner.md#choose-inputs-and-approve)
+with `--base`. Include the changed source files, if any, before planning.
+
+```bash
+inputs+=(--assets "$PRIVATE_FOLDER/selection.json" --file Source/Door.cpp)
+python3 -IB examples/whitewh/runner.py plan "${inputs[@]}"
+# Inspect scope.source.paths, scope.assets.files and the selected suites.
+python3 -IB examples/whitewh/runner.py run "${inputs[@]}" --scope "$SCOPE"
+```
+
+Keep the selection and reviewed files stable. Both `scope.source` and
+`scope.assets` carry the same `workingSetSha256`. It binds the private
+selection's location, identity and contents. The normal cache and
+receipt checks include the sealed asset manifest. All selected assets
+count as changes when choosing suites, including untracked files.
+Map every affected path in the recipe. A committed change since
+`--base` outside the working set stops the build. For a test of current
+working edits alone, use the current HEAD as the base.
+
+Choose 1–32 source roots and 1–32 exact asset files. Each path allows
+eight components and up to 240 characters using the pack's naming rules.
+Keep the lists disjoint and avoid overlapping roots. The JSON file can
+be up to 16 KiB. Source limits apply to the selected Git entries. The
+512 MiB combined asset limit and sealed-copy memory costs still apply.
+The runner opens only named asset paths and reads no unrelated asset
+contents. It never mounts the shared project. A teammate can edit
+another level while this check runs.
+
+This partial snapshot cannot be used for `--full`, landing, a pinned
+commit review, quarantine rechecks, the C object cache or a remote
+worker. Use complete input for those jobs. A passing result covers the
+selected build and suites. It says nothing about an entire game package
+or a running editor.
+
+The [disposable game test](test_assets.py) exercises a real isolated build
+and suite with a tracked blob over the normal limit and a 300 GiB sparse
+working file left out. It checks selection and isolation. A sparse
+fixture provides no throughput measurement. Run it on Linux with
+`ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -p test_assets.py -v`.

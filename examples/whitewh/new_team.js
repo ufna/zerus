@@ -960,8 +960,8 @@
     check.checked = findings;
     label.append(t("Allow review notes", "Разрешить замечания"));
     el(box, "p", t(
-      "Reviewers can explain what to fix in up to 384 UTF-8 bytes. The extension can save these notes and share them with other agents. You can also allow a question on an individual task. Your answer returns to the same member. Keep secrets out of both. Copies may remain after removal.",
-      "Проверяющий сможет пояснить, что исправить. На заметку отводится до 384 байт в UTF-8. Расширение может сохранить её и передать другим агентам. В отдельной задаче можно разрешить один вопрос. Ответ получит тот же участник. Не сообщайте секреты. Копии могут остаться после удаления модуля."
+      "Reviewers can explain what to fix in up to 384 UTF-8 bytes. The extension can save these notes and share them with other agents. On individual tasks you can also share the worker’s answer with a checker or allow a question. Your reply returns to the same member. Leave out secrets. Copies may remain after removal.",
+      "Проверяющий сможет пояснить, что исправить. На заметку отводится до 384 байт в UTF-8. Расширение может сохранить её и передать другим агентам. Для отдельной задачи можно передать ответ исполнителя на проверку или разрешить вопрос. Ваш ответ получит тот же участник. Не сообщайте секреты. Копии могут остаться после удаления модуля."
     )).id = "sharing";
     check.setAttribute("aria-describedby", "sharing");
     const tip = el(box, "p", t("Each computer needs a compatible Zerus. JSON saves only the plan.",

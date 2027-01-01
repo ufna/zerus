@@ -19,7 +19,7 @@ if __name__ == "__main__" and sys.platform != "linux":
     print('{"error":"unsupported_host"}', file=sys.stderr)
     raise SystemExit(2)
 
-if sys.platform == "linux":
+if sys.platform in ("linux", "darwin"):
     import fcntl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -63,7 +63,7 @@ def _digest(value):
 
 def pool_info(pool, *, count=1, wait=0):
     """Review a private local pool without joining or writing anything."""
-    _require(sys.platform == "linux", "unsupported_host")
+    _require(sys.platform in ("linux", "darwin"), "unsupported_host")
     _require(isinstance(pool, Path) and pool.is_absolute() and pool.resolve(strict=True) == pool
              and not any(workspace._exists(p / ".git") for p in (pool, *pool.parents)), "invalid_pool")
     config = pool / "capacity"
@@ -91,7 +91,7 @@ def _try_lock(fd):
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-def _participants(directory, info):
+def _participants(directory, info, *, reap=True):
     """The directory lock serializes registration, admission and dead-marker recovery."""
     active, used, waiting = 0, 0, []
     with os.scandir(directory) as entries:
@@ -110,7 +110,8 @@ def _participants(directory, info):
             _require(os.path.samestat(pin, os.fstat(fd)), "changed_pool")
             with _try_lock(fd) as abandoned:
                 if abandoned:
-                    os.unlink(name, dir_fd=directory)
+                    if reap:
+                        os.unlink(name, dir_fd=directory)
                     continue
         finally:
             os.close(fd)
@@ -122,6 +123,22 @@ def _participants(directory, info):
         else:
             waiting.append(name)
     return active, used, sorted(waiting)
+
+
+def available_slots(pool, info):
+    """A read-only hint for remote selection. A waiter always has priority over a new job."""
+    directory = os.open(pool, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with _try_lock(directory) as turn:
+            if not turn:
+                return 0
+            _require(os.path.samestat(pool.lstat(), os.fstat(directory))
+                     and pool_info(pool, count=info["count"], wait=info["wait"]) == info, "changed_pool")
+            active, used, waiting = _participants(directory, info, reap=False)
+            _require(used <= info["capacity"], "changed_pool")
+            return 0 if waiting or active >= MAX_PARTICIPANTS else info["capacity"] - used
+    finally:
+        os.close(directory)
 
 
 @contextmanager
@@ -242,7 +259,7 @@ def _recipe(job, root):
     return spec, _sha(raw), recipe_id
 
 
-def _suites(job, spec):
+def _suites(job, spec, working_set=None):
     _require(type(job.full) is bool and type(job.fresh) is bool and job.full == (job.base is None),
              "choose_full_or_base")
     suites = spec["suites"]
@@ -253,8 +270,16 @@ def _suites(job, spec):
     git(job.repo, "merge-base", "--is-ancestor", job.base, job.head)
     raw = git(job.repo, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only",
               "--no-renames", "--no-ext-diff", "--no-textconv", job.base, job.head, limit=8 << 20)
-    changed = sorted(set(job.files) | {name.decode() for name in raw.split(b"\0") if name})
-    _require(1 <= len(changed) <= source.MAX_FILES, "choose_full")
+    changes = set(job.files) | {name.decode() for name in raw.split(b"\0") if name}
+    if working_set:
+        # Every working asset participates in suite selection, even if untracked.
+        changes.update(working_set["assets"])
+    _require(1 <= len(changes) <= source.MAX_FILES, "choose_full")
+    if working_set:
+        _require(all(name in working_set["assets"] or any(
+            name.startswith(p) if p.endswith("/") else name == p for p in working_set["sources"])
+            for name in changes), "change_outside_working_set")
+    changed = sorted(changes)
     affected = set()
     for name in changed:
         matches = [suite["name"] for suite in suites
@@ -290,8 +315,15 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
         _require(type(job.slots) is int and job.slots == 1 and type(job.wait) is int and job.wait == 0,
                  "pool_required")
     spec, recipe, recipe_id = _recipe(job, root)
+    units = spec["build"].get("units")
+    if units:
+        _require(not remote and job.assets is None and not job.files, "local_committed_units_only")
     admin = workspace._checkout(job.repo)
-    manifest, entries = source.manifest(job.repo, job.head)
+    choice = assets.selection(job, root)
+    _require(not remote or not choice, "local_working_set_only")
+    manifest, entries = source.manifest(job.repo, job.head, paths=choice["sources"] if choice else None)
+    if choice:
+        manifest["workingSetSha256"] = choice["identity"]
     workspace._paths(entries)
     tracked = {name: length for name, _, _, length in entries}
     _require(len(job.files) <= workspace.MAX_CHANGES and len(set(job.files)) == len(job.files)
@@ -299,7 +331,7 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
     selection, edits = _selection(job)
     size = manifest["sourceBytes"] + sum(len(data) - tracked[name] for name, data in edits.items())
     _require(size <= source.MAX_TOTAL, "source_limit")
-    suites, changed = _suites(job, spec)
+    suites, changed = _suites(job, spec, choice)
     snapshot = workspace._archive(job.repo, entries, edits)["artifactSha256"]
     if recheck:
         suites = [dict(s, retries=0) for s in suites]
@@ -308,9 +340,7 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
     # cannot be reused by an ordinary local job.
     platform = None if remote else sandbox.toolchain(steps)
     modules = [__file__, sandbox.__file__, source.__file__, workspace.__file__]
-    units = spec["build"].get("units")
     if units:
-        _require(not remote and job.assets is None and not job.files, "local_committed_units_only")
         modules.append(compile_units.__file__)
     if job.assets is not None:
         modules.append(assets.__file__)
@@ -340,7 +370,7 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
     if timed:
         scope["quarantineDays"] = job.quarantine_days
     if approved_assets is not None:
-        assets.check(job.assets, approved_assets)
+        assets.check(job.assets, approved_assets, job.repo)
         scope["assets"] = approved_assets
     return scope, (entries, edits, steps, platform)
 
@@ -582,10 +612,15 @@ def _check_attempts(scope, record):
 
 
 def worker_request(scope, key):
-    return dict(version=1, request=key, scopeSha256=_digest(scope), snapshotSha256=scope["snapshotSha256"],
-                recipeSha256=scope["recipeSha256"], expires=scope["offload"]["expires"],
-                workerSha256=scope["offload"]["workerSha256"],
-                suites=[step["name"] for step in scope["steps"][1:]])
+    target = scope["offload"]
+    request = dict(version=1, request=key, scopeSha256=_digest(scope), snapshotSha256=scope["snapshotSha256"],
+                   recipeSha256=scope["recipeSha256"], expires=target["expires"], workerSha256=target["workerSha256"],
+                   suites=[step["name"] for step in scope["steps"][1:]])
+    # Keep old Linux records reproducible, including their original evidence digests.
+    if "platform" in target:
+        _require(target["platform"] in ("linux", "macos"), "invalid_worker_platform")
+        request.update(version=2, platform=target["platform"])
+    return request
 
 
 def _check_worker(scope, record):
@@ -594,16 +629,24 @@ def _check_worker(scope, record):
         return
     binding = record["offload"]
     target = scope["offload"]
+    fields = {"workerScopeSha256", "evidenceSha256", "platformSha256", "resourceWaitMs"}
+    if "platform" in target:
+        fields.add("platform")
     _require(scope["full"] and not scope["selected"] and not scope["reuse"] and not scope["buildReuse"]
              and not scope["cacheSeconds"] and not scope["buildCacheSeconds"]
+             and type(binding) is dict and set(binding) == fields
              and all(_hex(binding[k]) for k in ("workerScopeSha256", "evidenceSha256", "platformSha256"))
              and type(binding["resourceWaitMs"]) is int and binding["resourceWaitMs"] >= 0
              and _hex(target["workerSha256"]) and record["measuredAt"] < target["expires"], "invalid_worker")
     # The compact stored record must still reconstruct exactly the receipt
     # witnessed on the worker, including every attempt and queue timing.
-    original = dict(version=1, request=worker_request(scope, record["request"]),
+    request = worker_request(scope, record["request"])
+    original = dict(version=request["version"], request=request,
                     workerSha256=target["workerSha256"], workerScopeSha256=binding["workerScopeSha256"],
                     platformSha256=binding["platformSha256"], resourceWaitMs=binding["resourceWaitMs"])
+    if request["version"] == 2:
+        _require(binding.get("platform") == request["platform"], "invalid_worker_platform")
+        original["platform"] = request["platform"]
     original.update({k: record[k] for k in ("artifactSha256", "artifactBytes", "steps", "verdict", "measuredAt")})
     _require(_digest(original) == binding["evidenceSha256"], "changed_worker_evidence")
 
@@ -797,7 +840,11 @@ def _prepare(host, job, stack=None, *, remote=False):
     source.check_commit(gate.get("reviewCommit"), inputs["source"], edits=job.files, base=job.base)
     handles = {}
     if job.assets is not None:
+        if "workingSetSha256" in inputs["source"]:
+            _require(not gate.get("reviewCommit") and not gate.get("requiresLanding"), "need_full_committed_run")
         inputs["assets"], handles = assets.review(job, host.root, stack)
+        _require(inputs["assets"].get("workingSetSha256") == inputs["source"].get("workingSetSha256"),
+                 "changed_assets")
     scope = dict(gate, **inputs)
     with host._lock(seconds=1):
         _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
@@ -919,7 +966,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
         def verify():
             _check_inputs(job, host.root, inputs, steps)
             if handles:
-                assets.check(job.assets, inputs["assets"])
+                assets.check(job.assets, inputs["assets"], job.repo)
             with host._lock(seconds=1):
                 _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
 
@@ -996,7 +1043,7 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=No
     if authorize is not None:
         authorize()
     if handles:
-        assets.check(job.assets, scope["assets"])
+        assets.check(job.assets, scope["assets"], job.repo)
     request, cached = _reserve(host, scope, expected, gate, deadline=deadline)
     if scope["reuse"]:
         prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)

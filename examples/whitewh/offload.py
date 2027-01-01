@@ -28,10 +28,11 @@ def _live(host, until):
              and time.monotonic() < host._until, "invalid_expiry")
 
 
-def plan(host, job, identity, until, folder, *, route=None):
+def plan(host, job, identity, until, folder, *, route=None, platform="linux", selection=None):
     """Pin one fresh transfer. No credentials, account names or workspace paths travel with it."""
     _require(runner._hex(identity) and job.full and not job.files and not job.assets
              and not job.base and not job.recheck and job.pool is None, "full_commit_required")
+    _require(platform in ("linux", "macos"), "invalid_worker_platform")
     parent = worker._folder(folder)
     _require(not host.root.is_relative_to(folder) and not folder.is_relative_to(host.root)
              and not job.recipe.is_relative_to(folder) and not any(folder.iterdir()), "need_empty_transfer")
@@ -42,10 +43,13 @@ def plan(host, job, identity, until, folder, *, route=None):
     _require(not scope["cacheSeconds"] and not scope["buildCacheSeconds"]
              and not scope["reuse"] and not scope["buildReuse"], "worker_cache_disabled")
     _live(host, until)
-    scope["offload"] = dict(workerSha256=identity, expires=until, folderSha256=parent,
+    scope["offload"] = dict(workerSha256=identity, platform=platform, expires=until, folderSha256=parent,
                            controllerSha256=_controller())
     if route is not None:
         scope["offload"]["route"] = route
+    if selection is not None:
+        _require(route is not None and runner._hex(selection), "invalid_worker_selection")
+        scope["offload"]["selectionSha256"] = selection
     return dict(scope=scope, scopeSha256=_digest(scope)), gate, data
 
 
@@ -53,8 +57,9 @@ def _create(folder, name):
     return os.fdopen(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=folder), "wb")
 
 
-def issue(host, job, identity, until, folder, expected, *, route=None):
-    proposed, gate, (entries, _, steps, _) = plan(host, job, identity, until, folder, route=route)
+def issue(host, job, identity, until, folder, expected, *, route=None, platform="linux", selection=None):
+    proposed, gate, (entries, _, steps, _) = plan(host, job, identity, until, folder, route=route,
+                                                 platform=platform, selection=selection)
     _require(expected == proposed["scopeSha256"], "different_proposal")
     scope = proposed["scope"]
     fd = os.open(folder, workspace.DIRECTORY)
@@ -132,6 +137,9 @@ def _settle(host, job, result, worker_scope, evidence, *, route):
     _require(measured["workerSha256"] == target["workerSha256"], "wrong_worker")
     binding = dict(workerScopeSha256=worker_scope, evidenceSha256=evidence,
                    platformSha256=measured["platformSha256"], resourceWaitMs=measured["resourceWaitMs"])
+    if "platform" in target:
+        _require(measured.get("platform") == target["platform"], "wrong_worker_platform")
+        binding["platform"] = target["platform"]
     if "receipt" in saved:
         _require(saved["receipt"].get("offload") == binding, "different_receipt")
         return saved
@@ -166,6 +174,7 @@ def main():
             cmd.add_argument("--evidence", required=True)
         else:
             cmd.add_argument("--worker", required=True)
+            cmd.add_argument("--platform", choices=("linux", "macos"), default="linux")
             cmd.add_argument("--until", required=True, type=int)
             cmd.add_argument("--folder", required=True, type=Path)
             if name == "issue":
@@ -180,7 +189,10 @@ def main():
                 answer = settle(host, job, proof, args.worker_scope, args.evidence)
             else:
                 params = host, job, args.worker, args.until, args.folder
-                answer = issue(*params, args.scope) if args.action == "issue" else plan(*params)[0]
+                if args.action == "issue":
+                    answer = issue(*params, args.scope, platform=args.platform)
+                else:
+                    answer = plan(*params, platform=args.platform)[0]
         print(json.dumps(answer, sort_keys=True))
         if args.action == "settle" and (answer["status"] != "applied" or answer["receipt"]["verdict"] != "pass"):
             raise SystemExit(1)

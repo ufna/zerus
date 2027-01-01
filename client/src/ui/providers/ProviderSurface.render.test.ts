@@ -117,6 +117,57 @@ it("follows visible session progress without interrupting drafts or reusing an o
   }
 });
 
+it("refreshes untouched prefilled inputs, protects emptied drafts and checks lost edit outcomes", async () => {
+  vi.useFakeTimers();
+  const binding = { provider: "cedar.edit", surface: "page", selection: null } as const;
+  const snapshot = (n: number) => ({
+    token: String(n).repeat(32),
+    view: { title: "Journal", revision: n, rows: [], actions: [
+      { id: "edit", label: "Save", input: "Entry", edit: { initial: "Entry " + n, max: 480 } },
+    ] },
+  });
+  const calls = vi.fn().mockResolvedValueOnce(snapshot(1)).mockResolvedValueOnce(snapshot(2))
+    .mockRejectedValueOnce(new Error("command reply lost")).mockResolvedValueOnce({ status: "applied" })
+    .mockResolvedValueOnce(snapshot(3));
+  mockIPC(calls);
+  const root = document.body.appendChild(document.createElement("div"));
+  const stop = render(() => createComponent(ProviderSurface, {
+    binding, current: () => true, follow: () => true, tr: text => text,
+  }), root);
+  try {
+    await vi.advanceTimersByTimeAsync(5_001);
+    const field = root.querySelector("textarea")!;
+    expect(field.value).toBe("Entry 2");
+    field.focus();
+    field.value = "";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.blur();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).toHaveBeenCalledTimes(2);
+    const value = "🌊".repeat(480);
+    field.value = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector("form")!.requestSubmit();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(root.querySelector("[role=alert]")?.textContent).toContain("unknown");
+    root.querySelector<HTMLButtonElement>("[role=alert] button")!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    const token = snapshot(2).token;
+    expect(calls.mock.calls).toEqual([
+      { op: "view", ...binding },
+      { op: "view", ...binding },
+      { op: "command", ...binding, token, id: "edit", value, editMax: 480 },
+      { op: "outcome", ...binding, token },
+      { op: "view", ...binding },
+    ].map(request => ["provider_views", { request }]));
+  } finally {
+    stop();
+    root.remove();
+    clearMocks();
+    vi.useRealTimers();
+  }
+});
+
 it("leaves display tools idle and stops following a retired surface", async () => {
   vi.useFakeTimers();
   const calls = vi.fn().mockResolvedValue({

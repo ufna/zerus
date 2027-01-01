@@ -1,4 +1,6 @@
 export type GraphNode = { id: string; label: string; after: string[] };
+export type Choice = { label: string; value: string };
+export type InputEdit = { initial: string; max: number };
 export type GraphEdit = {
   action?: string;
   max: number;
@@ -9,7 +11,7 @@ export type View = {
   revision: number;
   title: string;
   rows: { label: string; value: string }[];
-  actions: { id: string; label: string; input?: string }[];
+  actions: { id: string; label: string; input?: string; choices?: Choice[]; edit?: InputEdit }[];
   graph?: GraphNode[];
   graphEdit?: GraphEdit;
 };
@@ -31,8 +33,15 @@ function text(value: unknown, limit: number): value is string {
 }
 
 export const inputLimit = 96;
-export function validInput(value: unknown): value is string {
-  return text(value, inputLimit) && value.length > 0 && !/^\p{White_Space}|\p{White_Space}$/u.test(value);
+export function validInput(value: unknown, edit?: InputEdit): value is string {
+  return text(value, edit?.max ?? inputLimit) && value.length > 0 &&
+    !/^\p{White_Space}|\p{White_Space}$/u.test(value) && (!edit || !/(?! )[\p{C}\p{Z}]/u.test(value));
+}
+
+function validInputEdit(edit: unknown): edit is InputEdit {
+  if (!exact(edit, "initial", "max") || typeof edit.initial !== "string" ||
+      typeof edit.max !== "number" || !Number.isInteger(edit.max) || edit.max < 1 || edit.max > 480) return false;
+  return edit.initial === "" || validInput(edit.initial, { initial: edit.initial, max: edit.max });
 }
 
 // Stable topological order. A reference outside the graph also prevents progress.
@@ -101,11 +110,26 @@ export function validView(value: unknown): value is View {
   const inputs = new Set<string>();
   for (const action of value.actions) {
     const input = action != null && Object.hasOwn(action, "input");
-    if (!exact(action, "id", "label", ...(input ? ["input"] : [])) ||
+    const choices = action != null && Object.hasOwn(action, "choices");
+    const edit = action != null && Object.hasOwn(action, "edit");
+    if (!exact(action, "id", "label", ...(input ? ["input"] : []), ...(choices ? ["choices"] : []),
+          ...(edit ? ["edit"] : [])) ||
         !id(action.id) || ids.has(action.id) || !validInput(action.label) ||
         (input && !validInput(action.input))) return false;
     ids.add(action.id);
-    if (input) inputs.add(action.id);
+    if (edit) {
+      if (!input || choices || !validInputEdit(action.edit)) return false;
+    } else if (choices) {
+      const options = action.choices;
+      if (!input || !Array.isArray(options) || !options.length || options.length > 64) return false;
+      const labels = new Set<string>(), values = new Set<string>();
+      for (const option of options) {
+        if (!exact(option, "label", "value") || !validInput(option.label) || !validInput(option.value) ||
+            labels.has(option.label) || values.has(option.value)) return false;
+        labels.add(option.label);
+        values.add(option.value);
+      }
+    } else if (input) inputs.add(action.id);
   }
   if (!graph) return !editor;
   return validGraph(value.graph, editor) && (!editor || validEditor(value.graphEdit, value.graph, inputs));

@@ -47,6 +47,31 @@ function mount() {
   };
 }
 
+it("offers named alternatives without a default action and binds the value to one view", () => {
+  const { root, redraw, setBusy, command } = mount();
+  const actions = [{ id: "pick", label: "Use", input: "Location",
+    choices: [{ value: "06", label: "Harbour" }, { value: "11", label: "Station" }] }];
+  const picker = { ...page, actions };
+  redraw(picker);
+  const select = root.querySelector("select")!;
+  const submit = root.querySelector("button")!;
+  expect(select.value).toBe("");
+  expect(submit.disabled).toBe(true);
+  select.value = "11";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  expect(command).not.toHaveBeenCalled();
+  setBusy(true);
+  expect(select.disabled).toBe(true);
+  setBusy(false);
+  const form = root.querySelector("form")!;
+  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expect(command).toHaveBeenCalledWith("pick", "11");
+  redraw({ ...picker, revision: 2 });
+  form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(root.querySelector("select")!.value).toBe("");
+});
+
 it("renders plain data, an accessible name and explicit numbered dependencies", () => {
   const { root, redraw } = mount();
   const heading = root.querySelector("article")!.getAttribute("aria-labelledby")!;
@@ -88,6 +113,50 @@ it("uses native keyboard controls and validates the whole field on submit", () =
   form.requestSubmit();
   refresh.click();
   expect(command.mock.calls).toEqual([["find", value], ["refresh"]]);
+});
+
+it("prefills short and long edits, rejects invalid lines and retires drafts on redraw", () => {
+  const { root, redraw, command, setBusy } = mount();
+  const actions = [
+    { id: "name", input: "Name", label: "Rename", edit: { initial: "<img>", max: 5 } },
+    { id: "story", input: "Story", label: "Save", edit: { initial: "🌊".repeat(480), max: 480 } },
+  ];
+  redraw({ ...page, actions });
+  const name = root.querySelector("input")!;
+  const story = root.querySelector("textarea")!;
+  const enter = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+    field.value = value;
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const submit = (field: HTMLInputElement | HTMLTextAreaElement) =>
+    field.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expect(name.value).toBe("<img>");
+  expect(root.querySelector("img")).toBeNull();
+  expect(story.value).toBe(actions[1].edit.initial);
+  expect(root.querySelector("[data-provider-dirty]")).toBeNull();
+  enter(name, "longer");
+  submit(name);
+  expect(name.closest("form")!.querySelector("[role=alert]")?.textContent).toContain("5");
+  for (const invalid of ["", " a", "a\nb", "a\u00adb", "🌇".repeat(481)]) {
+    enter(story, invalid);
+    expect(story.closest("form")!.querySelector("button")?.disabled).toBe(true);
+    submit(story);
+  }
+  expect(story.closest("form")!.querySelector("[role=alert]")?.textContent).toContain("480");
+  const value = "🌇".repeat(480);
+  enter(story, value);
+  setBusy(true);
+  expect(story.disabled && name.disabled).toBe(true);
+  submit(story);
+  expect(command).not.toHaveBeenCalled();
+  setBusy(false);
+  submit(story);
+  expect(command).toHaveBeenCalledWith("story", value);
+  redraw({ ...page, actions });
+  document.body.append(story.closest("form")!);
+  submit(story);
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(root.querySelector("textarea")?.value).toBe(actions[1].edit.initial);
 });
 
 it("keeps the draft while busy and refuses queued submissions", () => {
