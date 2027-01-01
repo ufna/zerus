@@ -169,9 +169,11 @@ def _seed_ccache(environment):
     """Runs inside the guardian. Never read a user or system ccache configuration."""
     root = Path("/tmp/ccache")
     root.mkdir()
+    # Some packaged wrappers use hwloc. The sandbox has no sysfs, so use
+    # its portable backend and keep all compiler diagnostics intact.
     environment.update(CCACHE_DIR=str(root), CCACHE_CONFIGPATH="/dev/null",
                        CCACHE_NODIRECT="1", CCACHE_COMPILERCHECK="content",
-                       CCACHE_STATSLOG="/tmp/ccache-stats")
+                       CCACHE_STATSLOG="/tmp/ccache-stats", HWLOC_COMPONENTS="no_os,stop")
     seed = sys.stdin.buffer.read(MAX_OBJECT + 1)
     if seed:
         key, content = _entry(seed)
