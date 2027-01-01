@@ -68,7 +68,8 @@ nothing. An appended draft must require a new decision.
    any running activity and native prompts in their original sessions.
 
 Choose the `desktop` pipeline for a manual build decision.
-Use `release` only with a trusted source operator that verifies evidence
+For a measured `release` on Linux, [attach the kit](../examples/whitewh/console.md#use-tools-with-an-installed-team)
+to the default desktop team or use a trusted source operator that verifies evidence
 and delivers it through [trusted input](provider-sessions.md#display-and-trusted-input).
 The isolated build below exercises that interface using a fixed program in a
 disposable Git checkout. It makes no claim about the worker's project.

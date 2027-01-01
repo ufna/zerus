@@ -8,9 +8,10 @@ maintenance. See [the comparison matrix](../../docs/whitewh-qualification.md)
 for the scope of the port. The [scenario guide](examples/whitewh/compatibility.md)
 compares each workflow with the fork.
 
-On Linux, [open the graphical launcher](examples/whitewh/launcher.md)
-to prepare a local team, run approved work and offer measured builds or
-a local branch update in Zerus.
+Start with one team in **Settings → Extensions → My extensions → Local
+providers**. To run measured checks with that team on Linux, keep the
+extracted kit in a trusted folder outside agent workspaces. No second
+installation is needed.
 
 For an existing deployment, reconcile the original attempts with the
 [transfer guide](examples/whitewh/resume.md) before enabling a new team.
@@ -37,18 +38,16 @@ Build and follow the [shared project recipe](examples/whitewh/auto.md#separate-a
 
 ## Install the extension
 
-Choose one installation for the entire plan. If any task needs a measured
-**Build**, a [Command check](examples/whitewh/command-stage.md) or a **Land**
-receipt, use the [private Linux source operator](examples/whitewh/control.md).
-The `release` pipeline includes Build and ends at Lead. For Land, select
-the [local Git update pipeline](examples/whitewh/publication.md).
-A [foreground watch](examples/whitewh/auto.md) can drive approved work
-and measure one named attempt. To edit the plan and inspect builds in
-your running Linux desktop, [connect the local console](examples/whitewh/console.md#connect).
-Keep the operator separate from the desktop registry.
+Choose the evidence you need before generating your program.
 
-For a manual build decision in the desktop app, change each `release`
-task to `desktop` before generating the program. In the app, select
+* **A person's decision.** Use the `desktop` pipeline for manual build
+  evidence on Linux or macOS.
+* **A measured check.** Use the default `whitewh.teams` ID on Linux.
+  The `release` pipeline measures Build and ends at Lead. For a local
+  branch update choose [Land](examples/whitewh/publication.md). A custom
+  pipeline can use [Command](examples/whitewh/command-stage.md).
+
+In the app, select
 the generated program or, for an empty four-slot team,
 **examples/whitewh/whitewh.py** in **Settings → Extensions → My
 extensions → Local providers → Add provider**. It is the only file to
@@ -65,6 +64,12 @@ on each owner before using more than eight there. Use a host supporting
 512 KiB session programs. [Importing history](examples/whitewh/operator.md)
 creates a new private installation file.
 
+For measured checks, [attach the matching kit](examples/whitewh/console.md#use-tools-with-an-installed-team)
+**before approving the phase**. Verify the SHA-256 of the file you
+installed. Review each proposed check and Git update separately.
+If a result is missing, [check its status](examples/whitewh/console.md#recover-a-tool-result)
+on that same installation. Never repeat an uncertain Git update.
+
 Follow [Run a first phase](README.md#run-a-first-phase). For a continuous
 queue, use [Free mode](README.md#keep-a-phase-open).
 The kit supports a [supervised queue](examples/whitewh/stream-service.md)
@@ -74,6 +79,11 @@ changes for a shared-folder build.
 Disabling ends the grant after all owners confirm. The conversations stay
 available. Unpacking this kit grants no access. There is no catalog entry,
 publisher signature or automatic update in this kit.
+
+If you already use the [Linux launcher](examples/whitewh/launcher.md) or
+[private operator](examples/whitewh/control.md), keep that team and
+[connect its console](examples/whitewh/console.md#connect). Installing
+the program again creates a second scheduler with separate history.
 
 ## Run the author tests
 
@@ -106,6 +116,9 @@ env -u WHITEWH_TEST_SSH_ALIAS ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover
 ```
 
 Linux skips the native Mac tests and this command skips the SSH round trip.
+For the optional compiler cache tests, provide `/usr/bin/ccache`. To test
+the launcher window on a Linux host with GTK and Xvfb, run
+`ZERUS_TEST_WHITEWH_GTK=1 xvfb-run -a /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_launch_plan.py -v`.
 For complete coverage, use the same kit for the remaining checks.
 
 * On a Mac with Apple developer tools, run the [native worker tests](examples/whitewh/worker.md#macos-recipes).
