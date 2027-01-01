@@ -446,10 +446,26 @@ function validate(g) {
     return seen;
   };
   const reached=walk(byType('start'),false), stops=walk(byType('finish'),true);
+  const fieldTypes=new Map();
+  function expectField(spec,type) {
+    if (!role(index.get(spec.input).kind)) return;
+    const parts=spec.field.split('.');
+    need(parts.length<=23 && parts.every(Boolean),'Use 1–23 nonempty field names separated by dots.');
+    if (!fieldTypes.has(spec.input)) fieldTypes.set(spec.input,new Map());
+    const fields=fieldTypes.get(spec.input);
+    for (let i=1;i<=parts.length;i++) {
+      const path=parts.slice(0,i).join('.'), expected=i===parts.length?type:'object';
+      need(!fields.has(path)||fields.get(path)===expected,'This agent result field already needs a different data type.');
+      fields.set(path,expected);
+    }
+  }
   for (const n of g.nodes) {
     id=n.id;
     need(reached.has(id),'Connect this step to a path from Start.');
     need(stops.has(id),'Connect this step to a path to Finish.');
+    if (n.kind.type==='for_each') expectField(n.kind,'array');
+    if (n.kind.type==='decision') for (const rule of n.kind.rules)
+      for (const test of rule.when) expectField(test,'number');
   }
   id=undefined;
   need(bytes(JSON.stringify(g))<=maxBytes,'The graph exceeds 65,536 UTF-8 bytes.');
