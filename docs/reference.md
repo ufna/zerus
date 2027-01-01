@@ -14038,6 +14038,13 @@ model and effort, bounded wait counts and available usage totals. It omits
 Activity messages and process details. Ordinary inspect retains the full
 interface. On hosted sessions supply the session name and the summary flag.
 
+For one tracked terminal, `hgs inspect SESSION --summary --work-count`
+also samples owned background work when the turn is idle. The only extra
+field is `process_work.count`. A positive count means work is still running.
+Only a verified zero establishes idle. An absent count means unknown. The
+ordinary summary performs no such scan. The option does not apply to
+archives, subagents, hosted sessions or session references.
+
 The Details tab's Request usage and context card shows native usage by trigger
 when supported by the transcript.
 Timers and queued inputs use the native event type when available. External

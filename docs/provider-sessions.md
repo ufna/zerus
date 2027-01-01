@@ -104,11 +104,17 @@ observations in an uninterrupted series. Supported states are `working`,
 `needs_attention`, `idle`, `exited` and `unreadable`.
 
 The operator samples up to four eligible sends after its ordinary pump
-work. The reads share up to three seconds of remaining time and release
+work. For each it requests `inspect SESSION --summary --work-count`.
+Only an idle terminal needs an OS sample, and only the count is projected.
+If an older owner refuses the option, the operator can still read its
+ordinary summary within the same deadline. It never requests process
+details as a fallback. The reads share up to three seconds of remaining time and release
 the operator lock while waiting for the owner. It checks the
 owning machine, session, run, conversation and any approved agent settings.
-A route or identity mismatch, provisional first conversation or failed
-inspection cannot reveal another session's status. No prompt, transcript,
+While a first Codex conversation is still provisional, the operator
+omits the hint without reporting a fault or inspecting the new conversation.
+A route or identity mismatch or failed inspection cannot reveal another
+session's status. No prompt, transcript,
 identity, or permission to respond crosses this interface. The first
 lookup, an older host, or a gap can leave the hint absent. Hide observations
 older than 120 seconds. A failed transport read cannot overwrite a recent

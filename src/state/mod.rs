@@ -1750,7 +1750,7 @@ pub(crate) fn dispatch_test_archive_catalog_worker() -> Result<i32> {
 /// without processes.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn archive_inspection_for_test(name: &str, id: &str) -> Result<Value> {
-    journal::inspection_with(name, i64::MAX, Some(id), false, false)
+    journal::inspection(name, i64::MAX, Some(id), false)
 }
 
 /// zerus-ucck P3a: a label a command names without a selection, resolved
@@ -2525,12 +2525,18 @@ fn dispatch_inner(
             let mut before = None;
             let mut include_processes = true;
             let mut summary = false;
+            let mut work_count = false;
             let mut read_observation = false;
             let mut current_read = false;
             let mut index = 1;
             while index < args.len() {
                 if args[index] == "--summary" {
                     summary = true;
+                    index += 1;
+                    continue;
+                }
+                if args[index] == "--work-count" {
+                    work_count = true;
                     index += 1;
                     continue;
                 }
@@ -2568,6 +2574,11 @@ fn dispatch_inner(
                 }
                 index += 2;
             }
+            if work_count && (!summary || !include_processes || archive_id.is_some()
+                || agent_id.is_some() || current_read || args.len() != 3)
+            {
+                return Err("Use inspect SESSION --summary --work-count".into());
+            }
             if details || before.is_some() {
                 if !details || agent_id.is_some() || summary || read_observation || current_read
                     || !include_processes || args.iter().any(|a| a == "--after") {
@@ -2589,7 +2600,15 @@ fn dispatch_inner(
             let mut output = if let Some(id) = agent_id {
                 subagents::inspection(name, id, archive_id)?
             } else {
-                journal::inspection_with(name, after, archive_id, include_processes, current_read)?
+                use journal::ProcessDetail;
+                let detail = if work_count {
+                    ProcessDetail::IdleCount
+                } else if include_processes {
+                    ProcessDetail::Full
+                } else {
+                    ProcessDetail::Skip
+                };
+                journal::inspection_with(name, after, archive_id, detail, current_read)?
             };
             if read_observation && archive_id.is_none() && agent_id.is_none() {
                 read_marks::observation::enrich(&mut output);
