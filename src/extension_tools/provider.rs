@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const MAX_TARGETS: usize = 16;
+const RESULT_TEXT_BYTES: usize = 384;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS scopes(
@@ -77,12 +78,83 @@ struct Request {
     input_sha256: String,
     #[serde(default)]
     origin: Option<Origin>,
+    #[serde(default, deserialize_with = "present")]
+    result_text_bytes: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
     ticket: String,
     value: u32,
+    #[serde(default, deserialize_with = "present")]
+    text: Option<String>,
+}
+
+// Missing is an older numeric-only wire. Explicit null is never an omission.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
+
+fn printable(text: &str) -> bool {
+    // Unicode letters, marks, numbers, punctuation, symbols and ordinary spaces.
+    // Excludes format and bidi controls, C0/C1, private use and other separators.
+    // Python 3.9 (the oldest supported operator) knows Unicode 13. A later
+    // code point can look unassigned there after the receipt is final.
+    static LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\A[[\pL\pM\pN\pP\pS ]&&\p{Age=13.0}]+\z").unwrap()
+    });
+    (1..=RESULT_TEXT_BYTES).contains(&text.len()) && text.trim() == text && LINE.is_match(text)
+}
+
+// Opted-in tickets wrap the original, immutable worker identity. An older
+// owner expecting just Origin will refuse them. Keep even an omitted answer
+// explicit, so losing the note cannot turn a replay into a numeric success.
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct TextBinding {
+    origin: Origin,
+    result_text_bytes: usize,
+    answer: Answer,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Answer {
+    Pending,
+    Numeric,
+    Text(String),
+}
+
+fn text_binding(origin: &Origin, answer: Answer) -> Result<String> {
+    serde_json::to_string(&TextBinding {
+        origin: origin.clone(),
+        result_text_bytes: RESULT_TEXT_BYTES,
+        answer,
+    })
+    .map_err(|_| "store")
+}
+
+fn decode_binding(raw: &str, confirmed: bool) -> Result<(Origin, Option<Answer>)> {
+    if let Ok(origin) = serde_json::from_str::<Origin>(raw) {
+        return Ok((origin, None));
+    }
+    let b: TextBinding = serde_json::from_str(raw).map_err(|_| "store")?;
+    if b.result_text_bytes != RESULT_TEXT_BYTES
+        || matches!(b.answer, Answer::Pending) == confirmed
+        || matches!(&b.answer, Answer::Text(text) if !printable(text))
+    {
+        return Err("store");
+    }
+    Ok((b.origin, Some(b.answer)))
+}
+
+fn registered(ticket: &str, limit: Option<usize>) -> Value {
+    match limit {
+        Some(bytes) => json!({"ticket":ticket,"result_text_bytes":bytes}),
+        None => json!({"ticket":ticket}),
+    }
 }
 
 fn now() -> Result<i64> {
@@ -315,6 +387,11 @@ fn request(
     abandon: bool,
     resolve: impl FnOnce(&Origin) -> Option<Origin>,
 ) -> Result<Value> {
+    if let Some(bytes) = r.result_text_bytes {
+        if bytes != RESULT_TEXT_BYTES || r.origin.is_none() || abandon {
+            return Err("input");
+        }
+    }
     let (revoked, expires) = control(db, machine, &r.grant, &r.key)?;
     if !id(&r.request) || !digest(&r.input_sha256) {
         return Err("request");
@@ -359,14 +436,16 @@ fn request(
             Some((_, _, _, _, late, true)) => {
                 json!({"status":"abandoned","active":false,"late":late})
             }
-            Some((_, binding, ticket, Some(value), _, _)) => {
+            Some((_, raw, ticket, Some(value), _, _)) => {
                 let mut reply = json!({"status":"confirmed","value":value,"active":active});
-                if active
-                    && decode::<Origin>(binding.as_bytes())?
-                        .conversation_id
-                        .is_empty()
-                {
-                    reply["origin"] = json!(authority::resolved(db, &ticket)?);
+                if active {
+                    let (origin, answer) = decode_binding(&raw, true)?;
+                    if origin.conversation_id.is_empty() {
+                        reply["origin"] = json!(authority::resolved(db, &ticket)?);
+                    }
+                    if let Some(Answer::Text(text)) = answer {
+                        reply["text"] = json!(text);
+                    }
                 }
                 reply
             }
@@ -386,14 +465,21 @@ fn request(
     if origin.conversation_id.is_empty() {
         authority::check_first(db, &r.grant, &origin)?;
     }
-    let binding = serde_json::to_string(&origin).map_err(|_| "origin")?;
-    if let Some((_, original, ticket, _, _, abandoned)) = existing {
-        let prior: Origin = serde_json::from_str(&original).map_err(|_| "store")?;
-        if abandoned || !prior.same_worker(&origin) {
+    if let Some((_, original, ticket, value, _, abandoned)) = existing {
+        let (prior, answer) = decode_binding(&original, value.is_some())?;
+        if abandoned
+            || !prior.same_worker(&origin)
+            || answer.is_some() != r.result_text_bytes.is_some()
+        {
             return Err("conflict");
         }
-        return Ok(json!({"ticket":ticket}));
+        return Ok(registered(&ticket, r.result_text_bytes));
     }
+    let binding = if r.result_text_bytes.is_some() {
+        text_binding(&origin, Answer::Pending)?
+    } else {
+        serde_json::to_string(&origin).map_err(|_| "origin")?
+    };
     let ticket = fresh();
     if db
         .execute(
@@ -413,7 +499,7 @@ fn request(
     if inserted != 1 {
         return Err("pending");
     }
-    Ok(json!({"ticket":ticket}))
+    Ok(registered(&ticket, r.result_text_bytes))
 }
 
 fn result(
@@ -422,7 +508,11 @@ fn result(
     r: Reply,
     caller: impl FnOnce() -> Option<Origin>,
 ) -> Result<Value> {
-    if !id(&r.ticket) {
+    if !id(&r.ticket)
+        || r.text.as_ref().is_some_and(|text| {
+            !printable(text) || text.to_ascii_lowercase().contains(r.ticket.as_str())
+        })
+    {
         return Err("result");
     }
     let (raw, revoked, expires, accepted, late, grant): (String, bool, i64, Option<u32>, Option<u32>,String) = db
@@ -444,9 +534,12 @@ fn result(
         .optional()
         .map_err(|_| "store")?
         .ok_or("result")?;
-    let expected: Origin = serde_json::from_str(&raw).map_err(|_| "store")?;
+    let (expected, answer) = decode_binding(&raw, accepted.is_some())?;
     let worker = caller().ok_or("result")?;
-    if expected.machine_id != machine || worker.machine_id != machine {
+    if expected.machine_id != machine
+        || worker.machine_id != machine
+        || (r.text.is_some() && answer.is_none())
+    {
         return Err("result");
     }
     let initial = expected.conversation_id.is_empty();
@@ -457,7 +550,11 @@ fn result(
     }
     let inactive = closed(db, &grant, revoked, expires)?;
     if let Some(value) = accepted {
-        return if value == r.value {
+        let prior_text = match answer {
+            Some(Answer::Text(text)) => Some(text),
+            _ => None,
+        };
+        return if value == r.value && prior_text == r.text {
             Ok(json!({"status":"confirmed"}))
         } else {
             Ok(json!({"error":"conflict"}))
@@ -474,10 +571,15 @@ fn result(
     if initial {
         authority::bind_first(db, &r.ticket, &expected, &worker)?;
     }
+    let settled = if answer.is_some() {
+        text_binding(&expected, r.text.map_or(Answer::Numeric, Answer::Text))?
+    } else {
+        raw
+    };
     if db
         .execute(
-            "UPDATE requests SET value=? WHERE ticket=? AND value IS NULL AND late IS NULL",
-            params![r.value, r.ticket],
+            "UPDATE requests SET value=?,binding=? WHERE ticket=? AND value IS NULL AND late IS NULL",
+            params![r.value, settled, r.ticket],
         )
         .map_err(|_| "store")?
         != 1
@@ -513,6 +615,9 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "busy")?;
+    // Serde also accepts positional arrays for structs. New opt-ins must
+    // explicitly name the field without changing older numeric wires.
+    let object = bytes.trim_ascii_start().starts_with(b"{");
     let report = match op {
         "grant" => grant(&tx, machine, decode(bytes)?)?,
         "close" => authority::close(&tx, machine, bytes)?,
@@ -520,7 +625,8 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
         "suspend" | "unblock" => authority::local(&tx, machine, op, bytes)?,
         "expect" | "receipt" | "abandon" => {
             let r: Request = decode(bytes)?;
-            if r.origin.is_some() != (op == "expect") {
+            if r.origin.is_some() != (op == "expect") || (r.result_text_bytes.is_some() && !object)
+            {
                 return Err("input");
             }
             request(&tx, machine, r, op == "abandon", |o| {
@@ -531,7 +637,13 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
                 }
             })?
         }
-        "result" => result(&tx, machine, decode(bytes)?, provider_origin::caller)?,
+        "result" => {
+            let r: Reply = decode(bytes)?;
+            if r.text.is_some() && !object {
+                return Err("input");
+            }
+            result(&tx, machine, r, provider_origin::caller)?
+        }
         "revoke" => {
             let c: Control = decode(bytes)?;
             control(&tx, machine, &c.grant, &c.key)?;
@@ -635,10 +747,13 @@ fn command(args: &[OsString]) -> Result<Value> {
             "sessionAuthority":{"api":"session.owner/1","maxTargets":MAX_TARGETS,"authorizeBytes":262144,"sendBytes":16384,
               "grant":"authorize","operations":["start","first","send","action","close"],"management":["access","suspend","unblock"],
               "firstMessage":true,"first":["name","session_id"],"existingSession":true,
-              "observedModel":true,"observedEffort":true},
+              "observedModel":true,"observedEffort":true,"resultTextBytes":RESULT_TEXT_BYTES},
             "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",
             "optionalGrantKey":"persist a random UUIDv4 before issue to recover an identical active grant","limit":[1,10000],
             "value":"unsigned 32-bit operator result","ids":"canonical lowercase non-nil UUIDs",
+            "optional":{"expect":{"result_text_bytes":RESULT_TEXT_BYTES},
+              "result":{"text":"only on opted-in tickets, one printable Unicode 13 line, 1..384 UTF-8 bytes, trimmed"},
+              "receipt":{"text":"only with an active confirmed answer containing text"}},
             "digests":"lowercase SHA-256","activeFalse":"historical only","lostReply":"read receipt, never resend",
             "commands":{"origin":["NAME"],"grant":["package","sha256","generation","project","expires","limit"],
             "expect":["grant","key","request","input_sha256","origin"],"receipt":["grant","key","request","input_sha256"],

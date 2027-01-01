@@ -127,6 +127,32 @@ session state directory. Keep current backups together with the control
 journal. A restored or missing store requires independent operator review.
 Reads use exact indexed requests. The store retains history across restarts.
 
+## Optional result text
+
+`hgs extension provider --describe` lists the optional fields and
+`sessionAuthority.resultTextBytes`. A trusted operator may add
+`"result_text_bytes":384` to an individual `expect` request, including
+on a result-only inbox. The operator chooses the format per ticket. The
+owner grant itself does not contain a separate permission for notes.
+Check the exact `result_text_bytes` echo before giving the ticket to
+the worker. A different choice for the same request conflicts.
+
+For that ticket only, `result` may include `"text":"Expected 42 on line 1"`
+alongside the required `value`. Omit the field for a numeric answer.
+Use one trimmed line of 1–384 UTF-8 bytes. Letters, marks, numbers,
+punctuation and symbols assigned by Unicode 13 and ordinary spaces are
+accepted. The ticket UUID itself, control characters, empty strings and
+null are refused. Keep secrets and private data out of notes.
+
+The number and exact optional string settle together. Changing, adding
+or omitting previously supplied text on a retry conflicts. Read `text`
+only from an active confirmed receipt. Late replies cannot supply text
+to the operator. Revocation hides the note on subsequent lookups.
+Previously collected copies and the owner's stored answer can persist.
+The operator can pass the content to other agents. Treat it as untrusted.
+It conveys no new authority. Older numeric tickets keep their original
+format. Avoid downgrading the owner with opt-in tickets outstanding.
+
 ## Qualification
 
 Run with a private test binary and tmux. The agents are local scripted

@@ -154,7 +154,8 @@ def _stage(host, path, digest, schema, undo):
             program = _program(path, digest, schema, session=True)
         _check(0 < len(program) <= SESSION_PROGRAM_BYTES and digest != old["digest"]
                and sha256(program).hexdigest() == digest, "invalid replacement")
-        host.text_bytes(program)
+        _check(host.message_limits(program)[1] == host.message_limits(old["program"])[1],
+               "changing result text requires a fresh installation")
         token = str(uuid.uuid4())
         current, staged = state_dir(host), host.root / ("data-" + token)
         current.mkdir(mode=0o700, exist_ok=True)
@@ -251,7 +252,8 @@ def _verified(host):
            and release["candidate_digest"] != old["digest"]
            and type(release["candidate_version"]) is int and 1 <= release["candidate_version"] < 2**31,
            "damaged candidate")
-    host.text_bytes(program)
+    _check(host.message_limits(program)[1] == host.message_limits(old["program"])[1],
+           "changing result text requires a fresh installation")
     _deadline(host, old)
     return old, release
 

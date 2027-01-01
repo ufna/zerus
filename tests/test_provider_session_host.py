@@ -128,7 +128,10 @@ __ANSWER__
     # publishing session evidence. Retry only the idempotent result on
     # transient caller refusal. No launch or input is ever retried.
     import time
-    body = json.dumps(dict(ticket=ticket, value=value))
+    result = dict(ticket=ticket, value=value)
+    if 'You may add a "text" field' in text:
+        result["text"] = "One stone inside the ripe fruit."
+    body = json.dumps(result)
     for delay in (0, .1, .3):
         time.sleep(delay)
         submission = subprocess.run([__CLI__, "extension", "provider", "result", "--json"],
@@ -279,6 +282,8 @@ class SessionHost(unittest.TestCase):
             if "expect" in argv:
                 lookup = json.loads(stdin)
                 del lookup["origin"]
+                if "result_text_bytes" in lookup:
+                    self.assertEqual(lookup.pop("result_text_bytes"), 384)
                 self.lookups[lookup["request"]] = lookup
             return fixture.custody.run(argv, env=fixture.env, cwd=fixture.project, input=stdin or b"",
                                        capture_output=True, timeout=20, check=True).stdout
@@ -608,6 +613,25 @@ class SessionHost(unittest.TestCase):
             self.check_recovery(host, request, {"plum": "fruit"})
             self.wait_for_result("claude")
             self.assertEqual(len(self.sends), 1)
+
+    def test_catalog_collects_a_classification_reason_on_the_original_ticket(self):
+        header = '# zerus-provider: {"id":"test.catalog","name":"Catalog","api":"provider.session/1",' \
+                 '"targets":"1","resultTextBytes":"384"}\n'
+        source = header + CATALOG.replace('text=f"Classify', 'resultTextBytes=384, text=f"Classify').replace(
+            'return {fruit:', 'return {"reason": reply["resultText"], fruit:')
+        with closing(self.install("catalog", "claude", source)) as first:
+            request = self.enqueue_send(first)
+            self.assertEqual(request["resultTextBytes"], 384)
+            self.pump_until(first, lambda: len(self.sends) == 1)
+            self.wait_for_result("claude")
+        # A fresh operator can collect the authentic explanation without a second input.
+        with closing(self.Host(self.fixture.root / "catalog", cli=test_pause.HGS)) as host:
+            reason = "One stone inside the ripe fruit."
+            self.check_recovery(host, request, {"plum": "fruit", "reason": reason})
+            self.assertEqual(len(self.sends), 1)
+            self.assertNotIn(reason, json.dumps(host.audit()))
+            self.assertNotIn("text", self.fixture.cli("receipt", next(iter(self.lookups.values()))))
+            self.assertEqual(host.db.execute("SELECT COUNT(result_text) FROM effects").fetchone()[0], 0)
 
     def check_recovery(self, host, request, result):
         self.calls.clear()

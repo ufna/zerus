@@ -2,6 +2,8 @@ use super::*;
 use std::os::unix::fs::symlink;
 use tempfile::tempdir;
 
+mod result_text;
+
 struct Fixture {
     state: tempfile::TempDir,
     owner: String,
@@ -67,6 +69,7 @@ impl Fixture {
             Reply {
                 ticket: ticket.into(),
                 value,
+                text: None,
             },
             || Some(self.origin.clone()),
         )

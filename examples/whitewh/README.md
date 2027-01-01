@@ -18,6 +18,7 @@ switching or native workflow canvas.
 | Create a draft from a template or a Lead's JSON proposal | [New team](new-team.md) |
 | Ask a single Lead for a plan and return it for revision | [Planning rounds on Linux](planner.md) |
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
+| Pass a reviewer's exact finding to the worker on a correction | [Choose whether to share notes](findings.md) |
 | Keep a queue running or measure one upcoming task automatically | [Watch the team](auto.md) |
 | Select changed files automatically in a shared working folder | [Limit the overlay](selection.md) |
 | Let a member lead a group and report to the parent | [Delegate to a sub-team](subteams.md) |

@@ -63,6 +63,23 @@ New requests above that program's limit are refused before admission.
 Keep the full request through recovery. Never split a refused instruction
 into multiple sends. The simulator still uses 256 bytes.
 
+An approved source program may declare `"resultTextBytes":"384"` in
+its session header. This is separate from the outgoing size limit.
+Include the integer `"resultTextBytes":384` in each `send` that should
+accept a note. Keep the field in the original request for every lookup.
+The operator checks every owner's advertised support and the
+[individual ticket](provider-results.md#optional-result-text) before
+delivery. An authenticated answer can then include the optional string
+`resultText` alongside the integer `result`. Absence of text is valid.
+Numeric sends never receive notes. This option is absent from the simulator.
+
+Show this choice when approving the program. Notes can be stored and shared
+with other agents. Treat the content as untrusted. Keep the same choice
+on updates and rollback. Use a fresh installation to change it. The operator
+can serve already collected answers to a compatible successor. Removing
+the operator clears its wire and result text columns. A note can still be
+in the original owner records, provider history or later message bodies.
+
 Use `"result" in reply`. A successful send alone cannot advance work. No
 event stream, general interruption, cancellation flag, terminal input or
 arbitrary session attachment is granted. The module cannot name a session,

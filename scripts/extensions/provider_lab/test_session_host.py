@@ -181,13 +181,43 @@ class Operator(unittest.TestCase):
         grant = h._owner(self.machine)
         with h.db:
             h.db.execute("ALTER TABLE owners DROP COLUMN pinned")
+            h.db.execute("ALTER TABLE effects DROP COLUMN result_text")
         h.close()
         with closing(host.Host(self.root, cli=self.cli)) as reopened:
             self.assertEqual(reopened._owner(self.machine), grant)
             self.assertFalse(reopened.program_pinned())
+            self.assertEqual(list(reopened.db.execute("SELECT result_text FROM effects")), [])
             self.program.write_text(self.program.read_text() + "\n# ordinary")
             self.assertEqual(host.session_update.upgrade(reopened, self.program, host._hash(self.program.read_bytes())),
                              "active")
+
+    def test_result_notes_require_a_fresh_approved_program_and_exact_size(self):
+        h = self.install()
+        header = b'# zerus-provider: {"id":"fixture.demo","name":"Fixture","api":"provider.session/1",' \
+                 b'"targets":"2","resultTextBytes":"384"}\n'
+        self.assertEqual(h.message_limits(header), (256, 384))
+        for invalid in [b'384', b'"0384"', b'null', b'"383"', b'"385"', b'"384","resultTextBytes":"384"']:
+            with self.assertRaises(ValueError):
+                h.message_limits(header.replace(b'"384"', invalid))
+        self.program.write_bytes(header + self.program.read_bytes())
+        with self.assertRaisesRegex(host.channel.ProtocolError, "fresh installation"):
+            host.session_update.upgrade(h, self.program, host._hash(self.program.read_bytes()))
+        self.assertEqual(h._status(), "active")
+        self.assertFalse(host.session_update.pending(h))
+        for action in (dict(op="send", id="work", session="a"*32, text="x"),
+                       dict(op="start", id="begin", target=self.targets[0])):
+            for value in (True, "384", None, 384.0, 0, 1, 383, 384, 385):
+                item = dict(action, resultTextBytes=value)
+                expected = type(value) is int and value == 384 and item["op"] == "send"
+                for request in (item, dict(op="receipt", request=item)):
+                    self.assertEqual(host._session_request(request), expected)
+                    self.assertEqual(self.port(request), host.lab.refused("invalid"))
+        self.assertEqual(h.audit(), [])
+
+    def test_result_text_is_one_printable_line_no_longer_than_384_utf8_bytes(self):
+        self.assertTrue(host._result_text("я"*192))
+        for text in ("", " ", " a", "b ", "я"*193, "a\tb", "x\u202ey", "a\u200db", "a\nb", "\udfff", None, 2):
+            self.assertFalse(host._result_text(text))
 
     def test_closed_action_reads_only_a_recorded_request_between_revoke_and_remove(self):
         self.existing()

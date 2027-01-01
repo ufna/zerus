@@ -64,6 +64,28 @@ def _hash(data):
 
 
 _SESSION_FIELDS = {"launch_id", "session_id", "run_id", "name", "conversation_id"}
+RESULT_TEXT_BYTES = 384
+SESSION_ENVELOPES = ("session.owner/1", "session.owner/1+result-text/1")
+
+
+def _result_text(value):
+    return (type(value) is str and value.isprintable() and value.strip() == value
+            and 0 < len(value.encode()) <= RESULT_TEXT_BYTES)
+
+
+def _session_request(q):
+    """Keep the simulator contract unchanged. Only a session send can request text."""
+    if not isinstance(q, dict):
+        return False
+    lookup = q.get("op") == "receipt"
+    effect = q.get("request") if lookup else q
+    if isinstance(effect, dict) and "resultTextBytes" in effect:
+        clean = effect.copy()
+        limit = clean.pop("resultTextBytes")
+        if clean.get("op") != "send" or type(limit) is not int or limit != RESULT_TEXT_BYTES:
+            return False
+        q = dict(q, request=clean) if lookup else clean
+    return lab.valid_request(q, text_bytes=desktop.SESSION_TEXT_BYTES)
 
 
 def _launch_effort(agent, level):
@@ -191,7 +213,7 @@ CREATE TABLE effects(
  seq INTEGER PRIMARY KEY, id TEXT UNIQUE, op TEXT, body BLOB, request TEXT UNIQUE,
  target TEXT, slot INTEGER, handle TEXT, state TEXT, name TEXT, origin BLOB,
  wire BLOB, result INTEGER, stamp INTEGER, problem TEXT, delivery TEXT,
- generation TEXT, program_digest TEXT, wire_digest TEXT);
+ generation TEXT, program_digest TEXT, wire_digest TEXT, result_text TEXT);
 CREATE UNIQUE INDEX one_start ON effects(handle) WHERE op='start';
 CREATE UNIQUE INDEX one_slot ON effects(target,slot) WHERE op='start';
 CREATE UNIQUE INDEX one_pending ON effects(handle) WHERE op='send' AND result IS NULL AND state!='refused';
@@ -233,13 +255,18 @@ def _upgrade_audit(db):
     def pins():
         return any(r[1] == "pinned" for r in db.execute("PRAGMA table_info(owners)"))
 
-    if audited() and pins():
+    def notes():
+        return any(r[1] == "result_text" for r in db.execute("PRAGMA table_info(effects)"))
+
+    if audited() and pins() and notes():
         return
     with db:
         db.execute("BEGIN IMMEDIATE")
         if not pins():
             # Earlier operators could not enroll program-pinned grants.
             db.execute("ALTER TABLE owners ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        if not notes():
+            db.execute("ALTER TABLE effects ADD COLUMN result_text TEXT")
         if audited():
             return
         for column in ("generation", "program_digest", "wire_digest"):
@@ -327,16 +354,23 @@ class _OwnerCLI:
 
 class Host(_OwnerCLI):
     @staticmethod
-    def text_bytes(program):
+    def message_limits(program):
         # Source-only operators can also install a headerless program. Keep
         # its existing allowance. Do not parse headers on open or revoke.
         if not program.startswith(desktop.HEADER.encode()):
-            return 256
+            return 256, 0
         try:
             record = desktop._header(program.partition(b"\n")[0].decode())
-            return desktop.session_text_bytes(record) if "maxTextBytes" in record else 256
+            if "resultTextBytes" in record:
+                _check(record.pop("resultTextBytes") == str(RESULT_TEXT_BYTES), "invalid result text limit")
+                return desktop.session_text_bytes(record), RESULT_TEXT_BYTES
+            return (desktop.session_text_bytes(record) if "maxTextBytes" in record else 256), 0
         except (desktop.Failure, UnicodeError) as error:
             raise ValueError("invalid session header") from error
+
+    @classmethod
+    def text_bytes(cls, program):
+        return cls.message_limits(program)[0]
 
     @classmethod
     def prepare(cls, root, program, review, *, cli):
@@ -347,7 +381,9 @@ class Host(_OwnerCLI):
             code = source.read(channel.SESSION_PROGRAM_BYTES + 1)
         _check(0 < len(code) <= channel.SESSION_PROGRAM_BYTES
                and _hash(code) == review["sha256"], "unapproved program")
-        cls.text_bytes(code)
+        # A previous operator would otherwise register queued sends with
+        # numeric tickets, permanently changing the intended reply format.
+        envelope = SESSION_ENVELOPES[1 if cls.message_limits(code)[1] else 0]
         generation = _uuid()
         approvals = [(m, alias, _approval(review, targets, generation, m)) for m, alias in owners.items()]
         root.mkdir(mode=0o700)
@@ -359,7 +395,7 @@ class Host(_OwnerCLI):
             # A versioned envelope makes it refuse to open this installation.
             db.execute("INSERT INTO installation VALUES(?,?,?,?,?,'enrolling',?)",
                        (generation, review["sha256"], review["expires"], review["limit"],
-                        _bytes(["session.owner/1", list(targets.items())]), code))
+                        _bytes([envelope, list(targets.items())]), code))
             db.executemany("INSERT INTO owners(machine,alias,approval) VALUES(?,?,?)", approvals)
             _decision(db, "install", "approved", version=1)
         # A caller may now durably record its intention to contact owners.
@@ -392,7 +428,7 @@ class Host(_OwnerCLI):
             row = self.db.execute("SELECT * FROM installation").fetchone()
             self.generation = row["generation"]
             raw = json.loads(row["targets"])
-            scoped = len(raw) == 2 and raw[0] == "session.owner/1"
+            scoped = len(raw) == 2 and raw[0] in SESSION_ENVELOPES
             self.targets = dict(raw[1] if scoped else raw)
             # Old installations approved only a result inbox. They can still
             # be inspected, revoked and removed, never silently promoted.
@@ -456,6 +492,11 @@ class Host(_OwnerCLI):
             _check(type(capacity) is int and count <= capacity, "unsupported owner target count")
             if any("existing" in slot for slot in data["slots"]):
                 _check(api.get("existingSession") is True, "unsupported existing session")
+            program, = self.db.execute("SELECT program FROM installation").fetchone()
+            if self.message_limits(program)[1]:
+                maximum = api.get("resultTextBytes")
+                if type(maximum) is not int or maximum != RESULT_TEXT_BYTES:
+                    raise UnsupportedSettings("unsupported result text")
             for setting, capability in (("model", "observedModel"), ("effort", "observedEffort")):
                 if api.get(capability) is not True and any(setting in slot for slot in data["slots"]):
                     raise UnsupportedSettings("unsupported " + setting + " check")
@@ -654,7 +695,7 @@ class Host(_OwnerCLI):
             self._decision("remove", "confirmed")
             self.db.execute("UPDATE installation SET state='removed',program=NULL")
             self.db.execute("UPDATE owners SET approval=NULL")
-            self.db.execute("UPDATE effects SET wire=NULL")
+            self.db.execute("UPDATE effects SET wire=NULL,result_text=NULL")
             session_update.clear(self)
 
     @property
@@ -746,7 +787,7 @@ class Host(_OwnerCLI):
                 return lab.refused("inactive")
             # A matching historical receipt still works after a downgrade.
             # Restrict new reservations under the current generation below.
-            if not lab.valid_request(q, text_bytes=desktop.SESSION_TEXT_BYTES):
+            if not _session_request(q):
                 return lab.refused("invalid")
             if q["op"] == "targets":
                 return {"targets": list(self.targets)}
@@ -761,6 +802,8 @@ class Host(_OwnerCLI):
                 if prior:
                     if prior["body"] != _bytes(effect):
                         return lab.refused("conflict")
+                    # A compatible replacement inherits the checkpoint and
+                    # its exact historical receipts, including any result note.
                     if prior["state"] == "refused":
                         if prior["problem"] == "result_abandoned":
                             return lab.refused("abandoned")
@@ -772,11 +815,18 @@ class Host(_OwnerCLI):
                     reply = dict(status="confirmed")
                     if prior["result"] is not None:
                         reply["result"] = prior["result"]
+                        if prior["result_text"] is not None:
+                            if "resultTextBytes" not in effect or not _result_text(prior["result_text"]):
+                                return {"status": "unknown"}
+                            reply["resultText"] = prior["result_text"]
                     return reply
-                if effect["op"] == "send" and len(effect["text"].encode()) > 256:
+                if effect["op"] == "send" and (len(effect["text"].encode()) > 256 or "resultTextBytes" in effect):
                     row = self.db.execute("SELECT digest,program FROM installation").fetchone()
-                    if (_hash(row["program"]) != row["digest"]
-                            or len(effect["text"].encode()) > self.text_bytes(row["program"])):
+                    if _hash(row["program"]) != row["digest"]:
+                        return lab.refused("invalid")
+                    send_limit, result_limit = self.message_limits(row["program"])
+                    if (len(effect["text"].encode()) > send_limit
+                            or effect.get("resultTextBytes", 0) > result_limit):
                         return lab.refused("invalid")
                 if q["op"] == "receipt":
                     return {"status": "absent"}
@@ -1038,19 +1088,32 @@ class Host(_OwnerCLI):
             self._decline(row, machine)
             return
         self._require()
+        effect = json.loads(row["body"])
+        lookup = dict(self._lookup(machine, row), origin=origin)
+        with_text = "resultTextBytes" in effect
+        if with_text:
+            lookup["result_text_bytes"] = RESULT_TEXT_BYTES
         try:
-            ticket = self._provider(machine, "expect", dict(self._lookup(machine, row), origin=origin)).get("ticket")
+            registration = self._provider(machine, "expect", lookup)
         except _Closed:
             self._decline(row, machine)
             return
+        ticket = registration.get("ticket")
         if not _id(ticket):
             raise RuntimeError("invalid result ticket")
-        text = json.loads(row["body"])["text"]
+        text = effect["text"]
+        hint = ""
+        if with_text:
+            limit = registration.get("result_text_bytes")
+            if type(limit) is not int or limit != RESULT_TEXT_BYTES:
+                raise RuntimeError("unverified result text support")
+            hint = ('You may add a "text" field with one short plain line. This extension can save it and share it with other agents '
+                    '(1 to 384 UTF-8 bytes, no surrounding whitespace). Omit secrets and private data. ')
         wire = _bytes(dict(request_id=row["request"], expected_run_id=origin["run_id"],
                            expected_conversation_id=origin["conversation_id"], only_when_idle=not first,
                            text=text + "\n\nZerus result ticket " + ticket +
                            "\nReturn exactly one integer by running hgs extension provider result --json "
-                           'with stdin {"ticket":"' + ticket + '","value":N} replacing N with your answer. '
+                           'with stdin {"ticket":"' + ticket + '","value":N} replacing N with your answer. ' + hint +
                            "Stop after confirmation. No other operations. Do not send a chat result."))
         # A deferred send already registered its ticket. Requiring identical
         # bytes prevents even an owner-side ticket change from redirecting it.
@@ -1118,6 +1181,11 @@ class Host(_OwnerCLI):
             return
         if proof == {"active": True, "status": "waiting"} and proof["active"] is True:
             return "waiting"
+        note = None
+        if (isinstance(proof, dict) and "text" in proof and _result_text(proof["text"])
+                and "resultTextBytes" in json.loads(row["body"])):
+            proof = proof.copy()
+            note = proof.pop("text")
         original = json.loads(row["origin"]) if row["origin"] else {}
         if not (isinstance(proof, dict) and proof.get("active") is True
                 and proof.get("status") == "confirmed" and type(proof.get("value")) is int
@@ -1131,7 +1199,7 @@ class Host(_OwnerCLI):
         # or exit afterwards must not strand that exact accepted receipt.
         self._require()
         self._record(row, "confirmed", result=proof["value"], delivery=row["delivery"] or "unknown",
-                     promote=proof.get("origin"))
+                     promote=proof.get("origin"), result_text=note)
         return "confirmed"
 
     def pump(self, *, read_timeout=None, read_budget=None):
