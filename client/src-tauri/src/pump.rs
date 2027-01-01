@@ -41,6 +41,9 @@ pub struct ApprovalCursor {
 #[derive(Default)]
 struct Inner {
     coalescer: Coalescer,
+    /// First source notices for empty catalogs. Keep them available for
+    /// the first page even when the closing Live is already queued.
+    opening: BTreeMap<ComputerId, ComputerStatus>,
     // At most one bounded display sample per bootstrapping source. These
     // rows bypass the action mirror, desk, grouping and notification indexes.
     previews: BTreeMap<String, BTreeMap<String, ViewRow>>,
@@ -64,13 +67,25 @@ struct Inner {
 }
 
 /// Shared by the drain thread and the commands.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Pump(
     Arc<(Mutex<Inner>, Condvar)>,
     /// Takes about to wait, so a test can order a change after the park.
     #[cfg(test)]
     Arc<std::sync::atomic::AtomicUsize>,
 );
+
+impl Default for Pump {
+    fn default() -> Self {
+        let mut inner = Inner::default();
+        inner.grouping.start_window();
+        Self(
+            Arc::new((Mutex::new(inner), Condvar::new())),
+            #[cfg(test)]
+            Arc::default(),
+        )
+    }
+}
 
 /// Action callbacks must not keep the catalog (and its tap/desk) alive.
 #[derive(Clone)]
@@ -553,7 +568,6 @@ impl Inner {
                 if rows.promoted.remove(key) {
                     continue;
                 }
-                self.grouping.replay_row(&computer, key);
                 self.coalescer.push(Change::Upsert {
                     computer: computer.clone(),
                     key: key.clone(),
@@ -643,13 +657,37 @@ impl Inner {
         if let Some(tap) = &self.tap {
             tap(&change);
         }
+        // A checked service can announce an empty source before its first
+        // page. This cannot invalidate displayed rows. All actual failures,
+        // later reconnects and transport changes keep the normal barrier.
+        let mut opening = false;
+        if let Change::Computer { computer, status } = &change {
+            let initial = |s| {
+                matches!(
+                    s,
+                    ComputerStatus::Probing | ComputerStatus::Reconnecting { attempt: 0 }
+                )
+            };
+            if self.local_service_status == Some(ComputerStatus::Live)
+                && initial(*status)
+                && !self.previews.contains_key(&computer.0)
+                && self
+                    .mirror
+                    .computers
+                    .get(&computer.0)
+                    .is_none_or(|rows| rows.rows.is_empty() && rows.status.is_none_or(initial))
+            {
+                self.opening.insert(computer.clone(), *status);
+                opening = true;
+            }
+        }
         self.mirror.observe(&change);
         self.grouping.observe(&change);
         // The native observers already received this snapshot. Only its
         // projection reaches the window, with headers and moves delivered
         // together by Grouping. Queuing the raw snapshot as well would
         // force every pending insert into that frame before discarding it.
-        if !matches!(change, Change::Organization { .. }) {
+        if !opening && !matches!(change, Change::Organization { .. }) {
             self.coalescer.push(change);
         }
     }
@@ -704,13 +742,21 @@ impl Pump {
         // The organization stays in Rust; the webview gets each row's project
         // and the headers (zerus-5wmh.31), only when they changed.
         batch.organizations.clear();
-        let (groups, grouping) = if more {
-            inner.grouping.take_window(&batch.upserts)
-        } else {
-            inner.grouping.take()
-        };
-        batch.groups = groups;
-        batch.grouping = grouping;
+        inner.grouping.project_batch(&mut batch, more);
+        if !inner.opening.is_empty() {
+            // A superseding disconnect or an already deliverable Live wins.
+            for entry in &batch.computers {
+                inner.opening.remove(&entry.computer);
+            }
+            for (computer, status) in std::mem::take(&mut inner.opening) {
+                batch.computers.push(zerus_client_core::ComputerOut {
+                    catalog_pending: computer.is_local(),
+                    computer,
+                    status: status.name().into(),
+                    attempt: status.attempt(),
+                });
+            }
+        }
         // Keep the walk's status in the native mirror for consumers that
         // require a fresh catalog. Local transport drives the window status.
         if let Some(status) = inner.local_service_status {
@@ -722,7 +768,8 @@ impl Pump {
                 // Capture this on the computer update. The coalescer
                 // withholds the closing Live update until the last local
                 // insert. A service snapshot can arrive much earlier.
-                local.catalog_pending = status == ComputerStatus::Live && inner.local_catalog_delayed;
+                local.catalog_pending = status == ComputerStatus::Live
+                    && (local.catalog_pending || inner.local_catalog_delayed);
                 local.status = status.name().into();
                 local.attempt = status.attempt();
             }
@@ -755,6 +802,13 @@ impl Pump {
         let discarded = (inner.coalescer.detach_rows(), inner.grouping.start_window());
         inner.service_changed = inner.service.is_some();
         for change in inner.mirror.changes(false) {
+            // A window can attach after the tray started the walk but
+            // before the first pull. Its opening notice is still queued.
+            if matches!(&change, Change::Computer { computer, status }
+                if inner.opening.get(computer) == Some(status))
+            {
+                continue;
+            }
             inner.coalescer.push(change);
         }
         Self::replay_previews(&mut inner);
@@ -767,7 +821,6 @@ impl Pump {
         let Inner {
             mirror,
             coalescer,
-            grouping,
             viewport,
             replay,
             ..
@@ -792,7 +845,6 @@ impl Pump {
                 continue;
             }
             let computer = ComputerId(interest.computer.clone());
-            grouping.replay_row(&computer, &interest.key);
             coalescer.push(Change::Upsert {
                 computer,
                 key: interest.key.clone(),
@@ -1893,6 +1945,143 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_local_walk_pages_rows_and_placements_from_the_first_pull() {
+        let pump = Pump::default();
+        pump.service(waiting_service(1, 1, 0));
+        pump.local_service_ready();
+        for status in [
+            ComputerStatus::Probing,
+            ComputerStatus::Reconnecting { attempt: 0 },
+        ] {
+            pump.push(Change::Computer {
+                computer: local(),
+                status,
+            });
+        }
+        present(&pump, &organization());
+        for i in 0..512 {
+            pump.push(upsert(&format!("row{i:03}"), &format!("codex/example/{i}")));
+        }
+        let first = pump.take_window(Duration::ZERO, 128, Instant::now);
+        assert_eq!(first.upserts.len(), 128);
+        assert_eq!(first.groups.len(), 128);
+        assert_eq!(first.computers[0].status, "live");
+        assert!(first.computers[0].catalog_pending);
+        assert!(first.desktop_service.unwrap().local_catalog_delayed);
+        pump.local_catalog_current();
+        pump.push(Change::Computer {
+            computer: local(),
+            status: ComputerStatus::Live,
+        });
+        for page in 1..=3 {
+            let batch = pump.take_window(Duration::ZERO, 128, Instant::now);
+            assert_eq!(batch.upserts.len(), 128);
+            assert_eq!(batch.groups.len(), 128);
+            assert_eq!(batch.computers.is_empty(), page != 3);
+            if page == 3 {
+                assert!(!batch.computers[0].catalog_pending);
+            }
+        }
+    }
+
+    #[test]
+    fn replay_does_not_turn_an_outstanding_opening_notice_into_a_disconnect() {
+        let pump = Pump::default();
+        pump.local_service_ready();
+        pump.push(Change::Computer {
+            computer: local(),
+            status: ComputerStatus::Reconnecting { attempt: 0 },
+        });
+        pump.replay_window();
+        for i in 0..257 {
+            pump.push(upsert(&format!("row{i}"), "new"));
+        }
+        let first = pump.take_window(Duration::ZERO, 128, Instant::now);
+        assert_eq!(first.upserts.len(), 128);
+        assert_eq!(first.computers.len(), 1);
+        assert!(first.computers[0].catalog_pending);
+    }
+
+    #[test]
+    fn a_completed_walk_keeps_initial_status_until_each_hosts_last_page() {
+        for computer in [local(), ComputerId::from("peer")] {
+            let pump = Pump::default();
+            pump.local_service_ready();
+            let state = |status| Change::Computer {
+                computer: computer.clone(),
+                status,
+            };
+            pump.push(state(ComputerStatus::Reconnecting { attempt: 0 }));
+            for i in 0..257 {
+                pump.push(Change::Upsert {
+                    computer: computer.clone(),
+                    key: format!("k{i}"),
+                    row: row("new"),
+                });
+            }
+            if computer.is_local() {
+                pump.local_catalog_current();
+            }
+            pump.push(state(ComputerStatus::Live));
+            let first = pump.take_window(Duration::ZERO, 128, Instant::now);
+            assert_eq!(first.upserts.len(), 128);
+            let initial = first
+                .computers
+                .iter()
+                .find(|c| c.computer == computer)
+                .unwrap();
+            assert_eq!(initial.catalog_pending, computer.is_local());
+            assert_eq!(
+                initial.status,
+                if computer.is_local() {
+                    "live"
+                } else {
+                    "reconnecting"
+                }
+            );
+            let middle = pump.take_window(Duration::ZERO, 128, Instant::now);
+            assert!(middle.computers.is_empty());
+            let last = pump.take_window(Duration::ZERO, 128, Instant::now);
+            assert_eq!(last.upserts.len(), 1);
+            assert_eq!(last.computers[0].computer, computer);
+            assert_eq!(last.computers[0].status, "live");
+            assert!(!last.computers[0].catalog_pending);
+        }
+    }
+
+    #[test]
+    fn transport_loss_or_a_retry_with_retained_rows_still_flushes_atomically() {
+        for loss in [true, false] {
+            let pump = Pump::default();
+            pump.service(waiting_service(1, 1, 0));
+            pump.local_service_ready();
+            let reconnect = || Change::Computer {
+                computer: local(),
+                status: ComputerStatus::Reconnecting { attempt: 0 },
+            };
+            pump.push(reconnect());
+            for i in 0..257 {
+                pump.push(upsert(&format!("row{i}"), "new"));
+            }
+            if loss {
+                let mut offline = waiting_service(1, 1, 0);
+                offline.connected = false;
+                pump.service(offline);
+            } else {
+                pump.push(reconnect());
+            }
+            let first = pump.take_window(Duration::ZERO, 128, Instant::now);
+            assert_eq!(first.upserts.len(), 257);
+            assert_eq!(first.computers.len(), 1);
+            assert_eq!(
+                first.computers[0].status,
+                if loss { "reconnecting" } else { "live" }
+            );
+            assert_eq!(first.computers[0].catalog_pending, !loss);
+        }
+    }
+
+    #[test]
     fn local_transport_stays_live_until_the_window_receives_its_last_catalog_page() {
         let pump = Pump::default();
         pump.service(waiting_service(1, 1, 0));
@@ -2740,6 +2929,7 @@ mod tests {
                 assert_eq!(batch.grouping.unwrap().headers.len(), 3);
                 assert!(batch.groups.iter().any(|g| g.key == "run:a" && g.group == "beta"));
             }
+            assert_eq!(batch.groups.len(), 128 + usize::from(i == 0));
             assigned.extend(batch.groups.into_iter().map(|g| g.key));
             for entry in batch.upserts {
                 assert!(assigned.contains(&entry.key));
@@ -2747,6 +2937,37 @@ mod tests {
             }
         }
         assert_eq!(keys.len(), 512);
+    }
+
+    #[test]
+    fn late_projects_cover_shown_rows_and_only_the_current_replay_page() {
+        let pump = Pump::default();
+        for i in 0..512 {
+            pump.push(upsert(&format!("row{i:03}"), "new"));
+        }
+        let early = pump.take_window(Duration::ZERO, 128, Instant::now);
+        assert!(early.groups.is_empty());
+        present(&pump, &organization());
+        let second = pump.take_window(Duration::ZERO, 128, Instant::now);
+        let shown: std::collections::HashSet<_> = early
+            .upserts
+            .iter()
+            .chain(&second.upserts)
+            .map(|r| &r.key)
+            .collect();
+        assert_eq!(shown.len(), 256);
+        assert_eq!(second.groups.len(), 256);
+        assert!(second.groups.iter().all(|g| shown.contains(&g.key)));
+
+        pump.replay_window();
+        pump.present(&organization(), Arc::default(), 2, SyncView::default());
+        for _ in 0..4 {
+            let batch = pump.take_window(Duration::ZERO, 128, Instant::now);
+            let keys: std::collections::HashSet<_> = batch.upserts.iter().map(|r| &r.key).collect();
+            assert_eq!(keys.len(), 128);
+            assert_eq!(batch.groups.len(), 128);
+            assert!(batch.groups.iter().all(|g| keys.contains(&g.key)));
+        }
     }
 
     #[test]
