@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, groupMembers, membersByGroup, mergeRankedPage, rerankOne, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
 import { applyBatch, catalog, computerFresh, orderedRows } from "./catalog";
-import { applyGrouping, bindArchivedGroups, createMembershipReader, defaultProject, groups } from "./organization";
+import { applyGrouping, bindArchivedGroups, createMembershipReader, defaultProject, grouping, groups } from "./organization";
 import { archive } from "./archive";
 import { projectListFixture } from "./projectListFixture";
 import { counts, setAccountFilter, setCompactRows, setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
@@ -154,6 +154,38 @@ it("keeps late assignments, ties and mixed moves equal to the full stable sort",
     { ...initial.groups[2], rank: 7000 }, initial.groups[5]] });
   check();
   setSelectedKey(undefined);
+});
+
+it("keeps completed card blocks through sync notices and applies real layout and placement changes", () => {
+  const { initial, rows } = projectListFixture(514, 2);
+  const notice = () => ({ ...initial.grouping, headers: initial.grouping.headers.map(h => ({ ...h })),
+    busy: true, ready: false, status: "Syncing" });
+  apply({ ...initial, replaces: [{ computer: "", rows: rows.slice(0, 512) }], groups: initial.groups.slice(0, 512) });
+  const before = listRows();
+  const blocks = listParts().filter(part => part.length === 256);
+  expect(blocks).toHaveLength(2);
+  apply({ grouping: notice() });
+  expect(grouping()).toMatchObject({ busy: true, ready: false, status: "Syncing" });
+  expect(listRows()).toBe(before);
+  apply({ grouping: initial.grouping, groups: initial.groups.slice(512), upserts: rows.slice(512) });
+  expect(grouping().busy).toBe(false);
+  for (const block of blocks) expect(listParts().includes(block)).toBe(true);
+  expect(shownSummary().shown).toBe(514);
+
+  apply({ grouping: notice(), groups: [{ ...initial.groups[0], group: "p1" }] });
+  expect(listRows()[0]).toMatchObject({ type: "header", project: "p0", total: 256 });
+  const next = notice();
+  Object.assign(next.headers[0], { name: "Renamed", color: "#123456", palette: 3, collapsed: true });
+  next.headers.reverse();
+  apply({ grouping: next });
+  expect(listRows()[0]).toMatchObject({ type: "header", project: "p1", total: 258 });
+  expect(listRows().at(-1)).toMatchObject({ type: "header", project: "p0", name: "Renamed",
+    color: "#123456", palette: 3, collapsed: true });
+  expect(listRows().filter(r => r.type === "card")).toHaveLength(258);
+  apply({ grouping: { ...next, loaded: false } });
+  expect(listRows().every(r => r.type === "card")).toBe(true);
+  expect(listRows()).toHaveLength(514);
+  apply({ grouping: initial.grouping, replaces: [{ computer: "", rows: [] }] });
 });
 
 it("keeps the page order in parts until a command requests the whole list", () => {

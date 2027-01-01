@@ -391,6 +391,18 @@ function blockVisibility(blocks: () => Session[][], visible: (s: Session) => boo
 // Membership depends on the roster and session identities, never on a search keystroke.
 const memberships = trackSessionMembership(orderedRows, s => machineCards[s.computer]?.machine_id);
 
+// A sync notice can resend every header alongside an ordinary page.
+// Only the ordered project layout owns the card blocks. Commands and
+// sync indicators keep reading the current organization state directly.
+const listGrouping = createMemo(grouping, undefined, {
+  equals: (a, b) => a.loaded === b.loaded && a.default_project === b.default_project &&
+    a.headers.length === b.headers.length && a.headers.every((h, i) => {
+      const next = b.headers[i];
+      return h.id === next.id && h.name === next.name && h.color === next.color && h.palette === next.palette &&
+        h.collapsed === next.collapsed && h.accessible === next.accessible && h.is_default === next.is_default;
+    }),
+});
+
 /** The live list's inputs: the filters, grouping and row state the list reads. */
 function listScope(byProject = false) {
   const f = stateFilter();
@@ -400,7 +412,8 @@ function listScope(byProject = false) {
   const sessionGroups = memberships();
   // Group placement can depend on the project selection. Ordinary groups
   // are independent and can be filtered after their cards have been built.
-  const headings = grouping().loaded && grouping().headers.length > 1;
+  const layout = listGrouping();
+  const headings = layout.loaded && layout.headers.length > 1;
   // Before organization arrives, or with only one project, groupRows
   // follows membership order and ignores collapse. Ordinary cards can
   // still reuse the completed blocks as the next page arrives.
@@ -412,7 +425,7 @@ function listScope(byProject = false) {
   const matchesRow = (s: Session) => listedByFilter(s, f) && matches(s, projects.length ? projectOf(s) : "") && sessionMatchesSearch(s, q);
   const visible = byProject && !independent && (f === "active" || f === "background") ? blockVisibility(orderedRowBlocks, matchesRow) : matchesRow;
   return {
-    independent, headings, sessionGroups, grouping: grouping(), members: independent ? new Map<string, Session[]>() : groupProjects(listedMembers(), sessionGroups, visible, projects),
+    independent, headings, sessionGroups, grouping: layout, members: independent ? new Map<string, Session[]>() : groupProjects(listedMembers(), sessionGroups, visible, projects),
     visible, online, projects,
     connected: (s: Session) => computerConnected(s.computer),
     expanded: (k: string) => !!expandedChildren[k], compact: (k: string) => !!compactRows[k], filter: f, hosts, query: q,

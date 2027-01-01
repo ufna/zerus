@@ -143,6 +143,12 @@ project comes first so the unranked session stays outside the launch
 neighbours. Use the same flag on both versions. See the
 [task chooser comparison](../../docs/benchmarks/2027-01-01-task-placements.md).
 
+Set `VITE_BENCH_SYNC_NOTICE=1` with `VITE_BENCH_REVEAL=1` to toggle
+project sync activity on two consecutive pages with identical project
+headers. `samples.sync` contains those two synchronous application times
+from `samples.append`. Use `--label early` to check the selected card
+through both updates. See the [Mac comparison](../../docs/benchmarks/2027-01-01-list-sync.md).
+
 Use the same entry point and set `VITE_BENCH_PAGES=2000`, `10000`, `50000` or
 `100000` on the **build** command. This replaces the filter sequence with
 1,000-row upsert batches across 500 projects. Set `VITE_BENCH_PAGE_PROJECTS`
