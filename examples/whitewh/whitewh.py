@@ -598,13 +598,13 @@ class Project:
                 return f"Slot {slot} unavailable"
         return ""
 
-    def estimate(self, extra=(), consult=False, phase_number=None):
-        """One pass over this draft and all unfinished releases. No retries."""
+    def estimate(self, extra=(), consult=False, phase_number=None, *, all_phases=False):
+        """One pass over the chosen drafts and all unfinished releases. No retries."""
         outstanding = 0
         slots = set()
         phase_number = phase_number or self.meta["selected"]
         for task in (*self.tasks.values(), *extra):
-            if self.draft(task) and task["phase"] != phase_number:
+            if not all_phases and self.draft(task) and task["phase"] != phase_number:
                 continue
             if task["state"] in ("accepted", "held"):
                 continue
@@ -1917,8 +1917,131 @@ class Page:
             self.view["graph"] = graph(tasks)
 
 
+def initial_plan(p):
+    """Only a complete Standard draft, before any work or other delegation."""
+    m = p.meta
+    phases = m["phases"]
+    return (len(phases) > 1 and not p.pending and not any(m.get(k) for k in (
+                "targets", "sessions", "effects", "returns", "inbox", "proposal", "gate", "paused", "error"))
+            and not any(limit.get("auto") for limit in m.get("budgets", {}).values())
+            and not any(item["released"] or item.get("free") or item.get("closed")
+                        or "auto" in item or "urgent_of" in item for item in phases)
+            and {t["phase"] for t in p.tasks.values()} == set(range(1, len(phases) + 1))
+            and all(unstarted(t) and "admitted" not in t for t in p.tasks.values())
+            and not p.db.execute("SELECT 1 FROM stage_run LIMIT 1").fetchone()
+            and not p.db.execute("SELECT 1 FROM attempt LIMIT 1").fetchone())
+
+
+def plan_scope(p):
+    # Navigation advances the command revision but must not change the
+    # assignments, stage routes, policies or phase boundaries under review.
+    settings = {k: v for k, v in p.meta.items() if k not in ("revision", "plan_review")}
+    return hashlib.sha256(encode([settings, p.tasks]).encode()).hexdigest()
+
+
+def review_page(p, index):
+    # Keep this as a temporary overlay on Plan. An earlier program can open
+    # the checkpoint and any intervening edit invalidates the whole review.
+    p.meta["plan_review"] = dict(page=index, scope=plan_scope(p), revision=p.meta["revision"] + 1)
+
+
+def review_assignment(p, t):
+    rows = Page(p, "")
+    key = f"#{t['n']}"
+    priority = "  /  Urgent" if t.get("urgent") else ""
+    rows.row(f"{key}  /  {t['minutes']} min  /  {t['rounds']} attempts" + priority, t["text"])
+    if "details" in t:
+        rows.full_text(key + " details", t["details"])
+    rows.row(key + " acceptance", t["criteria"] or "Acceptance not specified. Check the task before approval.")
+    after = "  /  After " + numbers(t["deps"]) if t["deps"] else ""
+    steps = []
+    for kind in p.stages(t):
+        slot = executor(t, kind)
+        if kind in GATES:
+            steps.append(route(p, t, kind))
+        elif slot in SLOTS:
+            steps.append(f"{kind.title()} slot {slot} ({p.role(slot)})")
+        else:
+            steps.append(kind.title() + " needs a valid slot")
+    if len(steps) == 1:
+        steps.append("Accept without checks")
+    rows.full_text(f"{key}  /  {t['pipeline']}" + after, " → ".join(steps))
+    if output := output_label(t):
+        rows.full_text(key + " output", output)
+    if "may_wait" in t:
+        rows.row(key + " optional wait", describe_wait(t["may_wait"]))
+    if "children" in t:
+        rows.row(key + " summary", "Lead for " + numbers(t["children"]))
+    elif "parent" in t:
+        rows.row(key + " sub-team", f"Reports to slot {t['sublead']} for #{t['parent']}")
+    if t.get("escalate"):
+        rows.row(key + " at the limit", "The Lead may request one extra correction.")
+    if "standby" in t:
+        rows.row(key + " standby", f"Slot {t['standby']} only if the first assignment was never delivered.")
+    elif options := p.alternatives(t):
+        rows.row(key + " balancing", "Other possible first workers  /  " + slot_list(options))
+    return rows.view["rows"]
+
+
+def review_plan(ui, index):
+    p, m = ui.p, ui.m
+    phases = m["phases"]
+    cost = p.estimate(all_phases=True)
+    problem = ""
+    pages = [[]]
+    if m["goal"]:
+        pages[0].append(dict(label="Goal", value=m["goal"]))
+    for n, item in enumerate(phases, 1):
+        order = "First" if n == 1 else "Wait for all earlier phases" if item["barrier"] else "Can run in parallel"
+        header = dict(label=f"Phase {n}  /  {order}", value=item["name"])
+        for i, t in enumerate(p.rows(n)):
+            if not problem and (reason := p.issue(t)):
+                problem = f"Phase {n}, task #{t['n']}  /  {reason}"
+            rows = review_assignment(p, t)
+            # Two fixed rows, one phase heading and up to nine detail rows.
+            # Start a new page before splitting a long assignment.
+            for offset in range(0, len(rows), 9):
+                group = rows[offset:offset + 9]
+                if offset or (pages[-1] and len(pages[-1]) + len(group) + int(not i) > 10):
+                    pages.append([])
+                if not i or not pages[-1]:
+                    pages[-1].append(header)
+                pages[-1].extend(group)
+    if not problem and cost > EFFECTS:
+        problem = "Too few operations for one pass. Shorten the plan or its pipelines."
+    ui.view["title"] = m["name"] + " / Review whole plan"
+    scope = f"{len(phases)} phases ({len(p.tasks)} tasks)"
+    ui.row(f"Page {index + 1} of {len(pages)}", f"{scope}  /  {cost} of {EFFECTS} operations for one pass. "
+           "Retries cost extra. Check the operator grant separately.")
+    ui.row("Before approval" if problem else "After approval", problem or
+           "Sessions may start on the next step. Only these tasks are approved. "
+           "Barriers, dependencies and separate build, Git and manual gates still apply. Later drafts stay off.")
+    ui.view["rows"].extend(pages[index])
+    if index:
+        ui.action("prev", "Previous", lambda: review_page(p, index - 1))
+    if index + 1 < len(pages):
+        ui.action("next", "Next", lambda: review_page(p, index + 1))
+
+    def leave():
+        m.pop("plan_review")
+        p.goto("home")
+
+    def release():
+        # submit rebuilds this final offer in the same decision transaction.
+        for item in phases:
+            item.update(released=True, revision=m["revision"] + 1)
+        leave()
+    ui.action("home", "Back to plan", leave)
+    if not problem and index + 1 == len(pages):
+        ui.action("approve-plan", "Approve and run all " + scope, release)
+
+
 def plan(ui):
     p, m = ui.p, ui.m
+    whole = not m["page"] and initial_plan(p)
+    review = m.get("plan_review")
+    if whole and review and review["revision"] == m["revision"] and review["scope"] == plan_scope(p):
+        return review_plan(ui, review["page"])
     tasks = p.rows()
     draft = not p.phase()["released"]
     ui.summary()
@@ -1967,6 +2090,8 @@ def plan(ui):
             if free:
                 label = "Approve and open while paused" if m["paused"] else "Approve and open"
             ui.action("approve", label + f" phase {m['selected']} ({len(tasks)} tasks)", lambda: approve(p))
+        if whole:
+            ui.action("review-plan", "Review whole plan", lambda: review_page(p, 0))
     else:
         if p.intake(selected=True):
             intake(ui)

@@ -28,6 +28,12 @@ Require one launch or attachment and two sends. Read the original round
 again and confirm the audit has no new effects. Revoke the planning grant
 before binding the same session to the new team.
 
+Repeat with a fresh installation and the reviewed two-phase plan.
+Choose **Review whole plan**, cancel it and confirm the audit is empty.
+Review again, approve once and run the scheduler. Check the first review
+receipt precedes the second worker's start and a further step sends
+nothing. An appended draft must require a new decision.
+
 1. Follow [Install a session provider](provider-sdk.md#install-a-session-provider)
    with the reviewed Python file. Check its digest and ordered slots. The
    [configurator](../examples/whitewh/roster.md) supports 3–16 slots.

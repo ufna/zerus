@@ -21,7 +21,7 @@
         [
           "Use *Add task* in a draft phase or select a draft card. Set the title, whole minutes and up to eight earlier prerequisites. Choose *Update draft* before leaving the card.",
           "Open *Review changes*. Check each assignment as an instruction an agent may receive. Use *Undo* to revise it or *Download JSON* to save a private proposal.",
-          "Have the operator check the exact revision and changes with *designer.py review*. Apply only the reviewed digest on the same plan. In live WhiteWh, check assignments and choose *Approve and run* for a standard phase."
+          "Have the operator check the exact revision and changes with *designer.py review*. Apply only the reviewed digest on the same plan. In live WhiteWh, check assignments and choose *Approve and run* for a standard phase. For a new Standard plan with multiple phases, *Review whole plan* offers one decision on the last page."
         ],
         "Closing this file loses local edits. If the plan changed, check which edits took effect and export a fresh copy. Keep both files private."],
       ["roles", 0, "Members and roles", "Who should do the work and check it?",
@@ -137,7 +137,7 @@
         [
           "Нажмите *Add task* в черновом этапе или выберите карточку черновика. Задайте название, оценку в целых минутах и до восьми предшественников. Перед переходом к другой карточке нажмите *Update draft*.",
           "Откройте *Review changes*. Прочтите каждую задачу как будущую инструкцию агенту. Отменить правку можно через *Undo*, сохранить предложение в личной папке — через *Download JSON*.",
-          "Попросите оператора сверить версию плана и правки через *designer.py review*. Применять можно только проверенный вариант по его хешу. В самой WhiteWh проверьте назначения и выберите *Approve and run* для обычного этапа."
+          "Попросите оператора сверить версию плана и правки через *designer.py review*. Применять можно только проверенный вариант по его хешу. В самой WhiteWh проверьте назначения и выберите *Approve and run* для обычного этапа. В новом плане Standard с несколькими этапами выберите *Review whole plan*, чтобы одобрить весь план на последней странице."
         ],
         "При закрытии страницы несохранённые правки пропадут. Если план изменился, проверьте, какие правки уже внесены, и сделайте новый экспорт. Храните оба файла в закрытой папке."],
       ["roles", 0, "Участники и роли", "Кому поручить работу и проверку?",
