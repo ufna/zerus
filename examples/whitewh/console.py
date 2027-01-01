@@ -455,6 +455,8 @@ def installed(argv):
     parser.add_argument("--program", required=True, help="Reviewed provider SHA-256 from Settings")
     parser.add_argument("--desktop-key", help="The same team key used with configure.py. Omit for whitewh.teams.")
     parser.add_argument("--expect", help="Apply the proposal with this exact scope SHA-256")
+    parser.add_argument("--recheck", action="store_true",
+                        help="Build only. Retest quarantined suites in a full fresh run without retries.")
     for field in ("repo", "recipe", "policy"):
         parser.add_argument("--" + field, type=Path)
     parser.add_argument("--head")

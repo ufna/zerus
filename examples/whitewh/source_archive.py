@@ -226,14 +226,17 @@ def package_for(host):
 
 def reviewed_program(host, program):
     package = package_for(host)
+    installed = getattr(host, "record", None) is not None
     if package == DEFAULT_PACKAGE:
-        return recognized(program)
+        return recognized(program, installed=installed)
     prefix = DEFAULT_PACKAGE + "-"
-    return package.startswith(prefix) and recognized(program, desktop_key=package[len(prefix):])
+    return package.startswith(prefix) and recognized(program, desktop_key=package[len(prefix):], installed=installed)
 
 
 def require_installation(host):
     """Bind actions and late receipts to the original package, even after the gate closes."""
+    if sys.platform == "darwin":
+        _require(getattr(host, "record", None) is not None, "wrong_installation")
     install = host.control(limit=1)
     _require(install and install[0]["action"] == "install" and
              install[0]["package"] == package_for(host), "wrong_installation")

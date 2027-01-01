@@ -68,7 +68,7 @@ class PlanApproval(unittest.TestCase):
         self.assertIn("approve", self.app.offers(desktop))  # This phase has no operator gates.
         rows = self.review(allowed=False, location=desktop)
         self.assertIn("Phase 2, task #2", str(rows))
-        self.assertIn("Linux source operator", str(rows))
+        self.assertIn("console.py installed attach", str(rows))
         self.assertIn("approve-plan", self.app.offers(base.SOURCE_PAGE))
         self.click("approve-plan", location=desktop, status="refused")
         self.assertFalse(any(p["released"] for p in self.phases()))

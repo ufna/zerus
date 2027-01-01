@@ -18,6 +18,22 @@ TEST = dict(name="arithmetic", paths=["sum.c"], argv=["/artifact"], seconds=5, m
 
 
 class Restrictions(unittest.TestCase):
+    def test_committed_script_is_read_only_without_artifact_or_output(self):
+        argv = ["/usr/bin/python3", "-ISB", "ready.py", "7"]
+        step = dict(TEST, argv=argv)
+        p = dict(missing=[], tools={"python": ["python"]}, runtime={"python": ["/runtime"]})
+        tree, temp = Path("/source"), Path("/scratch")
+        (command, output), = mac._commands(p, step, temp, None)
+        self.assertEqual(command[1:], argv[1:])
+        self.assertIsNone(output)
+        profile = mac._command(p, command, tree, temp, None, output)
+        self.assertFalse(any("OUTPUT" in item or "ARTIFACT" in item or "file-write" in item for item in profile))
+        with patch.object(sys, "platform", "darwin"), patch.object(mac.subprocess, "Popen", side_effect=AssertionError):
+            for check, artifact in ((None, None), (step, Path("/artifact")), (dict(step, output="file"), None),
+                                    (BUILD, None), (TEST, None)):
+                with self.assertRaisesRegex(worker.ReviewError, "invalid_macos_inputs"):
+                    mac.execute(p, tree, check, artifact, check=True)
+
     def test_only_fixed_cc_pipeline_or_isolated_python(self):
         mac._validate(BUILD)
         mac._validate(TEST)

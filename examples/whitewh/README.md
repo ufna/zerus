@@ -13,7 +13,7 @@ or writes the built-in Tasks or Teams stores.
    tasks and choose whether to include short review notes. Save the program.
 2. [Install the team](#choose-a-project-and-sessions) in Zerus on Linux or
    macOS. Check the accounts, folders and limits. Open the plan.
-3. For measured builds, command checks or a local branch update on Linux,
+3. For measured builds, command checks or a local branch update,
    [attach the matching kit](console.md#use-tools-with-an-installed-team)
    to this installation before approving that phase. For a named team,
    keep its original desktop key. The desktop continues to schedule the team.
@@ -163,7 +163,7 @@ you set an estimate, name an output lock and override stage slots.
 sending a message or changing the task.
 
 If **Before approval** names a **Build**, **Command** or **Land** stage,
-[attach the matching Linux kit](console.md#use-tools-with-an-installed-team)
+[attach the matching kit](console.md#use-tools-with-an-installed-team)
 to this installation. For a manual build decision, open the
 draft and use **Change pipeline → desktop**. This applies to custom
 pipelines and Free intake too. Check a [pending result](console.md#recover-a-tool-result)

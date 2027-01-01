@@ -10,11 +10,14 @@ import tempfile
 
 import runner
 import worker
-from runner import _require, canonical, _digest, _sha, sandbox, source, workspace
+from runner import _require, canonical, _digest, _sha, source, workspace
+
+
+sandbox = runner.backend() if sys.platform in ("darwin", "linux") else None
 
 
 def _policy(root, path):
-    _require(sys.platform == "linux" and path.is_absolute() and path.resolve(strict=True) == path
+    _require(sys.platform in ("linux", "darwin") and path.is_absolute() and path.resolve(strict=True) == path
              and not path.is_relative_to(root), "external_land_policy_required")
     parent = worker._folder(path.parent)
     info = worker._file(path, 16384)
@@ -73,7 +76,7 @@ def prepare_script(root, repo, proof, path, expected):
     manifest, entries = source.manifest(repo, proof["head"], require_head=False)
     _require(all(manifest[k] == proof[k] for k in ("head", "tree", "repository")), "changed_land_source")
     workspace._paths(entries)
-    with tempfile.TemporaryDirectory(prefix="whitewh-land-", dir="/tmp") as scratch:
+    with tempfile.TemporaryDirectory(prefix="whitewh-land-", dir=Path("/tmp").resolve(strict=True)) as scratch:
         archive, tree = Path(scratch) / "snapshot.tar", Path(scratch) / "source"
         tree.mkdir(mode=0o700)
         with archive.open("xb") as stream:
@@ -89,7 +92,8 @@ def prepare_script(root, repo, proof, path, expected):
 
         def execute(deadline):
             unchanged()
-            event, output = sandbox.execute(platform, tree, step, deadline=deadline)
+            options = {"check": True} if sys.platform == "darwin" else {}
+            event, output = sandbox.execute(platform, tree, step, deadline=deadline, **options)
             _require(not output, "unexpected_land_artifact")
             unchanged()
             return event

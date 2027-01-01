@@ -48,7 +48,7 @@ can establish an invariant without demonstrating a real deployment.
 | --- | --- | --- |
 | Pipelines and stages | Covered | [Plan](test_whitewh.py) and run code, docs, check and none. A positive Test answer is an agent verdict. Only Build can require a measured run. |
 | Stage verdicts | Covered | Check [review notes](findings.md), a correction and the [Lead decision](escalation.md) at the round limit. The task must explicitly allow that decision. |
-| Command and land | Partial | [Installed tools](console.md#use-tools-with-an-installed-team) can check a committed command or move an exact local ref after a full build. Linux only, with a restricted command format and separate Git review. |
+| Command and land | Partial | [Installed tools](console.md#use-tools-with-an-installed-team) can check a committed command or move an exact local ref after a full build. Linux and macOS support a restricted command format and require separate Git review. |
 | Add-to-phase and proposals | Partial | [Roster changes](roster.md) and [intake](intake.py) operate within approved slots. A proposal cannot enroll another account. |
 | Plan modes | Covered | [Standard](standard-auto.md) and [Free](operator.md) support drafts and ongoing intake. Use [the quota test](test_quota.py) to exercise more than 31 Code tasks. |
 | Concurrent phases | Partial | [Outputs](outputs.md) and barriers constrain ready work. Auto can release eligible submitted drafts. A pending operator gate can still block unrelated work. |
@@ -69,7 +69,7 @@ can establish an invariant without demonstrating a real deployment.
 
 ### Installed team acceptance
 
-On Linux, use the [installed path](console.md#use-tools-with-an-installed-team).
+On Linux or macOS, use the [installed path](console.md#use-tools-with-an-installed-team).
 Use four ordinary sessions, two clean linked worktrees and a disposable
 repository with a separate local result ref. Have the authors commit two
 independent changes. Seed an incorrect result in the first. Require a

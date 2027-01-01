@@ -2752,9 +2752,9 @@ def operator_issue(p, task, source_operator):
     # A display can edit and preview any draft. Only the source operator
     # can deliver the trusted inputs needed to finish these stages.
     if not source_operator and "command" in p.stages(task):
-        return "Command requires a reviewed Linux source operator. Attach the kit with console.py installed attach."
+        return "Command requires a reviewed tool. Run console.py installed attach on Linux or macOS."
     if not source_operator and any(k in ("build", "land") for k in p.stages(task)):
-        return ("Build and Land require the Linux source operator. "
+        return ("Build and Land require the matching kit on Linux or macOS. "
                 "Attach with console.py installed attach, or choose desktop for manual review.")
     return ""
 
@@ -4875,7 +4875,7 @@ def waiting(ui):
                 ui.action("hold-build", "Hold task and discard build result", hold_build,
                           "A running build can finish offline. Type hold to discard its result.")
         elif kind == "command":
-            ui.row("Trusted operator required", "Review the commit, script and exit codes in the Linux kit.")
+            ui.row("Trusted operator required", "Review the commit, script and exit codes in the attached kit.")
             ui.row("Lost result", "Holding closes this check without credit. Any running script can finish offline.")
             ui.action("hold-command", "Hold and discard this result",
                       lambda: hold_check(p, "command", "Closed by operator"))

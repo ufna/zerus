@@ -128,7 +128,9 @@ def run(host, ticket, repo, head, policy, expected):
                             (ticket, request, canonical(scope), expected))
         event = execute(min(host._until, time.monotonic() + check["seconds"]))
     receipt, payload = _message(scope, request, event)
-    with host.db:
+    with host._lock(seconds=1), host.db:
+        host.db.execute("BEGIN IMMEDIATE")
+        _require(_gate(host, ticket) == gate, "changed_gate")
         changed = host.db.execute("""UPDATE whitewh_commands SET receipt=?,payload=?
             WHERE ticket=? AND request=? AND scope=? AND scope_digest=? AND receipt IS NULL""",
             (receipt, payload, ticket, request, canonical(scope), expected))

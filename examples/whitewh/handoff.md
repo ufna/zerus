@@ -9,7 +9,7 @@ for the scope of the port. The [scenario guide](examples/whitewh/compatibility.m
 compares each workflow with the fork.
 
 Start with one team in **Settings → Extensions → My extensions → Local
-providers**. To run measured checks with that team on Linux, keep the
+providers**. To run measured checks with that team on Linux or macOS, keep the
 extracted kit in a trusted folder outside agent workspaces. No second
 installation is needed.
 
@@ -47,7 +47,7 @@ Choose the evidence you need before generating your program.
 * **A person's decision.** Use the `desktop` pipeline for manual build
   evidence on Linux or macOS.
 * **A measured check.** Use the default `whitewh.teams` ID or a
-  [named team](examples/whitewh/new-team.md#keep-several-teams-in-the-desktop) on Linux.
+  [named team](examples/whitewh/new-team.md#keep-several-teams-in-the-desktop) on Linux or macOS.
   The `release` pipeline measures Build and ends at Lead. For a local
   branch update choose [Land](examples/whitewh/publication.md). A custom
   pipeline can use [Command](examples/whitewh/command-stage.md).
@@ -126,10 +126,12 @@ the launcher window on a Linux host with GTK and Xvfb, run
 `ZERUS_TEST_WHITEWH_GTK=1 xvfb-run -a /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_launch_plan.py -v`.
 For complete coverage, use the same kit for the remaining checks.
 
-* On a Mac with Apple developer tools, run the [native worker tests](examples/whitewh/worker.md#macos-recipes).
+* On a Mac with Apple developer tools, run the [native worker tests](examples/whitewh/worker.md#macos-recipes)
+  and the [installed tool checks](examples/whitewh/console.md#use-tools-with-an-installed-team).
 
   ```sh
   ZERUS_TEST_MACOS_BUILD=1 /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_runner_macos.py -v
+  ZERUS_TEST_MACOS_BUILD=1 /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_installed_tools.py -v
   ```
 
 * The [SSH round trip](examples/whitewh/sync.md#disposable-checks) sends

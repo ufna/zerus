@@ -56,8 +56,9 @@ reuse a verdict.
 The [sample C recipe](runner.md#write-the-recipe) works unchanged. The
 worker runs a native compiler, linker and the resulting executable in
 three separate default-deny sandboxes. A Mac worker can also run Python
-builds and tests. The Linux operator, Git checkout and Build gate stay
-on the controller.
+builds and tests. For remote jobs the Linux operator, Git checkout and
+Build gate stay on the controller. An [installed team on a Mac](console.md#use-tools-with-an-installed-team)
+can use these same recipes locally without transferring a snapshot.
 
 * For C use `/usr/bin/cc` or `/usr/bin/clang`, optional flags, a single
   relative `.c` path and `-o /tmp/NAME` where `NAME` matches `output`.

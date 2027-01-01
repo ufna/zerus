@@ -1,6 +1,8 @@
 """One desktop schedule, isolated provider and real local gate tools. Synthetic agent inputs."""
 from contextlib import closing
 import json
+import os
+import sys
 import threading
 import time
 import unittest
@@ -19,6 +21,9 @@ import test_landing_check
 from scripts.extensions.provider_lab import channel, session_host
 
 manager = console_gate.session_desktop
+installed_tools = (unittest.skipUnless(os.environ.get("ZERUS_TEST_MACOS_BUILD") == "1",
+                                        "Opt in with ZERUS_TEST_MACOS_BUILD=1 and Apple developer tools")
+                   if sys.platform == "darwin" else test_guide.isolated)
 
 
 class InstalledWorkflow:
@@ -29,8 +34,8 @@ class InstalledWorkflow:
         self.addCleanup(suite.doCleanups)
         suite.setUp()
         case = self.case = suite.case
-        self.repo = suite.area("candidate-release")
-        self.registry = case.root / "private-registry"
+        self.repo = suite.area("candidate-release").resolve(strict=True)
+        self.registry = case.root.resolve(strict=True) / "private-registry"
         self.install()
 
     def dispatch(self, op, **args):
@@ -95,6 +100,9 @@ class InstalledWorkflow:
         review = console.installed(args)
         self.assertEqual(review["status"], "review")
         self.check_package(review["scope"])
+        if action == "build":
+            self.assertIs(review["scope"]["full"], True)
+            self.assertIs(review["scope"]["fresh"], True)
         self.assertNotIn("ticket", json.dumps(review).lower())
         if not approve:
             return review
@@ -163,6 +171,7 @@ class InstalledWorkflow:
             self.tool("build", *inputs, "--recipe", f.recipe, approve=True)
         saved = self.status("build")["scope"]
         self.assertEqual(saved["outcome"], "unconfirmed")
+        self.assertEqual((saved["verdict"], saved["commit"]), ("pass", f.head))
         self.assertTrue(saved["evidenceSha256"])
         self.reject_plain_recovery("build")
         with patch.object(runner, "_measure", side_effect=AssertionError):
@@ -193,10 +202,18 @@ class InstalledWorkflow:
         self.assertEqual(len(self.case.messages), len(set(self.case.messages)))
         self.assertEqual(len(list(self.registry.glob("sessions-*"))), 1)
 
-    def test_command_on_the_same_desktop_scheduler(self):
+    def command_inputs(self):
         (self.repo / "src").mkdir(exist_ok=True)
         (self.repo / "src/input.txt").write_bytes(b"42")
-        (self.repo / "ready.py").write_bytes(test_landing_check.COMMAND)
+        command = test_landing_check.COMMAND
+        if sys.platform == "darwin":
+            # The Apple sandbox uses a disposable source tree in place of
+            # Bubblewrap's /src mount. Keep the write and input checks intact.
+            mount = b"assert Path.cwd() == Path('/src')"
+            self.assertIn(mount, command)
+            command = command.replace(mount, b"assert Path.cwd().name == 'source' and "
+                                             b"Path.cwd().parent.parent == Path('/private/tmp')")
+        (self.repo / "ready.py").write_bytes(command)
         runner.git(self.repo, "add", "ready.py", "src/input.txt")
         runner.git(self.repo, "commit", "-m", "New check")
         head = runner.git(self.repo, "rev-parse", "HEAD").strip().decode()
@@ -215,6 +232,10 @@ class InstalledWorkflow:
         self.click("home")
         self.click("approve")
         self.run_until("command")
+        return ["--repo", self.repo, "--head", head, "--policy", policy]
+
+    def test_command_on_the_same_desktop_scheduler(self):
+        inputs = self.command_inputs()
         invoke = channel.Worker.invoke
         def lost_reply(worker, host, method, event):
             result = invoke(worker, host, method, event)
@@ -222,7 +243,7 @@ class InstalledWorkflow:
                 raise TimeoutError
             return result
         with patch.object(channel.Worker, "invoke", lost_reply), self.assertRaises(TimeoutError):
-            self.tool("command", "--repo", self.repo, "--head", head, "--policy", policy, approve=True)
+            self.tool("command", *inputs, approve=True)
         self.assertEqual(self.status("command")["status"], "unknown")
         self.reject_plain_recovery("command")
         with patch.object(channel.Worker, "invoke", lost_reply), \
@@ -235,8 +256,87 @@ class InstalledWorkflow:
         self.assertEqual(len(self.case.keys), 1)
 
 
-@test_guide.isolated
+@installed_tools
 class InstalledTools(InstalledWorkflow, unittest.TestCase):
+    def test_disable_before_command_commit_keeps_only_the_reservation(self):
+        inputs = self.command_inputs()
+        stage = console_gate.command_stage
+        message = stage._message
+        with manager.local_tool(self.registry, self.name, self.row["digest"]) as host:
+            root = host.root
+            with host._lock():
+                ticket = console_gate._pending(host)[0]["ticket"]
+
+        def finish(*args):
+            output = message(*args)
+            self.dispatch("disable", id=self.name, generation=self.row["generation"])
+            return output
+
+        with patch.object(stage, "_message", finish), self.assertRaises(manager.Failure):
+            self.tool("command", *inputs, approve=True)
+        self.assertEqual(stage.status(root, ticket)["status"], "unconfirmed")
+
+    def test_quarantined_suite_requires_a_separate_full_check_on_a_new_attempt(self):
+        target, inputs = self.publish()
+        f = self.fixture
+        f.spec["suites"][0]["retries"] = 1
+        f.save()
+        args = [*inputs, "--recipe", f.recipe]
+        with self.assertRaisesRegex(control.Refused, "nothing_quarantined"):
+            self.tool("build", *args, "--recheck")
+        executor = runner.backend()
+        original = executor.execute
+        calls = []
+
+        def fail_first_test(*params, **options):
+            event = original(*params, **options)
+            if len(params) > 2 and params[2].get("name") == "unit":
+                calls.append(params[2].get("retries", 0))
+                if len(calls) == 1:
+                    return dict(event[0], state="failed", exit=1), b""
+            return event
+
+        with patch.object(executor, "execute", fail_first_test):
+            self.assertEqual(self.tool("build", *args, approve=True)["verdict"], "fail")
+            self.run_until("build")
+            with self.assertRaisesRegex(control.Refused, "suite_quarantined"):
+                self.tool("build", *args)
+            proposal = self.tool("build", *args, "--recheck")["scope"]
+            self.assertEqual((proposal["attempt"], proposal["recheck"], proposal["retries"]), (2, ["unit"], 0))
+            self.assertEqual(calls, [1, 1])
+            with patch.object(manager._ToolJournal, "notify", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+                self.tool("build", *args, "--recheck", approve=True)
+            attempt = ["--task", "1", "--attempt", "2", "--stage", "build"]
+            status = console.installed(["status", *self.inputs, *attempt])
+            self.assertEqual(status["status"], "unconfirmed")
+            with patch.object(runner, "_measure", side_effect=AssertionError):
+                self.tool("recover", *attempt, approve=True)
+            self.assertEqual(calls, [1, 1, 0])
+        self.run_until("land")
+        with self.assertRaisesRegex(control.Refused, "recheck_requires_build"):
+            self.tool("land", *inputs, "--branch", target, "--recheck")
+        self.tool("land", *inputs, "--branch", target, approve=True)
+        self.assertEqual(integration.tracked(self.repo, target), f.head)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Native installed team on macOS")
+    def test_mac_refuses_private_operators_and_caches_before_admission(self):
+        _, inputs = self.publish()
+        f = self.fixture
+        build = dict(f.spec["build"], sha256="0" * 64)
+        units = dict(sources=["sum.c", "part.c"], headers=[], cacheSeconds=60)
+        original = f.spec
+        for changes in (dict(cacheSeconds=60, build=build), dict(buildCacheSeconds=60, build=build),
+                        dict(build=dict(build, units=units, argv=["/usr/bin/cc"]))):
+            f.spec = dict(original, **changes)
+            f.save()
+            with self.assertRaisesRegex(control.Refused, "macos_requires_uncached_full_build"):
+                self.tool("build", *inputs, "--recipe", f.recipe)
+        with manager.local_tool(self.registry, self.name, self.row["digest"]) as host:
+            self.assertFalse(runner._exists(host.db, "whitewh_runs"))
+            with closing(session_host.Host(host.root, cli="/usr/bin/false")) as plain:
+                with self.assertRaisesRegex(runner.ReviewError, "wrong_installation"):
+                    runner.source.require_installation(plain)
+
     def test_aborted_land_needs_exact_cancellation_and_does_not_change_the_ref(self):
         target, inputs = self.publish()
         self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
@@ -309,7 +409,8 @@ class InstalledTools(InstalledWorkflow, unittest.TestCase):
             console.installed(args)
 
     def test_disabled_during_measurement_does_not_record_an_approval(self):
-        _, inputs = self.publish()
+        target, inputs = self.publish()
+        messages = self.case.messages.copy()
         measure = runner._measure
 
         def disable(*args, **kwargs):
@@ -320,6 +421,10 @@ class InstalledTools(InstalledWorkflow, unittest.TestCase):
         with patch.object(runner, "_measure", disable), self.assertRaises(manager.Failure):
             self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
         self.assertEqual(self.dispatch("list")["providers"][0]["session"]["phase"], "ended")
+        with self.assertRaises(manager.Failure):
+            self.status("build")
+        self.assertEqual(self.case.messages, messages)
+        self.assertEqual(integration.tracked(self.repo, target), self.fixture.base)
 
     def test_interrupted_attach_can_only_retry_after_an_absence_proof(self):
         self.click("designer")
@@ -418,7 +523,7 @@ class InstalledTools(InstalledWorkflow, unittest.TestCase):
         self.assertEqual(self.status("land")["status"], "unknown")
 
 
-@test_guide.isolated
+@installed_tools
 class NamedInstalledTools(InstalledWorkflow, unittest.TestCase):
     desktop_key = "release-1"
 

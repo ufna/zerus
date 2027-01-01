@@ -2,33 +2,58 @@
 
 ## Use tools with an installed team
 
-For a Linux team in **Local providers**, keep that installation and the
+For a team in **Local providers** on Linux or macOS, keep that installation and the
 matching maintainer kit. Both the default `whitewh.teams` and
 [named teams](new-team.md#keep-several-teams-in-the-desktop) can use these tools.
-On macOS use the manual evidence pipeline. The kit runs with your own OS
+The kit runs with your own OS
 rights. Use it only from a trusted
 source outside projects and agent folders. The attachment enables gate
 selection. Each actual build, command or Git change has a separate review.
 The desktop stays in charge of sessions. Do not start a second scheduler.
 
 Run the following from the kit root. Set `PROGRAM_SHA256` to the reviewed
-digest of the exact installed file. The example uses the standard Linux
-data directory. A different application ID has its own directory. For
+digest of the exact installed file. Use the application ID reported by
+your desktop executable's `--build-info` under `CFBundleIdentifier`.
+The installed app normally uses `com.hgdev.hgs-tray`. A development
+checkout can use `dev.zerus.next` or `com.hgdev.hgs-tray.local` and has its own registry. For
 `whitewh.teams-docs`, set `TEAM_KEY=docs` in place of the empty value.
 Keep this key for every operation, including status and recovery.
 
 ```bash
-REGISTRY="${XDG_DATA_HOME:-$HOME/.local/share}/dev.zerus.next/local-providers-v1"
+APP_ID=com.hgdev.hgs-tray
+if [ "$(uname -s)" = Darwin ]; then
+  REGISTRY="$HOME/Library/Application Support/$APP_ID/local-providers-v1"
+  PYTHON=/usr/bin/python3
+else
+  REGISTRY="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_ID/local-providers-v1"
+  PYTHON=python3
+fi
 TEAM_KEY=
 installed_tool() {
   if [ -n "$TEAM_KEY" ]; then
     set -- "$@" --desktop-key "$TEAM_KEY"
   fi
-  python3 -IB examples/whitewh/console.py installed "$@" \
+  "$PYTHON" -IB examples/whitewh/console.py installed "$@" \
     --registry "$REGISTRY" --program "$PROGRAM_SHA256"
 }
 installed_tool attach
 ```
+
+On a Mac use Apple's Python 3.9 or later and the
+[macOS toolchain and recipe limits](worker.md#macos-recipes). Review a
+fresh full build of a committed tree. Use one C source file or isolated
+Python steps. Set `cacheSeconds` to zero and omit build caching, separate
+compilation units and asset packs. A Command or a pre-update check runs
+one committed Python script in a read-only copy, with no build artifact.
+Use relative paths. On macOS the script cannot start child processes or
+write temporary files. The desktop tool and the independent
+worker use the same local executor. A failed system check stops the action.
+The [source operator and connected panel](#connect) still require Linux.
+
+Already running an installed team from the kit at `a9a544373`? Keep
+the team and its actual program digest. Its on-screen help can still
+refer to Linux. This kit also recognizes that exact earlier program
+on macOS, including named teams. Review new actions with the new kit.
 
 Check the installation, generation, program and expiry against your team.
 For a named team, also check `package` against its full ID in Settings.
@@ -48,6 +73,21 @@ installed_tool build --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE"
 installed_tool command --repo "$REPO" --head "$HEAD_ID" --policy "$CHECK"
 installed_tool land --repo "$REPO" --head "$HEAD_ID" --branch refs/heads/integration
 ```
+
+If a test fails and then passes on a retry, the Build fails and the
+runner quarantines the suite. A later Build that includes it returns
+`suite_quarantined` before execution. Inspect the failure and fix the
+cause. At a **new Build attempt**, on either platform, review a clean run.
+
+```sh
+installed_tool build --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE" --recheck
+```
+
+Check the commit, attempt and suite names under `recheck`. Repeat the
+same command with `--expect` and the new `scopeSha256`. All selected
+suites run from scratch with zero retries. Only an applied pass releases
+the listed suites. A lost result uses [recovery](#recover-a-tool-result)
+on the original attempt. A recheck cannot replay that attempt.
 
 Read the [recipe](runner.md) or [command policy](command-stage.md) before
 accepting. Check task and attempt, commit, file digests, suites and time

@@ -30,6 +30,8 @@ try:
     import source_archive as source
     import workspace
     from source_archive import ReviewError, _read, _require, _sha, canonical, git, validate_ticket
+    if sys.platform == "darwin":
+        import runner_macos
 finally:
     sys.path.pop(0)
 
@@ -59,6 +61,12 @@ class Job:
 
 def _digest(value):
     return _sha(canonical(value))
+
+
+def backend():
+    """Use the same pinned system executor for installed tools and standalone workers."""
+    _require(sys.platform in ("linux", "darwin"), "unsupported_host")
+    return runner_macos if sys.platform == "darwin" else sandbox
 
 
 def pool_info(pool, *, count=1, wait=0):
@@ -316,6 +324,11 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
                  "pool_required")
     spec, recipe, recipe_id = _recipe(job, root)
     units = spec["build"].get("units")
+    if sys.platform == "darwin":
+        expected = Job(job.ticket, job.repo, job.head, job.recipe, full=True, fresh=True, recheck=job.recheck)
+        _require(not remote and job == expected
+                 and not units and not spec["cacheSeconds"] and not spec.get("buildCacheSeconds"),
+                 "macos_requires_uncached_full_build")
     if units:
         _require(not remote and job.assets is None and not job.files, "local_committed_units_only")
     admin = workspace._checkout(job.repo)
@@ -338,8 +351,10 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
     steps = [spec["build"], *suites]
     # A separate worker proves its own binaries and runtime. Its measurements
     # cannot be reused by an ordinary local job.
-    platform = None if remote else sandbox.toolchain(steps)
+    platform = None if remote else backend().toolchain(steps)
     modules = [__file__, sandbox.__file__, source.__file__, workspace.__file__]
+    if sys.platform == "darwin":
+        modules.append(backend().__file__)
     if units:
         modules.append(compile_units.__file__)
     if job.assets is not None:
@@ -389,7 +404,7 @@ def _check_inputs(job, root, approved, steps, *, remote=False):
              and workspace.identity_of(job.repo, job.repo.stat()) == approved["source"]["checkout"]
              and git(job.repo, "rev-parse", "--verify", "HEAD").strip() == job.head.encode()
              and _selection(job)[0] == approved["selection"]
-             and _digest(None if remote else sandbox.toolchain(steps)) == approved["platformSha256"],
+             and _digest(None if remote else backend().toolchain(steps)) == approved["platformSha256"],
              "changed_inputs")
 
 
@@ -876,7 +891,7 @@ def _reuse(db, scope):
 
 
 def _prepare(host, job, stack=None, *, remote=False):
-    _require(sys.platform == "linux", "unsupported_host")
+    _require(sys.platform in ("linux", "darwin"), "unsupported_host")
     with host._lock(seconds=1):
         gate = source.gate(host, job.ticket, measured=True)
     if gate.get("requiresLanding"):
@@ -992,7 +1007,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
     measured = dict(verdict="fail", steps=[], artifactSha256=None, artifactBytes=0, measuredAt=int(time.time()))
     if "objectInputs" in inputs:
         measured["measuredAt"] = cached.admitted
-    with tempfile.TemporaryDirectory(prefix="whitewh-run-", dir="/tmp") as scratch:
+    with tempfile.TemporaryDirectory(prefix="whitewh-run-", dir=Path("/tmp").resolve(strict=True)) as scratch:
         root = Path(scratch)
         tree, artifact = root / "source", root / "artifact"
         tree.mkdir(mode=0o700)
@@ -1059,7 +1074,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
                     else:
                         cached.data.update(objects)
             else:
-                result, output = sandbox.execute(platform, tree, step, artifact if i else None, **options)
+                result, output = backend().execute(platform, tree, step, artifact if i else None, **options)
             _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
             return result, output
 
@@ -1107,7 +1122,7 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=No
     _require(proposal["scopeSha256"] == expected, "different_proposal")
     scope = proposal["scope"]
     # Exercise the actual descriptor transport without loading any project code.
-    sandbox.execute(data[-1], **({"assets": handles} if handles else {}))
+    backend().execute(data[-1], **({"assets": handles} if handles else {}))
     _check_inputs(job, host.root, inputs, data[2])
     if authorize is not None:
         authorize()
