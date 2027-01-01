@@ -105,6 +105,24 @@ class Follow(unittest.TestCase):
                 self.plan("--base", self.build.head, "--path", path)
         self.assertFalse(self.cli.messages)
 
+    def test_working_file_cache_requires_an_explicit_plan_before_dispatch(self):
+        args = ["--base", self.build.head, "--path", "src/input.txt"]
+        owner_calls = self.cli.calls.copy()
+        self.build.spec["buildCacheSeconds"] = 600
+        self.build.save()
+        first = auto.execute(auto.parse([*self.opts, *args]))
+        self.assertNotIn("cacheWorkingFiles", first["scope"])
+        self.build.spec["cacheWorkingFiles"] = True
+        self.build.save()
+        changed = auto.execute(auto.parse([*self.opts, *args]))
+        self.assertIs(changed["scope"]["cacheWorkingFiles"], True)
+        self.assertEqual(changed["scope"]["buildCacheSeconds"], 600)
+        self.assertNotIn("cacheWorkingFiles", auto.execute(auto.parse([*self.opts, "--full"]))["scope"])
+        with self.assertRaisesRegex(control.Refused, "different_proposal"):
+            self.follow(first["scopeSha256"], *args)
+        self.assertEqual(self.cli.calls, owner_calls)
+        self.assertFalse(self.cli.messages)
+
     def test_units_require_committed_inputs_before_dispatch(self):
         self.build.spec["build"].update(argv=["/usr/bin/cc"], units=dict(
             sources=["sum.c", "missing.c"], headers=[], cacheSeconds=60))
@@ -297,6 +315,31 @@ class Follow(unittest.TestCase):
         (pool / "capacity").write_bytes(b"2\n")
         (pool / "capacity").chmod(0o600)
         return str(pool)
+
+    @test_runner.isolated
+    def test_deadline_during_artifact_lookup_leaves_no_reservation(self):
+        self.build.spec.update(buildCacheSeconds=600, cacheWorkingFiles=True)
+        self.build.save()
+        args = ["--base", self.build.head, "--path", "check.py"]
+        pin = self.plan(*args)
+        (self.build.repo / "check.py").write_bytes(test_runner.CHECK + b"\n")
+        lookup = runner._build_offer
+
+        def delayed(db, scope):
+            result = lookup(db, scope)
+            if db.in_transaction and self.saved.exists():
+                self.assertIs(scope["cacheWorkingFiles"], True)
+                clock.time.return_value = int(self.opts[self.opts.index("--until") + 1])
+            return result
+
+        with patch.object(runner, "time", wraps=time) as clock, patch.object(runner, "_build_offer", delayed), \
+                patch.object(runner.sandbox, "execute", wraps=runner.sandbox.execute) as commands:
+            with self.assertRaisesRegex(runner.ReviewError, "deadline"):
+                self.follow(pin, *args)
+            self.assertFalse(any(len(c.args) > 2 for c in commands.call_args_list))
+        ticket = self.saved.read_text().strip()
+        self.assertEqual(runner.status(self.cli.operator, ticket), {"status": "missing"})
+        self.assertEqual(self.cli.cli("run")["status"], "build")
 
     @test_runner.isolated
     def test_revoke_after_queue_wait_stops_before_reservation(self):

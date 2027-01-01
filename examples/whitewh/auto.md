@@ -59,6 +59,14 @@ python3 -IB "$tool" plan "${args[@]}"
   review to [share local capacity](runner.md) with other operators.
   No grant or installation lease is held during the wait.
 
+For `--path` builds you can explicitly allow the operator to retain and
+reuse a [pinned artifact](runner.md#cache-a-shared-working-copy). Check
+`scope.cacheWorkingFiles` and `scope.buildCacheSeconds` before approval.
+You approve this policy before the worker edits the files. The operator
+checks the exact snapshot and artifact lifetime when the build is due.
+Every selected suite runs again. Check `build.buildReused` in the result.
+Leave the option out for an uncached working-file build.
+
 Check the installation and generation, task, pipeline, exact recipe
 digest, eligible paths, build capacity and deadline. To proceed, set
 `REVIEWED_SHA256` to the approved `scopeSha256`. Keep the same array.
