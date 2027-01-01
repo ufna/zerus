@@ -299,6 +299,9 @@ pub(super) fn decorate(record:&Value,agent:&str,output:&mut Value) {
     if record["agent"] == "codex" && agent.is_empty() && !string(record, "conversation_id").is_empty() {
         match codex_queue_page(record, agent, "", receipt_index::PAGE_LIMIT, Some(&output["user_message_bodies"])) {
             Ok(page) => {
+                if !page.peers.is_empty() {
+                    output["queued_zerus_submissions"] = Value::Array(page.peers);
+                }
                 output["codex_task_queue_states"] = Value::Array(page.task_states);
                 output["codex_queued_messages"] = Value::Array(page.rows);
                 output["codex_queue_projection"] = page.metadata;

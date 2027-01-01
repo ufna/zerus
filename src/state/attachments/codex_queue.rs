@@ -65,6 +65,7 @@ pub(super) struct QueuePage {
     pub rows: Vec<Value>,
     pub metadata: Value,
     pub task_states: Vec<Value>,
+    pub peers: Vec<Value>,
 }
 
 pub(super) fn codex_queue_page(
@@ -82,6 +83,7 @@ pub(super) fn codex_queue_page(
     let (catalog, mut page) = receipt_index::scoped_page(record, agent, cursor, limit, false)?;
     let mut rows = Vec::new();
     let mut tasks = Vec::new();
+    let mut peers = Vec::new();
     let mut gaps = Vec::new();
     // Leave room in a Watch frame for the rest of the session. A single row
     // may exceed this budget; its entire original is bounded to 384 KiB.
@@ -103,9 +105,13 @@ pub(super) fn codex_queue_page(
                     encoded += bytes;
                     rows.push(row);
                 } else if live_bodies.is_some() && receipt.get("codex_outbox").is_none() {
-                    // Ordinary Send in a multi-task process already has a local
-                    // Activity row. Never publish another message or its contents.
-                    if let Some(identity) = queue_identity(record, agent, &receipt) {
+                    // Ordinary Send already has a local Activity row. A peer
+                    // submission, however, can still be queued after a later
+                    // answer replaces the session's last-input marker.
+                    if let Some(mut identity) = queue_identity(record, agent, &receipt) {
+                        if let Some(peer) = input::acceptance::peer_submission(record, &receipt) {
+                            identity["peer"] = peer;
+                        }
                         tasks.push(identity);
                     }
                 }
@@ -123,6 +129,24 @@ pub(super) fn codex_queue_page(
     }
     let mut task_states = rows.split_off(outbox_len);
     task_states.retain(|row| row.get("native_queue_state").is_some());
+    // Only the live snapshot can keep an earlier peer visible. Never carry
+    // its body into the task identity list, history pages or consumed rows.
+    let mut remaining = PAGE_BYTES;
+    for row in &mut task_states {
+        let Some(mut peer) = row.as_object_mut().and_then(|row| row.remove("peer")) else {
+            continue;
+        };
+        if row["native_queue_state"] != "queued" {
+            continue;
+        }
+        peer["native_queue_state"] = json!("queued");
+        let size = serde_json::to_vec(&peer).map_err(|error| error.to_string())?.len() + 1;
+        if size > remaining {
+            peer.as_object_mut().unwrap().remove("preview");
+        }
+        remaining = remaining.saturating_sub(size);
+        peers.push(peer);
+    }
     if !gaps.is_empty() {
         page.metadata["state"] = json!("partial");
     }
@@ -131,6 +155,7 @@ pub(super) fn codex_queue_page(
         rows,
         metadata: page.metadata,
         task_states,
+        peers,
     })
 }
 

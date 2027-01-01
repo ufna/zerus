@@ -12163,6 +12163,14 @@ choice, messages use the current settings through the exact-thread queue.
 Zerus never types settings into a shared pane. Automatic continuation and
 terminal actions that cannot prove their selected task refuse before input.
 
+A confirmed native queue offer in a shared Codex terminal allows the next
+message or optional answer to join the same conversation's queue. Each offer
+keeps its own request and native queue IDs. The earlier message may still be
+waiting for its turn. A terminal paste, an unfinished send or an uncertain
+receipt cannot authorize this path. An optional answer remains a **Draft**
+until submitted. If the preceding input is unconfirmed, the question explains
+why submission is unavailable and keeps the draft.
+
 For a pending message from another Zerus session, Activity shows the declared
 sender and the submission time. A matching native queue ID in the exact Codex
 account and conversation adds **Queued in Codex** and the elapsed wait.
@@ -12170,7 +12178,10 @@ When several conversations share a terminal, Codex takes the message on the
 recipient's next turn. Progress updates during a turn do not drain that queue.
 If the row disappears or the queue cannot be checked, Activity shows the
 original acceptance and waits for confirmation. Only the existing input
-confirmation rules clear the pending state. The card never resends a message.
+confirmation rules clear the pending state. A newer submission can replace
+the last-input marker. Earlier peer messages still present in the live queue
+remain browsable on the card through the current receipt page. Their absence
+from this page does not prove delivery. The card never resends a message.
 
 **Show message** expands the one-line excerpt to the complete text from the
 pending Codex submission. The excerpt shortens pasted session links. The

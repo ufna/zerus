@@ -59,6 +59,9 @@ pub const CODEX_QUEUE_UNAVAILABLE: &str = crate::source!(
 );
 pub const CODEX_QUEUE_SETTINGS: &str =
     crate::source!("A model or effort change is pending. Apply it first or answer in Terminal.");
+pub const CODEX_QUEUE_PENDING: &str = crate::source!(
+    "Waiting for Codex to confirm the previous input. Check Terminal before retrying."
+);
 const LEGACY_CODEX_TASKS: &str =
     "Codex has separate native tasks; this Terminal action cannot verify the selected conversation";
 
@@ -1497,6 +1500,7 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
     } else {
         crate::text!("Agent needs your answer")
     };
+    let codex_optional = question.optional && question.source == "codex_async";
     let awaiting = draft.submitted && !draft.answered;
     let progress = if question.approval || (question.plan_review && !awaiting) {
         None
@@ -1504,6 +1508,10 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
         Some(crate::text!("Awaiting agent"))
     } else if forms.is_empty() {
         None
+    } else if codex_optional && forms.len() == 1 {
+        // A filled field is still a draft until we have a delivery receipt.
+        (answered == 1 && !draft.answered && !draft.sending && !ctx.in_flight && !draft.uncertain)
+            .then(|| crate::text!("Draft"))
     } else {
         Some(crate::text!("%1 of %2 answered", answered, forms.len()))
     };
@@ -1521,13 +1529,13 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
     if notice.is_none() && !ctx.available {
         notice = stored(&ctx.unavailable_reason);
     }
-    let codex_optional = question.optional && question.source == "codex_async";
     let queue_answer = codex_optional && question.transport == "codex_queue";
     if notice.is_none() && !supported {
         notice = if codex_optional {
             match question.unavailable_reason.as_str() {
                 CODEX_QUEUE_UNAVAILABLE => Some(Text::new(CODEX_QUEUE_UNAVAILABLE)),
                 CODEX_QUEUE_SETTINGS => Some(Text::new(CODEX_QUEUE_SETTINGS)),
+                CODEX_QUEUE_PENDING => Some(Text::new(CODEX_QUEUE_PENDING)),
                 LEGACY_CODEX_TASKS => Some(crate::text!(
                     "This host can’t queue answers when Codex has multiple conversations open. Open this conversation in Terminal and press Shift+← to answer."
                 )),
@@ -1618,7 +1626,8 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
     CardView {
         heading,
         progress,
-        pending: (pending > 0).then(|| crate::text!("%1 pending", pending)),
+        pending: (pending > 1 || (pending == 1 && !codex_optional))
+            .then(|| crate::text!("%1 pending", pending)),
         pending_tip: Text::new(PENDING_TIP),
         nav,
         tabs_visible: forms.len() > 1,

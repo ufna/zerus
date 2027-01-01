@@ -466,7 +466,26 @@ pub(in crate::state) fn pending_zerus_submission(record: &Value) -> Option<Value
         return None;
     }
     let receipt = pending_receipt_of(record)?;
+    let submission = peer_submission(record, &receipt)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if submission["transport"] == "codex_queue" {
+        let id = string(&submission, "native_queued_message_id");
+        if attachments::native_queue_snapshot(record, &[id.to_owned()])
+            .is_some_and(|clients| clients.contains_key(id))
+        {
+            let mut queued = submission;
+            queued["native_queue_state"] = json!("queued");
+            return Some(queued);
+        }
+    }
+    Some(submission)
+}
+
+/// Display-only metadata from a bound receipt. The caller verifies the
+/// pending marker or the indexed original and its live native queue row.
+pub(in crate::state) fn peer_submission(record: &Value, receipt: &Value) -> Option<Value> {
     if receipt["status"] != "submitted"
+        || receipt["run_id"] != record["run_id"]
         || !receipt["delivery"].is_null()
         || receipt["conversation_id"] != record["conversation_id"]
         || receipt["first_message"] != false
@@ -491,7 +510,7 @@ pub(in crate::state) fn pending_zerus_submission(record: &Value) -> Option<Value
     // Ordinary exact-thread sends have no Desktop outbox row. Their receipt
     // proves the offer, while only a fresh match proves it is still queued.
     if receipt["transport"] == "codex_queue" && receipt["codex_outbox"] != true {
-        let id = string(&receipt, "native_queued_message_id");
+        let id = string(receipt, "native_queued_message_id");
         submission["transport"] = json!("codex_queue");
         submission["native_queued_message_id"] = json!(id);
         // The verified sender envelope is bounded to 64 KiB. Expose just its
@@ -503,12 +522,6 @@ pub(in crate::state) fn pending_zerus_submission(record: &Value) -> Option<Value
         // but by itself it cannot prove that another conversation exists.
         submission["shared_terminal"] =
             json!(codex_tasks::multiple(record) && !codex_tasks::unresolved(record));
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if attachments::native_queue_snapshot(record, &[id.to_owned()])
-            .is_some_and(|clients| clients.contains_key(id))
-        {
-            submission["native_queue_state"] = json!("queued");
-        }
     }
     Some(submission)
 }
@@ -527,6 +540,24 @@ fn bound_receipt(record: &Value, bootstrap: bool) -> Option<Value> {
 
 fn pending_receipt(record: &Value) -> Option<Value> {
     bound_receipt(record, false)
+}
+
+/// An exact-thread ACK is sufficient to append another native queue item.
+/// It says nothing about consumption, so do not mark a peer message seen.
+/// stored_receipt also checks the run, request, timestamp and native UUID.
+pub(super) fn queued_input(record: &Value) -> bool {
+    record["agent"] == "codex"
+        && record["conversation_state"] != "unknown"
+        && !string(record, "conversation_id").is_empty()
+        && record["input_pending_at"].as_f64().is_some_and(|at| at > 0.0)
+        && !string(record, "input_pending_text_sha256").is_empty()
+        && pending_receipt(record).is_some_and(|receipt| {
+            receipt["transport"] == "codex_queue"
+                && receipt["status"] == "submitted"
+                && receipt["first_message"] == false
+                && receipt["delivery"].is_null()
+                && receipt["digest"] == record["input_pending_digest"]
+        })
 }
 
 fn receipt(record: &Value) -> Option<Value> {

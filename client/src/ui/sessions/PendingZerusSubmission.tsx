@@ -90,25 +90,44 @@ export function PendingQuestionAnswers() {
   )}</Show>;
 }
 
-/** Renders the host receipt as its own record, independent of native previews. */
+function submission(value: Submission | undefined, run: string, conversation: string, isCodex: boolean) {
+  if (!value || value.run_id !== run || value.conversation_id !== conversation
+    || !receiptUuid(value.request_id)
+    || typeof value.submitted_at !== "number" || !(value.submitted_at > 0 && value.submitted_at <= 8.64e12)
+    || typeof value.sender !== "string" || !value.sender) return;
+  const codex = isCodex && value.transport === "codex_queue" && receiptUuid(value.native_queued_message_id);
+  const preview = codex && typeof value.preview === "string" && value.preview.length <= 64 * 1024
+    && value.preview.trim() ? value.preview : "";
+  return { at: value.submitted_at, sender: value.sender, codex, preview, request: value.request_id,
+    queued: codex && value.native_queue_state === "queued", shared: value.shared_terminal === true };
+}
+
+/** The last input and the live queue can overlap. A later answer replaces
+ * the last-input marker without consuming an earlier peer message. */
 export function PendingZerusSubmission() {
-  const receipt = () => {
+  const receipts = createMemo(() => {
     const session = selected(), target = activity.target(), summary = activity.currentSummary();
     if (!session || session.archiveId || !target || target.id !== session.key
       || target.key !== session.catalogKey || target.computer !== session.computer
-      || summary?.previous_message_pending !== true || summary.run_id !== session.runId
-      || !session.conversationId || summary.conversation_id !== session.conversationId) return;
-    const value = summary.pending_zerus_submission as Submission | undefined;
-    if (!value || value.run_id !== summary.run_id || value.conversation_id !== summary.conversation_id
-      || !receiptUuid(value.request_id)
-      || typeof value.submitted_at !== "number" || !(value.submitted_at > 0 && value.submitted_at <= 8.64e12)
-      || typeof value.sender !== "string" || !value.sender) return;
-    const codex = session.cmd === "codex" && value.transport === "codex_queue" && receiptUuid(value.native_queued_message_id);
-    const preview = codex && typeof value.preview === "string" && value.preview.length <= 64 * 1024
-      && value.preview.trim() ? value.preview : "";
-    return { at: value.submitted_at, sender: value.sender, codex, preview, request: value.request_id,
-      queued: codex && value.native_queue_state === "queued", shared: value.shared_terminal === true };
-  };
+      || !session.runId || summary?.run_id !== session.runId
+      || !session.conversationId || summary.conversation_id !== session.conversationId) return [];
+    const rows = new Map<string, NonNullable<ReturnType<typeof submission>>>();
+    if (summary.previous_message_pending === true) {
+      const last = submission(summary.pending_zerus_submission as Submission, session.runId, session.conversationId, session.cmd === "codex");
+      if (last) rows.set(last.request, last);
+    }
+    const queued = summary.queued_zerus_submissions;
+    if (session.cmd === "codex" && Array.isArray(queued) && queued.length <= 100) {
+      for (const raw of queued) {
+        const row = submission(raw, session.runId, session.conversationId, true);
+        if (row?.queued && !rows.has(row.request)) rows.set(row.request, row);
+      }
+    }
+    return [...rows.values()].sort((a, b) => b.at - a.at);
+  });
+  const [chosen, choose] = createSignal<string>();
+  const index = createMemo(() => Math.max(0, receipts().findIndex(r => r.request === chosen())));
+  const receipt = () => receipts()[index()];
   return <Show when={receipt()}>{(entry) => (
     <aside class="act-zerus-submission" classList={{ "is-codex-queue": entry().codex }} aria-label={tr("Pending Zerus submission")}>
       <Show when={entry().codex}>
@@ -120,6 +139,15 @@ export function PendingZerusSubmission() {
       </Show>
       <time datetime={new Date(entry().at * 1000).toISOString()}>{entry().codex
         ? timeText(entry().at) : tr("Zerus submission recorded at %1", timeText(entry().at))}</time>
+      <Show when={receipts().length > 1}>
+        <span class="act-submission-status">
+          <button type="button" class="icon-btn small" aria-label={tr("Newer queued message")} disabled={!index()}
+            onClick={() => choose(receipts()[index() - 1].request)}><Icon name="chevron-left" size={13} /></button>
+          {tr("%1 of %2", index() + 1, receipts().length)}
+          <button type="button" class="icon-btn small" aria-label={tr("Older queued message")} disabled={index() + 1 >= receipts().length}
+            onClick={() => choose(receipts()[index() + 1].request)}><Icon name="chevron-right" size={13} /></button>
+        </span>
+      </Show>
       <span><MentionText text={tr("Sender declared as %1", entry().sender)} links={[{ name: entry().sender }]} /></span>
       <Show when={entry().codex}>
         <span class="act-submission-reason">{!entry().queued

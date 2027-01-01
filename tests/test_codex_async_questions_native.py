@@ -304,6 +304,31 @@ class NativeCodexAsyncQuestions(unittest.TestCase):
         self.assertIn('already submitted', duplicate.stderr)
         self.finish([self.reply(first, 'Two')])
 
+    def test_native_answer_follows_an_unconsumed_message_in_the_same_thread(self):
+        self.record.update(activity='busy', phase='working', codex_native_tasks=dict(
+            parent=self.conversation_id, run=self.run_id, pending={},
+            threads={'11111111-1111-4111-8111-111111111111': True}))
+        self.write_record()
+        text = 'Keep this earlier message in the queue.'
+        request = synthetic.fixtures.InputTransport.payload(self, text=text)
+        first = synthetic.fixtures.InputTransport.send(self, request)
+        self.assertEqual(first['transport'], 'codex_queue')
+        record = json.loads(self.record_path.read_text())
+        self.assertEqual(record['input_pending_request'], request['request_id'])
+        self.assertLessEqual(record['input_seen_at'], first['submitted_at'])
+        card = self.cards()[self.ids[1]]
+        answer = dict(question_id='q_0', text='A separate answer.')
+        receipt, payload = self.answer(card, answer)
+        self.assertEqual(receipt['status'], 'submitted')
+        self.assertEqual(self.answer(card, answer, payload['request_id'])[0], receipt)
+        view = self.inspect()
+        self.assertTrue(any(row['request_id'] == request['request_id'] and row['native_queue_state'] == 'queued'
+                            for row in view['codex_task_queue_states']))
+        self.assertEqual([(row['request_id'], row['native_queue_state']) for row in view['codex_queued_messages']],
+                         [(payload['request_id'], 'queued')])
+        self.finish([self.reply(card, answer['text'])])
+        self.wait_for(lambda: any(text in r['texts'] for r in self.server.requests))
+
     def test_queued_send_after_native_interrupt_is_consumed_once(self):
         self.assertEqual(sorted(self.cards()), self.ids)
         self.tmux('send-keys', '-t', self.pane, 'C-c')
