@@ -13,6 +13,8 @@ import whitewh as w
 
 
 PAGE = {"surface": "page", "selection": None}
+# This scripted operator also delivers trusted build and landing receipts.
+SOURCE_PAGE = dict(PAGE, sourceOperator=1)
 
 
 def token():
@@ -95,21 +97,21 @@ class WhiteWh(unittest.TestCase):
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute(query).fetchall()
 
-    def view(self, location=PAGE):
+    def view(self, location=SOURCE_PAGE):
         result = w.view(self.path, location)
         views.validate(result)
         return result
 
-    def offers(self, location=PAGE):
+    def offers(self, location=SOURCE_PAGE):
         return [a["id"] for a in self.view(location)["actions"]]
 
-    def form(self, key, value=None, location=PAGE):
+    def form(self, key, value=None, location=SOURCE_PAGE):
         event = dict(location, revision=self.view(location)["revision"], request=token(), id=key)
         if value is not None:
             event["value"] = value
         return event
 
-    def click(self, key, value=None, location=PAGE, status="applied"):
+    def click(self, key, value=None, location=SOURCE_PAGE, status="applied"):
         event = self.form(key, value, location)
         if status == "applied":
             self.assertIn(key, self.offers(location))

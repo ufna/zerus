@@ -232,7 +232,12 @@ def save_build(host, value, ticket):
 
 
 def display(host, args):
-    request = SourceViews([host]).request
+    try:
+        request = SourceViews([host]).request
+    except BlockingIOError as error:
+        # No offer, command or outcome request has reached the registry.
+        # Never turn an error after this point into permission to retry.
+        raise Refused("display_busy") from error
     if args.action == "view":
         frame = request(dict(PAGE, op="view"))
         view = frame["view"]
@@ -352,7 +357,9 @@ class OperatorHost(session_host.Host):
 
 
 class SourceViews(session_views.SessionViews):
-    """Only this operator can offer a measured phase build."""
+    """Only this operator can offer a measured build or local publication."""
+
+    access_timeout = 1
 
     class SourcePage(session_views._Display):
         def invoke(self, token, method, event):

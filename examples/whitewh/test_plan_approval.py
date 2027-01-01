@@ -44,11 +44,11 @@ class PlanApproval(unittest.TestCase):
         with w.store(self.app.path) as db:
             return w.team(db)["phases"]
 
-    def review(self, *, allowed=True):
-        self.click("review-plan")
+    def review(self, *, allowed=True, location=base.SOURCE_PAGE):
+        self.click("review-plan", location=location)
         rows = []
         for _ in range(128):
-            page = self.app.view()
+            page = self.app.view(location)
             self.assertLessEqual(len(page["rows"]), 12)
             rows.extend(page["rows"])
             actions = {a["id"]: a for a in page["actions"]}
@@ -59,8 +59,54 @@ class PlanApproval(unittest.TestCase):
                 self.untouched()
                 return rows
             self.assertNotIn("approve-plan", actions)
-            self.click("next")
+            self.click("next", location=location)
         self.fail("Review failed to reach the final page")
+
+    def test_desktop_can_fix_measured_drafts_before_approving_the_plan(self):
+        self.draft([task(1)], [task(2, "release")])
+        desktop = dict(base.PAGE, features=["input.choices/1"])
+        self.assertIn("approve", self.app.offers(desktop))  # This phase has no operator gates.
+        rows = self.review(allowed=False, location=desktop)
+        self.assertIn("Phase 2, task #2", str(rows))
+        self.assertIn("Linux source operator", str(rows))
+        self.assertIn("approve-plan", self.app.offers(base.SOURCE_PAGE))
+        self.click("approve-plan", location=desktop, status="refused")
+        self.assertFalse(any(p["released"] for p in self.phases()))
+        self.click("home", location=desktop)
+        self.click("phases", location=desktop)
+        self.click("select", "2", desktop)
+        self.click("approve", location=desktop, status="refused")
+        self.untouched()
+        self.click("open", "2", desktop)
+        self.click("pipeline", "desktop", desktop)
+        self.click("home", location=desktop)
+        self.review(location=desktop)
+        self.click("approve-plan", location=desktop)
+        self.assertEqual(self.app.state("waiting")["gate"], "owner")
+        self.click("workflow", location=desktop)
+        self.click("waiting", location=desktop)
+        self.click("pass", "1" * 64, desktop)
+        self.assertEqual(self.app.state("done")["completed"], 2)
+
+    def test_custom_build_and_publication_check_the_actual_stages_on_submit(self):
+        self.click("designer")
+        self.click("catalog")
+        self.click("publication", "publish")
+        self.click("builder")
+        self.click("append-gate", "build")
+        self.click("save", "check-build")
+        self.click("home")
+        self.click("add", "Review the package")
+        for pipeline in ("publish", "check-build"):
+            self.app.use(1, pipeline)
+            self.assertIn("approve", self.app.offers(base.SOURCE_PAGE))
+            for loc in (base.PAGE, dict(base.PAGE, sourceOperator=True), dict(base.PAGE, sourceOperator="1")):
+                self.assertNotIn("approve", self.app.offers(loc))
+                self.click("approve", location=loc, status="refused")
+            self.untouched()
+        self.app.use(1, "code")
+        self.click("approve", location=base.PAGE)
+        self.assertEqual(self.app.state("done")["completed"], 1)
 
     def test_unspecified_acceptance_is_visible_before_release(self):
         self.draft([dict(task(1), criteria="")], [dict(task(2), criteria="")])

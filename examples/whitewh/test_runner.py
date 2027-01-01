@@ -15,7 +15,7 @@ from unittest.mock import patch
 import runner
 from runner import ReviewError, canonical, _sha
 import test_source_archive as fixtures
-from test_whitewh import PAGE, token
+from test_whitewh import SOURCE_PAGE as PAGE, token
 import whitewh
 
 

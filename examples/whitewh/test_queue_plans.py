@@ -179,6 +179,18 @@ class QueuePlans(unittest.TestCase):
                          ["start-3", "work-2-1", "start-4", "review-2-1"])
         self.assertEqual([p["released"] for p in self.phases()], [False, True])
 
+    def test_private_queue_can_approve_a_measured_phase_or_whole_plan(self):
+        for phase in (1, None):
+            with self.subTest(phase=phase):
+                self.install(plan(1, 1, pipeline="release"))
+                proposal = self.review(phase)
+                self.assertEqual(self.resolve(proposal), {"status": "applied"})
+                self.assertEqual(self.resolve(proposal, outcome=True), {"status": "applied"})
+                self.assertEqual([p["released"] for p in self.phases()], [True, phase is None])
+                self.untouched()
+                state = self.run_team()
+                self.assertEqual((state["status"], state["build_task"]), ("build", 1))
+
     def test_individual_offer_selects_the_second_phase_and_preserves_its_barrier(self):
         self.install(plan(1, 8))
         proposal = self.review(2)

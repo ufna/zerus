@@ -43,7 +43,7 @@ class Fixture:
     def request(self, req):
         assert all(req[k] == v for k, v in d.PAGE.items())
         if req["op"] == "view":
-            view = whitewh.view(self.path, d.PAGE)
+            view = whitewh.view(self.path, dict(d.PAGE, sourceOperator=1))
             views.validate(view)
             self.revision = view["revision"]
             self.token = uuid.uuid4().hex
@@ -53,7 +53,7 @@ class Fixture:
             return whitewh.outcome(self.path, dict(request=self.token))
         assert req["op"] == "command"
         self.sent.append(req["id"])
-        return whitewh.command(self.path, dict(req, request=self.token, revision=self.revision))
+        return whitewh.command(self.path, dict(req, request=self.token, revision=self.revision, sourceOperator=1))
 
     def click(self, action, value=None):
         token = self.request(dict(d.PAGE, op="view"))["token"]

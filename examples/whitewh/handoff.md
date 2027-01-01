@@ -25,20 +25,25 @@ to prepare or verify the exact same program from a terminal.
 To start with one local Lead and review several rounds, follow
 [Planning rounds](examples/whitewh/planner.md). You can also give the
 downloaded request to an ordinary session yourself.
-For plans that include a measured `release` pipeline, use the private
-Linux source operator for the entire plan. Select `desktop` instead for
-a manual build decision in the app.
+
+The **Game project** template uses the `code` pipeline. Replace the sample
+filenames and choose a shared folder at installation. The Test stage asks
+a member for a verdict. For an isolated build, choose a pipeline with
+Build and follow the [shared project recipe](examples/whitewh/auto.md#separate-a-shared-task-from-pre-existing-edits).
 
 ## Install the extension
 
-For a complete command-line workflow from the extracted kit, start a
-[private source operator](examples/whitewh/control.md). Keep this
-installation separate from the desktop installation. A local Git release
-can require a [confirmed branch update](examples/whitewh/publication.md)
-before the task is accepted. A [foreground watch](examples/whitewh/auto.md)
-can drive approved work and measure one named attempt on Linux.
+Choose one installation for the entire plan. If any task needs a measured
+**Build** or a **Land** receipt, use the [private Linux source operator](examples/whitewh/control.md).
+The `release` pipeline includes Build and ends at Lead. For Land, select
+the [local Git update pipeline](examples/whitewh/publication.md).
+A [foreground watch](examples/whitewh/auto.md) can drive approved work
+and measure one named attempt. Keep the operator separate from the
+desktop registry.
 
-Select the generated program or, for an empty four-slot team,
+For a manual build decision in the desktop app, change each `release`
+task to `desktop` before generating the program. In the app, select
+the generated program or, for an empty four-slot team,
 **examples/whitewh/whitewh.py** in **Settings → Extensions → My
 extensions → Local providers → Add provider**. It is the only file to
 install. Review the program and digest before enabling it. Check for
@@ -66,18 +71,52 @@ publisher signature or automatic update in this kit.
 
 ## Run the author tests
 
-The frozen SDK snapshot and build helpers allow the extension to run its
-tests independently of a Zerus checkout or agent account. In the extracted
-directory, on Linux with Python 3.11 or newer, Git, Bubblewrap and usable
-unprivileged user namespaces, run
+The kit includes the SDK and test fixtures. You can run the tests without
+a Zerus checkout or agent account. Verify the archive's origin separately.
+From the extracted kit root on Linux, check the files against the manifest.
 
 ```sh
 sha256sum -c SHA256SUMS
-ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -v
 ```
 
-Require a successful run without skips. Verify the archive's origin separately.
-The manifest detects changes to a known copy. The native CLI and
+### Run the guide scenarios offline
+
+Use Python 3.11 or newer, Git at `/usr/bin/git`, a C compiler at
+`/usr/bin/cc`, Bubblewrap at `/usr/bin/bwrap` and working unprivileged
+user namespaces. Require every [guide scenario](examples/whitewh/guide.md)
+to pass without skips.
+
+```sh
+ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -p test_guide.py -v
+```
+
+### Check the full kit
+
+Install Node.js with `node` on your path for the JavaScript tests.
+Run the full Linux suite offline with the SSH test disabled.
+
+```sh
+env -u WHITEWH_TEST_SSH_ALIAS ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -v
+```
+
+Linux skips the native Mac tests and this command skips the SSH round trip.
+For complete coverage, use the same kit for the remaining checks.
+
+* On a Mac with Apple developer tools, run the [native worker tests](examples/whitewh/worker.md#macos-recipes).
+
+  ```sh
+  ZERUS_TEST_MACOS_BUILD=1 /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_runner_macos.py -v
+  ```
+
+* The [SSH round trip](examples/whitewh/sync.md#disposable-checks) sends
+  Python modules and a synthetic Git bundle to another computer. Only opt
+  in from Linux after verifying the SSH alias, host key and noninteractive
+  access to a disposable test target. Set `WHITEWH_TEST_SSH_ALIAS` to that
+  alias for the `test_sync.py` command in the linked instructions.
+
+Compare the verbose results by full test name across runs. Each skipped
+test must have a matching pass elsewhere. Report any uncovered tests,
+failures or errors. The native CLI and
 [scripted terminal tests](https://github.com/ufna/zerus/blob/ZERUS_REVISION/tests/test_whitewh_provider.py)
 require the full Zerus checkout.
 

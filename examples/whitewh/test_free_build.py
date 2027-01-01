@@ -13,7 +13,7 @@ import test_whitewh as base
 import whitewh as w
 
 
-SOURCE = dict(base.PAGE, sourceOperator=1)
+SOURCE = base.SOURCE_PAGE
 
 
 class PhaseBuild(unittest.TestCase):
@@ -30,8 +30,8 @@ class PhaseBuild(unittest.TestCase):
         self.free()
         self.assertIn("build-close", self.app.offers(SOURCE))
         for key in ("phase-build", "build-close"):
-            self.assertNotIn(key, self.app.offers())
-            self.app.click(key, status="refused")
+            self.assertNotIn(key, self.app.offers(base.PAGE))
+            self.app.click(key, location=base.PAGE, status="refused")
         self.assertEqual(self.app.state("open")["total"], 1)
 
     def meta(self):
