@@ -338,7 +338,7 @@ class Registry:
             reply = {"status": "refused" if method == "command" else "unknown"}
             changed = files
         if method == "view":
-            views.validate(reply)
+            views.validate(reply, surface=event["surface"])
         elif method == "outcome" and reply == {"status": "absent"}:
             reply = {"status": "refused"}
         else:
@@ -418,6 +418,12 @@ class Registry:
         return {"providers": [dict(row, enabled=bool(row["enabled"])) for row in rows]}
 
 
+def _check_display(request):
+    _check(set(request) == {"op", "request"} and type(request["request"]) is dict)
+    body = request["request"]
+    _check(len(json.dumps(body, ensure_ascii=False).encode()) <= channel.display_limit(body))
+
+
 def dispatch(root, request):
     _check(sys.version_info >= (3, 9), "unavailable")
     op = request.get("op")
@@ -430,8 +436,7 @@ def dispatch(root, request):
             _check(_hex(request.get("digest"), 64))
         _check(set(request) == fields and _package(request["id"]) and _hex(request["generation"]))
     elif op == "display":
-        _check(set(request) == {"op", "request"}
-               and len(json.dumps(request["request"], ensure_ascii=False).encode()) <= channel.MAX_BYTES)
+        _check_display(request)
     elif op == "add":
         _check(set(request) == {"op", "source"})
         program = _validate(request["source"])

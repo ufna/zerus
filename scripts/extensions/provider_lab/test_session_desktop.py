@@ -888,6 +888,38 @@ class Installed(unittest.TestCase):
         self.assertEqual(self.calls, ["authorize"])
 
     @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_document_uses_the_installed_session_display_without_new_authority(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"2"').replace(
+            'API = {"view": 1}', 'API = {"view": 1, "command": 1, "input.document": 1}').replace(
+            '"actions": []', '"actions": [dict(id="read", label="Read", input="Text", document=dict(maxBytes=65536))]')
+        source += r'''
+def command(path, event):
+    assert event["document"] == "\t🚀\r\n " * 8192
+    assert set(event) == {"surface", "selection", "revision", "request", "id", "features", "document"}
+    return {"status": "applied"}
+'''
+        ready, = self.request("add", source=source)["providers"]
+        active, = self.change(ready, "enable")
+        page = dict(provider=active["id"], surface="page", selection=None)
+        token = self.request("display", request=dict(page, op="view"))["token"]
+        command = dict(page, op="command", token=token, id="read")
+        text = "\t🚀\r\n " * 8192
+        for bad in (dict(command, value=text), dict(command, document=text + "x"),
+                    dict(command, document=text, filename="note")):
+            with self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.request("display", request=bad)
+        wire = json.dumps(dict(op="display", request=dict(command, document=text)), ensure_ascii=False)
+        self.assertEqual(manager.dispatch(self.root, manager.desktop._object(wire), cli="/unused"),
+                         {"status": "applied"})
+        self.assertEqual(self.request("display", request=dict(command, document=text)), {"status": "stale"})
+        fresh = self.request("display", request=dict(page, op="view"))["token"]
+        self.assertEqual(self.calls, ["authorize"])
+        self.change(active, "disable")
+        with self.assertRaisesRegex(manager.Failure, "unavailable"):
+            self.request("display", request=dict(command, document=text, token=fresh))
+        self.assertEqual(self.calls, ["authorize", "revoke"])
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
     def test_long_edit_uses_actual_utf8_wire_budget(self):
         source = SOURCE.replace('"targets":"16"', '"targets":"2"').replace(
             'API = {"view": 1}', 'API = {"view": 1, "input.edit": 1, "command": 1, "outcome": 1}').replace(

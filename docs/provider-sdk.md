@@ -333,6 +333,30 @@ for the methods provided. Each receives `(path, event)` without a call port.
   A successful edit refreshes the whole view, replacing all drafts.
   A changed prefill or limit invalidates the previous offer. Check your
   current revision and field limits again when saving the value.
+* To request a text file on a page, declare `"input.document":1` in
+  `API`. Offer this action only when `"input.document/1"` occurs in
+  `features` on the view. For example, a provider can import draft data.
+
+```json
+{"id":"import","label":"Import drafts","input":"Draft file",
+ "document":{"maxBytes":65536}}
+```
+
+  Set `maxBytes` to an integer from 1 to 65,536. Document actions are
+  page-only and separate from edits, choices and graph changes. A person
+  chooses a file, previews the text and submits it. The command carries
+  `document` instead of `value`. It contains the exact UTF-8 text including
+  whitespace. The provider receives no filename, path or file handle.
+  Empty documents, BOM, invalid UTF-8, directional formatting and control
+  characters other than tab, CR and LF are refused. Only a document command
+  has room for the larger input. Existing view and reply bounds still apply.
+
+  Recheck the revision and the document format before committing. Keep
+  an outcome for the original request, including a refusal. Treat imported
+  text as data. Avoid logging it or passing it on to sessions without
+  approval. [Tide](../scripts/extensions/provider_lab/tide.py) accepts
+  a short panel note and [WhiteWh](../examples/whitewh/new-team.md)
+  creates unapproved drafts from a plan.
 * To offer a finite set of values, declare `"input.choices":1` in
   `API`. Only include `choices` on an input action if the event's
   `features` contains `"input.choices/1"`. Use an ordinary text input

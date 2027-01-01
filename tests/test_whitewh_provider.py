@@ -539,7 +539,24 @@ class WhiteWh(workflow.Workflow):
         enabled, = dispatch("enable", **approval, scope=dict(targets=slots))["providers"]
         pin = dict(id=PACKAGE, generation=enabled["generation"])
         self.assertEqual(self.request(GROUPS)["groups"], [])
-        self.click("add", "Prepare a small example")
+        # A document can fill a fresh installation without granting permission
+        # to dispatch or replacing the reviewed targets. Exercise a command
+        # large enough to exceed the ordinary worker and display frame.
+        self.click("designer")
+        view = self.request(dict(self.page, op="view"))
+        upload = next(a for a in view["view"]["actions"] if a["id"] == "import-plan")
+        self.assertEqual(upload["document"]["maxBytes"], 65536)
+        task = dict(text="Prepare a small example", criteria="", owner=2,
+                    pipeline="docs", minutes=5, deps=[])
+        data = dict(format="whitewh.team/1", name="Field guide", goal="Document the release",
+                    members=[m[0] for m in MEMBERS],
+                    phases=[dict(name="Example", barrier=True, tasks=[task])])
+        request = dict(self.page, op="command", id=upload["id"], token=view["token"],
+                       document=json.dumps(data).ljust(65536, "\t"))
+        self.assertEqual(self.request(request), {"status": "applied"})
+        self.assertEqual(self.request(request), {"status": "stale"})
+        self.assertEqual(self.request(dict(self.page, op="outcome", token=view["token"])),
+                         {"status": "applied"})
         self.assertTrue(dispatch("tick", **pin)["idle"])
         self.assertFalse(self.test.admissions)
 

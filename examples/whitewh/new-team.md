@@ -26,6 +26,32 @@ outputs that must remain. For example, when task 1 created a summary,
 task 2 can require a new appendix and the unchanged summary. Requiring
 an otherwise empty folder would reject that valid result.
 
+## Open a JSON plan in Zerus
+
+For a new team, install the empty [WhiteWh program](whitewh.py)
+in [Zerus](../../docs/provider-sdk.md#install-a-session-provider).
+Check its four slots and the selected accounts and directories.
+Open **Designer**, choose the team plan file and inspect the preview.
+Submit **Import as drafts** only if you trust the file and want to
+share it with this provider. You can change the selected file before
+submitting. Review the tasks, the assignment on each slot and the
+dependencies in **Plan**. Import starts no sessions. Approve only the
+work you want to run.
+
+This action needs `input.document/1` and an empty, unmodified team.
+The module accepts one UTF-8 JSON document up to 64 KiB. It refuses
+duplicate keys, invalid dependencies, more than 128 first-pass
+operations or a different number of slots. A plan with a Build or
+Land stage needs the [Linux source operator](control.md). For manual
+build review use the `desktop` pipeline.
+
+The empty program uses 256-byte messages. Use up to 108 UTF-8 bytes
+for the task and acceptance together, without a details field.
+For longer messages or different slots, open the JSON in **New team**
+and save a program with those capabilities instead. The importer
+preserves the current settings approval and never replaces an existing
+plan. Designer shows the SHA-256 of the original file after import.
+
 ## Keep several teams in the desktop
 
 On **Review**, open **Keep another team in Zerus**. Give each additional

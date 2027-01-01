@@ -423,8 +423,7 @@ def dispatch(root, req, *, cli):
     body = req.get("request") if display else req
     _check(type(body) is dict)
     if display:
-        _check(set(req) == {"op", "request"}
-               and len(json.dumps(body, ensure_ascii=False).encode()) <= channel.MAX_BYTES)
+        desktop._check_display(req)
     if op == "add":
         _check(set(req) == {"op", "source"} and isinstance(req["source"], str))
         header = desktop._header(req["source"])

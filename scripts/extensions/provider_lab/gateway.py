@@ -137,7 +137,8 @@ def respond(connection, service):
     with connection:
         connection.settimeout(channel.SECONDS)
         try:
-            req = channel._receive(connection, time.monotonic() + channel.SECONDS)
+            req = channel._receive(connection, time.monotonic() + channel.SECONDS,
+                                   command_limit=channel.display_limit)
             report = service.request(req)
             channel._send(connection, report, channel.VIEW_BYTES)
         except Exception as error:
@@ -154,7 +155,7 @@ def connect(path, request):
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(timeout)
         client.connect(str(path))
-        channel._send(client, request)
+        channel._send(client, request, channel.display_limit(request))
         return channel._receive(client, time.monotonic() + timeout, channel.VIEW_BYTES)
 
 

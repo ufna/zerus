@@ -291,6 +291,34 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(count, 256)
 
     @unittest.skipUnless(ISOLATED, "opt-in isolated desktop workers")
+    def test_bundled_display_accepts_only_the_offered_document(self):
+        program = source(r'''
+API = {"view": 1, "command": 1, "input.document": 1}
+def view(path, event):
+    return dict(title="Note", revision=1, rows=[], actions=[
+        dict(id="save", label="Save", input="Text", document=dict(maxBytes=65536))])
+def command(path, event):
+    assert event["document"] == '\t"\r\n' * 16384
+    assert event["features"] == ["input.document/1"]
+    return dict(status="applied")
+''')
+        self.enable(self.add(program))
+        token = self.display("view")["token"]
+        request = dict(PAGE, op="command", token=token, id="save")
+
+        def display(**fields):
+            payload = dict(op="display", request=dict(request, **fields))
+            return self.exchange(json.dumps(payload, ensure_ascii=False).encode())
+
+        text = '\t"\r\n' * 16384
+        for bad in (dict(value=text), dict(document=text + "x"), dict(document=text, value="note"),
+                    dict(document=text, documentMax="65536"), dict(document=text, op="outcome")):
+            self.assertEqual(display(**bad), {"error": "invalid"})
+        self.assertEqual(display(document=text), {"ok": {"status": "applied"}})
+        self.assertEqual(display(document=text), {"ok": {"status": "stale"}})
+        self.assertEqual(self.display("outcome", token=token), {"status": "applied"})
+
+    @unittest.skipUnless(ISOLATED, "opt-in isolated desktop workers")
     def test_enable_requires_a_working_page_and_only_valid_replies_can_save_state(self):
         for program in (source(""), source("API = {}"), source(NOTE.replace('"rows": []', '"rows": 1'))):
             row = self.add(program)

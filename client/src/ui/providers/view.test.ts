@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { orderedNodes, validView, type View } from "./view";
+import { orderedNodes, validDocument, validView, type View } from "./view";
 
 const row = { label: "Total", value: "" };
 const action = { id: "show", label: "Show" };
@@ -7,6 +7,40 @@ const base: View = { revision: 1, title: "Stats", rows: [row], actions: [action]
 const node = { id: "source", label: "A", after: [] };
 
 describe("provider view contract", () => {
+  it("allows document actions only on pages and keeps them separate from edits, choices and graph commands", () => {
+    const field = { ...action, input: "Source", document: { maxBytes: 65_536 } };
+    const page = { ...base, actions: [field] };
+    expect(validView(page, "page")).toBe(true);
+    expect(validView(page, "tab")).toBe(false);
+    expect(validView({ ...base, actions: [{ ...field, document: { maxBytes: 1 } }] })).toBe(true);
+    for (const document of [undefined, null, {}, { maxBytes: 1, path: "" },
+      ...[true, "1", 0, -1, 1.5, 65_537, NaN].map(maxBytes => ({ maxBytes }))]) {
+      expect(validView({ ...base, actions: [{ ...field, document }] })).toBe(false);
+    }
+    for (const invalid of [{ ...action, document: field.document }, { ...field, input: "" },
+      { ...field, choices: [{ value: "1", label: "One" }] }, { ...field, edit: { initial: "", max: 1 } }]) {
+      expect(validView({ ...base, actions: [invalid] })).toBe(false);
+    }
+    const graphEdit = { action: field.id, max: 1, editable: [node.id] };
+    expect(validView({ ...page, graph: [node], graphEdit })).toBe(false);
+    expect(validView({ ...base, graph: [node], graphEdit,
+      actions: [{ ...action, input: "Edit" }, { ...field, id: "document" }] })).toBe(true);
+  });
+
+  it("bounds document UTF-8 bytes and allows only the intended whitespace controls", () => {
+    expect(validDocument(" \t\r\n ", 5)).toBe(true);
+    expect(validDocument("🌊".repeat(16_384), 65_536)).toBe(true);
+    expect(validDocument("🌊", 3)).toBe(false);
+    expect(validDocument("Я", 1)).toBe(false);
+    for (const value of ["", null, 0, "\ufeff", "\u061c", "\u200b", "\u200f", "\u2028", "\u202e",
+      "\u2060", "\u206f", "\ud800", "\udfff", "\ud800\t\udc00", "x\ufeffy"]) {
+      expect(validDocument(value, 65_536)).toBe(false);
+    }
+    for (let i = 0; i <= 159; ++i) {
+      if (i < 32 || i >= 127) expect(validDocument("a" + String.fromCharCode(i), 8)).toBe([9, 10, 13].includes(i));
+    }
+  });
+
   it("allows several bounded text edits and keeps graph actions and choices distinct", () => {
     const edit = { initial: "🌊".repeat(480), max: 480 };
     const field = { ...action, input: "Name", edit };

@@ -120,8 +120,10 @@ def _step(path, call, native):
     return _summary(state)
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notices": 1, "input.choices": 1, "input.edit": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notices": 1,
+       "input.choices": 1, "input.edit": 1, "input.document": 1}
 TITLE_LIMIT = 48
+NOTE_BYTES = 256
 
 
 def groups(path, event):
@@ -161,19 +163,25 @@ def view(path, event):
     value = reports[selected] if selected < len(reports) else 0
     native = "answers" in state
     title = panel.get("title", "Synthetic gauges" if native else "Machine health")
+    rows = [{"label": "Probe", "value": PROBE_NAMES[selected]},
+            {"label": "Status", "value": labels[value]},
+            {"label": "Healthy", "value": f"{reports.count(1)} of 2"}]
     actions = [{"id": "next", "label": "Show other probe"}]
     if "input.choices/1" in event.get("features", ()):
         actions.append(dict(id="probe", input="Probe", label="Inspect probe",
                             choices=[dict(value=str(i), label=n) for i, n in enumerate(PROBE_NAMES)]))
+    if event["surface"] == "page" and "input.document/1" in event.get("features", ()):
+        if "note" in panel:
+            rows.append(dict(label="Operator note", value=" ".join(panel["note"].split())))
+        actions.append(dict(id="note", label="Import operator note", input="Plain text for this panel only",
+                            document=dict(maxBytes=NOTE_BYTES)))
     if event["surface"] == "page" and "input.edit/1" in event.get("features", ()):
         actions.append(dict(id="title", input="Panel title", label="Rename panel",
                             edit=dict(initial=title, max=TITLE_LIMIT)))
     return {
         "title": title if event["surface"] == "page" else "Health check",
         "revision": 1 + 3 * panel["edits"] + len(reports) + int(native),
-        "rows": [{"label": "Probe", "value": PROBE_NAMES[selected]},
-                 {"label": "Status", "value": labels[value]},
-                 {"label": "Healthy", "value": f"{reports.count(1)} of 2"}],
+        "rows": rows,
         "actions": actions,
     }
 
@@ -185,6 +193,17 @@ def command(path, event):
         return outcome(path, event)
     if view(path, event)["revision"] != event["revision"]:
         result = "stale"
+    elif "document" in event or event["id"] == "note":
+        # A note belongs only to the panel. Probes never read it.
+        note = event.get("document")
+        if (event["id"] == "note" and event["surface"] == "page" and "value" not in event
+                and "input.document/1" in event.get("features", ()) and isinstance(note, str)
+                and note.strip() and len(note.encode()) <= NOTE_BYTES):
+            panel["note"] = note
+            panel["edits"] += 1
+            result = "applied"
+        else:
+            result = "refused"
     elif (event["id"] == "title" and event["surface"] == "page" and "input.edit/1" in event.get("features", ())
           and type(event.get("value")) is str and 1 <= len(event["value"]) <= TITLE_LIMIT
           and event["value"].strip() == event["value"] and event["value"].isprintable()):

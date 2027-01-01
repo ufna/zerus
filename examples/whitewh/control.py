@@ -23,7 +23,7 @@ try:
     from configure import BASE, MAX_SIZE, recognized, source_pin
     from import_fork import unique
     from source_archive import exportable
-    from scripts.extensions.provider_lab import session_host, session_update, session_views
+    from scripts.extensions.provider_lab import channel, session_host, session_update, session_views
 finally:
     del sys.path[:2]
 
@@ -267,6 +267,8 @@ def display(host, args):
     event = dict(PAGE, op="command", token=token, id="pause" if args.action == "quiesce" else args.id)
     if args.action == "command" and args.value is not None:
         event["value"] = args.value
+    if args.action == "command" and getattr(args, "document", None) is not None:
+        event["document"] = args.document
     return request(event)
 
 
@@ -605,7 +607,10 @@ def parse(argv):
             sub.add_argument("--offer", required=True)
         if name == "command":
             sub.add_argument("--id", required=True)
-            sub.add_argument("--value")
+            inputs = sub.add_mutually_exclusive_group()
+            inputs.add_argument("--value")
+            inputs.add_argument("--document-stdin", action="store_true",
+                                help="read one UTF-8 document from stdin for an offered document action")
         if name == "run":
             sub.add_argument("--steps", type=int, default=1)
         if name == "watch":
@@ -620,7 +625,15 @@ def parse(argv):
             sub.add_argument("--after", type=int, default=0)
             sub.add_argument("--limit", type=int, default=20)
             sub.add_argument("--decisions", action="store_true")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.action == "command" and args.document_stdin:
+        # Read before opening the operator so a slow producer cannot delay revocation.
+        try:
+            args.document = sys.stdin.buffer.read(channel.DOCUMENT_BYTES + 1).decode("utf-8")
+        except UnicodeError:
+            raise Refused("invalid_document") from None
+        require(channel.valid_document(args.document), "invalid_document")
+    return args
 
 
 def main(argv=None):

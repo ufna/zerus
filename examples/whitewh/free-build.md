@@ -20,6 +20,14 @@ pushes changes. Check that the selected source contains the accepted work.
    passes. The [command IDs](control.md#draft-approve-and-run) are
    `workflow`, `builds`, then `phase-build` or `build-close`. Each needs
    its own fresh offer. None takes a value.
+   If the Lead has no context, use **Request phase build with a Lead
+   check** (`phase-check`) or its close-on-success variant (`check-close`)
+   on the first page instead. Supply a single read-only criterion in
+   `--value` of up to 96 UTF-8 bytes. For example, use
+   `--value "whether sum.c multiplies 6 by 7 and prints the result"`.
+   Only include text that the Lead may see. The operator sends the
+   criterion for this attempt only. It never forwards the previous task
+   descriptions or answers automatically.
 4. Run the operator. The Lead receives a read-only readiness question.
    Its instructions prohibit edits, Git operations and builds. They do
    not change session permissions. A positive reply opens **Build**.
@@ -44,7 +52,8 @@ Close intake** remains a separate immediate action.
 A failed readiness check or measurement holds the build. Inspect its
 history, correct the problem, then choose **Retry phase build** on
 **Tests and builds**. This creates a fresh attempt of the same task.
-Choose closing again if desired. When later tasks are still waiting,
+Choose closing again if desired. If the Lead lacked context, provide a
+specific criterion on the retry. When later tasks are still waiting,
 only a retry through the original task number is offered. A dependent
 task can then proceed after the pass. There are at most ten attempts.
 
@@ -55,6 +64,7 @@ An unknown outcome grants no retry. Keep the installation unchanged
 through delivery.
 
 The first request raises the checkpoint to 1401 or 1402, or 1501 or
-1502 with review notes. Earlier programs reject these checkpoints.
+1502 with review notes. An explicit criterion requires 1601 or 1602,
+or 1701 or 1702 with review notes. Earlier programs reject these checkpoints.
 The [isolated exercise](test_free_build.py) includes a real Linux build
 when run with `ZERUS_TEST_BWRAP=1`.

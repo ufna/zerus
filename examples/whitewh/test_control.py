@@ -140,6 +140,29 @@ class Control(unittest.TestCase):
         for action in ("phases", "mode", "home", "approve"):
             self.click(action)
 
+    def test_import_reads_a_bounded_document_without_putting_plan_text_in_arguments(self):
+        self.install()
+        self.click("designer")
+        page = self.cli("view")
+        action = next(a for a in page["view"]["actions"] if a["id"] == "import-plan")
+        self.assertEqual(action["document"], {"maxBytes": 65536})
+        args = ["command", "--id", action["id"], "--offer", page["offer"], "--document-stdin"]
+        private = "Private plan content"
+        self.secrets.append(private)
+        task = dict(text=private, owner=2, minutes=5, criteria="", deps=[], pipeline="docs")
+        plan = dict(format="whitewh.team/1", name="Field manual", goal="Review the manual",
+                    members=["Lead", "Writer", "Editor", "Reviewer"],
+                    phases=[dict(name="Draft", barrier=True, tasks=[task])])
+        data = json.dumps(plan).encode().ljust(65536, b"\t")
+        for bad in (b"", b"\xff", data + b" "):
+            with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(bad))):
+                self.assertEqual(self.cli(*args, fail=True), {"error": "invalid_document"})
+        self.assertEqual(self.cli(*args, "--value", "x", fail=True), {"error": "invalid_arguments"})
+        with patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(data))):
+            self.assertEqual(self.cli(*args), {"status": "applied"})
+        self.assertEqual(self.cli("outcome", "--offer", page["offer"]), {"status": "applied"})
+        self.assertFalse(self.messages)
+
     def test_isolated_script_and_changed_review(self):
         cmd = [sys.executable, "-IB", control.__file__, *self.args("plan", *self.config_args)]
         plan = json.loads(subprocess.check_output(cmd, cwd=self.root, timeout=10))

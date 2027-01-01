@@ -13,7 +13,8 @@ from contextlib import closing, contextmanager
 TRANSFER = None
 PLAN = None
 API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notify": 1, "migrate": 1,
-       "graph.edit": 1, "input.choices": 1, "input.edit": 1, "notices": 1}
+       "graph.edit": 1, "input.choices": 1, "input.edit": 1, "input.document": 1, "notices": 1}
+PLAN_BYTES = 65536
 # Match the number of ordered, single-use settings targets in the header.
 TARGET_COUNT = 4
 if type(TARGET_COUNT) is not int or not 3 <= TARGET_COUNT <= 16:
@@ -164,13 +165,14 @@ def reader(path):
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702, 801, 802,
-                       901, 902, 1001, 1002, 1101, 1102, 1201, 1202, 1301, 1302, 1401, 1402, 1501, 1502):
+                       901, 902, 1001, 1002, 1101, 1102, 1201, 1202, 1301, 1302, 1401, 1402, 1501, 1502,
+                       1601, 1602, 1701, 1702):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
 
 def has_text(version):
-    return 1000 <= version < 1200 or 1300 <= version < 1400 or version >= 1500
+    return version // 100 in (10, 11, 13, 15, 17)
 
 
 def enable_planning(db):
@@ -1017,9 +1019,15 @@ def report_matches(p, task):
 def prompt(task, kind, *, max_bytes=MESSAGE_BYTES, result_text_bytes=RESULT_TEXT_BYTES):
     if task.get("pipeline") == FREE_BUILD:
         require(kind == "work")
-        text = (f"Work #{task['n']} A{task['ordinal']}. Read only. Is the accepted work in phase "
-                f"{task['phase']} through #{task['through']} ready for a separate operator build? "
-                "Do not edit, use Git, run builds or start other work. Status 1 ready, 0 fail, 2 blocked.")
+        if "readiness" in task:
+            require(plain(task["readiness"]) and len(task["readiness"].encode()) <= 96)
+            text = (f"Work #{task['n']} A{task['ordinal']}. Read only. Phase {task['phase']} through "
+                    f"#{task['through']}. Check {task['readiness']}. "
+                    "Do not edit, use Git, run builds or start other work. Status 1 ready, 0 fail, 2 blocked.")
+        else:
+            text = (f"Work #{task['n']} A{task['ordinal']}. Read only. Is the accepted work in phase "
+                    f"{task['phase']} through #{task['through']} ready for a separate operator build? "
+                    "Do not edit, use Git, run builds or start other work. Status 1 ready, 0 fail, 2 blocked.")
         require(len(text.encode()) <= max_bytes)
         return text
     criteria = " Require " + task["criteria"] + "." if task["criteria"] else ""
@@ -2399,6 +2407,7 @@ class Page:
         self.graph_edit = False
         self.pickers = False
         self.editable = False
+        self.documents = False
         self.source_operator = False
         self.view = dict(title=title, revision=self.m["revision"], rows=[], actions=[])
 
@@ -2421,11 +2430,14 @@ class Page:
             self.row(label if not i else f"{label} (part {i // 256 + 1})", value[i:i+256])
 
     def action(self, key, label, callback=None, prompt=None, *, options=None, caption=None,
-               initial=None, limit=96):
+               initial=None, limit=96, document_bytes=None):
         item = dict(id=key, label=label)
         if prompt:
             item["input"] = prompt
-            if self.pickers and options:
+            if document_bytes is not None:
+                require(self.documents and not options and initial is None)
+                item["document"] = dict(maxBytes=document_bytes)
+            elif self.pickers and options:
                 item["input"] = caption or prompt
                 item["choices"] = [dict(value=str(value), label=name[:96].rstrip())
                                    for value, name in options]
@@ -2883,6 +2895,30 @@ def phases(ui):
     ui.home()
 
 
+def empty_project(p):
+    """Only navigation and the decision journal may precede a plan import."""
+    return (PLAN is None and TRANSFER is None and not p.tasks and not p.pending
+            and p.meta == dict(initial(), screen="designer", revision=p.meta["revision"])
+            and not p.db.execute("SELECT 1 FROM stage_run LIMIT 1").fetchone()
+            and not p.db.execute("SELECT 1 FROM attempt LIMIT 1").fetchone())
+
+
+def import_plan(ui, text):
+    p = ui.p
+    require(empty_project(p))
+    try:
+        raw = text.encode("utf-8")
+        data, estimate = parse_plan(raw)
+        require(estimate["operations"] <= EFFECTS)
+        require(not extended_messages(data) or MESSAGE_BYTES == 1024)
+        apply_plan(p, data)
+        require(all(p.draft(task) and not ui.operator_issue(task) for task in p.tasks.values()))
+    except (ValueError, RecursionError) as error:
+        raise Invalid() from error
+    p.meta["import_digest"] = hashlib.sha256(raw).hexdigest()
+    p.goto("home")
+
+
 def designer(ui):
     p, m = ui.p, ui.m
     ui.row("Team", m["name"])
@@ -2892,6 +2928,14 @@ def designer(ui):
     ui.row("Worker role", m.get("default_role") or "Workers in rotation. Set a default in Members and roles.")
     ui.row("Session workflow", "Create a series of steps for one slot. Preview steps and save plans as templates.")
     ui.row("Designer", "Ask the lead to choose a pipeline. The suggestion changes new tasks only after you apply it.")
+    if "import_digest" in m:
+        ui.row("Imported draft file SHA-256", m["import_digest"])
+    if ui.documents and empty_project(p):
+        size = "short assignments" if MESSAGE_BYTES == 256 else "extended assignments"
+        ui.row("Import a plan", f"Use a team JSON file with {TARGET_COUNT} members and {size}. "
+               "Import creates drafts. Review them before approving any work.")
+        ui.action("import-plan", "Import as drafts", lambda text: import_plan(ui, text),
+                  "Team plan JSON", document_bytes=PLAN_BYTES)
 
     def rename(value):
         require(len(value) <= 48)
@@ -4354,6 +4398,7 @@ def free_build(ui):
             return
         task = pending.copy()
         retry(task, "")
+        task.pop("readiness", None)
     else:
         if len(p.tasks) >= TASKS:
             ui.row("Task limit", "A phase build needs one free task.")
@@ -4371,9 +4416,15 @@ def free_build(ui):
            f"Through #{task['through']}. Read-only Lead check ({cost} session operation{'s' if cost > 1 else ''}), "
            "then a fresh Build with the Linux source operator. No Git update. A pause or new task cancels closing.")
 
-    def request(close):
-        level = 1500 if RESULT_TEXT_BYTES else 1400
-        p.db.execute(f"PRAGMA user_version={level + checkpoint_version(p.db) % 100}")
+    def request(close, readiness=None):
+        if readiness is not None:
+            task["readiness"] = readiness
+            prompt(task, "work")
+        # Older schedulers would silently omit the approved check on dispatch.
+        level = (1600 if readiness is not None else 1400) + (100 if RESULT_TEXT_BYTES else 0)
+        version = checkpoint_version(p.db)
+        if version < level:
+            p.db.execute(f"PRAGMA user_version={level + version % 100}")
         p.tasks[task["n"]] = task
         if close:
             m["close_after_build"] = dict(phase=phase, task=task["n"], attempt=task["ordinal"], count=len(p.tasks))
@@ -4382,6 +4433,12 @@ def free_build(ui):
     ui.action("phase-build", label, lambda: request(False))
     if p.intake(selected=True) and not waiting:
         ui.action("build-close", label + " and close intake on success", lambda: request(True))
+    if not m["page"]:
+        hint = "What should the Lead inspect? Up to 96 UTF-8 bytes. Sent only for this attempt."
+        ui.action("phase-check", label + " with a Lead check", lambda value: request(False, value), hint)
+        if p.intake(selected=True) and not waiting:
+            ui.action("check-close", label + " with a Lead check and close on success",
+                      lambda value: request(True, value), hint)
 
 
 def builds(ui):
@@ -4398,7 +4455,8 @@ def builds(ui):
         ui.action("prev", "Earlier checks", lambda: m.update(page=m["page"] - 1))
     if len(rows) > 8:
         ui.action("next", "Later checks", lambda: m.update(page=m["page"] + 1))
-    ui.open()
+    if len(ui.actions) < 5:
+        ui.open()
     ui.action("waiting", "Waiting for you")
     ui.action("workflow", "Workflow")
     ui.home()
@@ -4456,9 +4514,12 @@ def page(p, event):
         return member(p, event)
     title, render = PAGES[p.meta["screen"]]
     ui = Page(p, p.meta["name"] + " / " + title)
-    ui.graph_edit = "graph.edit/1" in event.get("features", ())
-    ui.pickers = "input.choices/1" in event.get("features", ())
-    ui.editable = "input.edit/1" in event.get("features", ())
+    features = event.get("features")
+    if type(features) is list:
+        ui.graph_edit = "graph.edit/1" in features
+        ui.pickers = "input.choices/1" in features
+        ui.editable = "input.edit/1" in features
+        ui.documents = "input.document/1" in features
     # This is an availability hint. The operator still verifies every measurement.
     ui.source_operator = type(event.get("sourceOperator")) is int and event["sourceOperator"] == 1
     render(ui)
@@ -4476,13 +4537,18 @@ def submit(p, event):
     ui = page(p, event)
     key = event.get("id")
     item = next((a for a in ui.view["actions"] if a["id"] == key), None)
-    require(item and ("input" in item) == ("value" in event))
-    if "input" in item:
+    require(item and ("document" in item) == ("document" in event))
+    if "document" in item:
+        require("value" not in event and type(event["document"]) is str)
+        ui.actions[key](event["document"])
+    elif "input" in item:
+        require("value" in event)
         require(plain(event["value"], item["edit"]["max"] if "edit" in item else 96))
         if "choices" in item:
             require(any(a["value"] == event["value"] for a in item["choices"]))
         ui.actions[key](event["value"])
     else:
+        require("value" not in event)
         ui.actions[key]()
     # Edits to parent tasks, pipelines and roles may change a different
     # task's effective checker. Reject the whole command before saving.
@@ -4565,10 +4631,33 @@ def validate_plan(data):
                 operations=len(starts) + sends, limit=EFFECTS)
 
 
+def parse_plan(raw):
+    """The CLI and a live, empty installation accept the same document syntax."""
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("Duplicate plan key")
+        return obj
+
+    if len(raw) > PLAN_BYTES:
+        raise ValueError("Plan too large")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    except (RecursionError, UnicodeError, json.JSONDecodeError) as error:
+        raise ValueError("Invalid UTF-8 plan JSON") from error
+    return data, validate_plan(data)
+
+
 def seed_plan(db, data, *, previous=None):
     """Create only unapproved drafts in the fresh installation's first transaction."""
     validate_plan(data)
     p = Project(db)
+    apply_plan(p, data, previous=previous)
+    p.save(force=True)
+
+
+def apply_plan(p, data, *, previous=None):
+    """Populate a validated plan inside the caller's transaction."""
     require(len(data["members"]) == TARGET_COUNT and not p.tasks and not p.pending
             and not p.meta["effects"] and not p.meta["targets"])
     p.meta.update(name=data["name"], goal=data["goal"], roles=data["members"].copy(), phases=[])
@@ -4602,4 +4691,3 @@ def seed_plan(db, data, *, previous=None):
         require(previous is None)
         p.meta["phases"][-1]["free"] = True
     p.meta.update(selected=1, page=0, focus=0)
-    p.save(force=True)

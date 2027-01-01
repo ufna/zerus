@@ -29,10 +29,57 @@ class PhaseBuild(unittest.TestCase):
     def test_desktop_cannot_enter_a_gate_only_the_source_operator_can_clear(self):
         self.free()
         self.assertIn("build-close", self.app.offers(SOURCE))
-        for key in ("phase-build", "build-close"):
+        for key in ("phase-build", "build-close", "phase-check", "check-close"):
             self.assertNotIn(key, self.app.offers(base.PAGE))
-            self.app.click(key, location=base.PAGE, status="refused")
+            value = "Read the manifest" if key in ("phase-check", "check-close") else None
+            self.app.click(key, value, location=base.PAGE, status="refused")
         self.assertEqual(self.app.state("open")["total"], 1)
+
+    def test_lead_can_check_an_explicit_read_only_criterion_on_one_attempt(self):
+        self.free()
+        self.owner.votes["work-2-1"] = 2
+        self.click("phase-build")
+        self.assertEqual(self.app.state("blocked")["held"], [2])
+        self.assertIsNone(self.meta()["gate"])
+        check = "whether README.md names the release and the source files are present"
+        event = self.click("check-close", check)
+        self.assertEqual(w.command(self.app.path, event), {"status": "applied"})
+        first = self.app.state("build")
+        self.assertEqual(first["build_attempt"], 2)
+        wire = self.owner.requests["work-2-2"]["text"]
+        self.assertIn(check, wire)
+        self.assertIn("Do not edit, use Git, run builds", wire)
+        self.assertNotIn("Prepare release notes", wire)
+        self.assertNotIn(check, self.owner.requests["work-2-1"]["text"])
+        self.assertIn("close_after_build", self.meta())
+        self.result(first["ticket"], "fail")
+        self.app.state("blocked")
+        self.click("phase-build")
+        second = self.app.state("build")
+        self.assertNotIn(check, self.owner.requests["work-2-3"]["text"])
+        self.assertEqual(self.app.sql("PRAGMA user_version"), [(1601,)])
+        self.result(second["ticket"])
+        self.app.state("open")
+        w.migrate(self.app.path, {"from": 1, "to": 2})
+        notes = test_findings.variant()
+        with notes.store(self.app.path) as db:
+            self.assertEqual(notes.checkpoint_version(db), 1702)
+        with self.assertRaises(ValueError):
+            w.view(self.app.path, base.PAGE)
+
+    def test_criterion_is_bounded_and_stale_answers_do_not_authorize_another_check(self):
+        self.free()
+        stale = self.app.form("check-close", "Check A", location=SOURCE)
+        for value in (None, " ", "line\nbreak", "a" * 97, "я" * 49):
+            self.click("phase-check", value, status="refused")
+        self.assertEqual(self.app.state("open")["total"], 1)
+        self.click("phase-check", "я" * 48)
+        self.assertEqual(w.command(self.app.path, stale), {"status": "stale"})
+        self.assertNotIn("close_after_build", self.meta())
+        self.result(self.app.state("build")["ticket"])
+        self.app.state("open")
+        self.assertIn("я" * 48, self.owner.requests["work-2-1"]["text"])
+        self.assertLessEqual(len(self.owner.requests["work-2-1"]["text"].encode()), 256)
 
     def meta(self):
         return json.loads(self.app.sql("SELECT data FROM team")[0][0])
@@ -239,8 +286,9 @@ class MeasuredPhaseBuild(unittest.TestCase):
         # offer this action, even when it reads the exact same checkpoint.
         registry = test_guide.control.session_views.SessionViews([case.host])
         ordinary = registry.request(dict(test_guide.control.PAGE, op="view"))
-        self.assertFalse({"phase-build", "build-close"} & {a["id"] for a in ordinary["view"]["actions"]})
-        click("build-close")
+        self.assertFalse({"phase-build", "build-close", "phase-check", "check-close"}
+                         & {a["id"] for a in ordinary["view"]["actions"]})
+        click("check-close", "whether the calculation is ready for compilation")
         click("home")
         ticket = case.gate(task=2)
         self.assertEqual(case.slots(), [2, 4, 1])

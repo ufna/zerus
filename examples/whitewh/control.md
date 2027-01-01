@@ -123,7 +123,21 @@ keys. Never create a replacement to resolve an uncertain enrollment.
 `view` shows one page including each offered action's `id` and optional
 `input`. Copy the top-level `offer` from that response into `ADD_OFFER`.
 It identifies one exact page for ten minutes. Another view replaces it.
-Use only listed actions and include `--value` exactly when input is offered.
+Use only listed actions. For an ordinary input include `--value`. For
+an action with a `document` descriptor pass the exact reviewed UTF-8
+file on stdin instead. In **Designer** on an unchanged, empty team,
+`import-plan` accepts a team JSON file up to 65,536 bytes.
+
+```bash
+python3 -IB "$tool" command --operator "$OPERATOR" --offer "$IMPORT_OFFER" \
+  --id import-plan --document-stdin < "$PLAN"
+```
+
+This only creates drafts. Verify the SHA-256 displayed in Designer
+against the file you reviewed and inspect the plan before approval.
+The installed program must support the requested slot count and
+message size. If needed, use [New team](new-team.md) to prepare a new
+installation. The source operator can accept a measured Build route.
 
 ```bash
 python3 -IB "$tool" view --operator "$OPERATOR"
