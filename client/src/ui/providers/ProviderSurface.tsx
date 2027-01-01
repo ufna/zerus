@@ -1,11 +1,12 @@
 import { Show, createEffect, createSignal, on, onCleanup, onMount, type JSX } from "solid-js";
 import { ProviderView, type Translate } from "./ProviderView";
-import { providerOperations, readView, type Binding } from "./provider";
+import { providerOperations, type Binding, type ProviderChannel } from "./provider";
 
 // The host keys this component by provider and selection. Recheck that
 // binding before accepting an action or displaying an asynchronous response.
 export function ProviderSurface(props: {
   binding: Binding;
+  pageChannel?: ProviderChannel;
   current: () => boolean;
   follow?: () => boolean;
   tr: Translate;
@@ -13,8 +14,8 @@ export function ProviderSurface(props: {
 }) {
   const tr = props.tr;
   const binding = props.binding;
-  const operation = providerOperations(binding.provider);
-  const [snapshot, setSnapshot] = createSignal<Awaited<ReturnType<typeof readView>>>();
+  const operation = props.pageChannel ?? providerOperations(binding.provider);
+  const [snapshot, setSnapshot] = createSignal<Awaited<ReturnType<typeof operation.read>>>();
   const [reading, setReading] = createSignal(false);
   let article: HTMLElement | undefined;
   // The binding owns only the inspected ID. Every snapshot gets a fresh
@@ -39,7 +40,7 @@ export function ProviderSurface(props: {
     setReading(true);
     if (!background) setSnapshot(undefined);
     const previous = operation.last();
-    const result = await readView(binding);
+    const result = await operation.read(binding);
     if (!current()) return;
     // Never resurrect a command from a read that predates a newer operation.
     if (previous !== operation.last()) {
@@ -47,7 +48,10 @@ export function ProviderSurface(props: {
       if (status() === "applied") void read();
       return;
     }
-    if (result?.unresolved) operation.restore({ provider: binding.provider, ...result.unresolved });
+    // A page-only display cannot settle a tab ticket. Hold this view until
+    // the original tab settles it and a fresh snapshot removes the hold.
+    if (result?.unresolved && !(props.pageChannel && result.unresolved.surface === "tab"))
+      operation.restore({ provider: binding.provider, ...result.unresolved });
     if (!background || result) {
       if (inspected && (result?.view.title !== inspected.title || !result.view.graphEdit ||
           !result.view.graph?.some(node => node.id === inspected?.id))) inspected = undefined;
@@ -62,7 +66,9 @@ export function ProviderSurface(props: {
     onCleanup(() => clearInterval(timer));
   });
   createEffect(on(status, state => { if (state === "applied") void read(); }, { defer: true }));
+  const otherSurface = () => !!props.pageChannel && snapshot()?.unresolved?.surface === "tab";
   const warning = () => {
+    if (otherSurface()) return tr("Check the previous action in the original session tab before continuing.");
     switch (status()) {
       case "stale": return tr("The view changed. Refresh to see the latest actions.");
       case "refused": return tr("The provider refused this action. Refresh to see the latest actions.");
@@ -79,7 +85,7 @@ export function ProviderSurface(props: {
     </button>
     <Show when={warning()}>{message => <div role="alert" class="provider-notice">
       {message()}
-      <Show when={status() === "unknown"}>
+      <Show when={status() === "unknown" && !otherSurface()}>
         <button type="button" class="btn" disabled={busy()} onClick={() => {
           if (current() && !busy()) operation.check();
         }}>{tr("Check outcome")}</button>
@@ -95,9 +101,9 @@ export function ProviderSurface(props: {
           if (current() && snapshot() === item && item.view.graphEdit)
             inspected = { title: item.view.title, id };
         }}
-        busy={reading() || operation.blocked()} command={(id, value) => {
+        busy={reading() || operation.blocked() || otherSurface()} command={(id, value) => {
           const action = item.view.actions.find(action => action.id === id);
-          if (action && current() && !reading() && snapshot() === item)
+          if (action && current() && !reading() && !otherSurface() && snapshot() === item)
             operation.command({ ...binding, token: item.token }, action, value);
         }} />
     }</Show>

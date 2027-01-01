@@ -1,9 +1,9 @@
 # Connect a source team to Zerus
 
-Use the console when a [Linux source installation](control.md) needs the
-desktop plan editor, session tabs, build history or an operator decision.
-The team keeps the same project, approvals, folders and journal. No second
-installation or provider-specific desktop build is needed.
+Open a [Linux source team](control.md) in the running Zerus desktop to
+edit drafts, inspect build history or review an operator decision.
+The team keeps its project, approvals, folders and journal. You can
+keep using your installed local providers alongside the console.
 
 This is an opt-in connection for one trusted local user. Anyone with access
 to that user's private socket can operate the team within the existing
@@ -15,39 +15,43 @@ isolates the user's native agents.
 
 ## Connect
 
-Use a private Bash terminal and the verified kit root. Obtain
-`OPERATOR` and `GENERATION` from the exact installation and its
-`control.py status` response. Choose a short, unused directory you own.
-Use absolute paths with no symlinks.
+Use a private Bash terminal in the verified kit root on the same Linux
+computer and account as Zerus. Set `OPERATOR` to the active installation
+directory and `GENERATION` to its exact `generation` from
+`python3 -IB examples/whitewh/control.py status --operator "$OPERATOR"`.
+
+Choose a dedicated folder outside the operator, working folders and
+repositories. Create the folder once. Use an absolute path without
+symlinks. You must own the folder and its mode must be exactly 0700.
+Keep the full path including `/views.sock` within 107 bytes.
 
 ```bash
 umask 077
-mkdir -m 700 -- "$HOME/.whitewh-display"
-SOCKET="$HOME/.whitewh-display/desk"
-tool=examples/whitewh/console.py
-team=(--operator "$OPERATOR" --generation "$GENERATION")
-python3 -IB "$tool" serve "${team[@]}" --socket "$SOCKET"
+PANEL="$HOME/WhiteWh-panel"
+mkdir -m 700 -- "$PANEL"
 ```
 
-Wait for `{"status":"ready"}`. Launch a **new** Zerus desktop process on
-that Linux computer under the same user. For example, in a second terminal
-on a source installation, after exiting the normal desktop, run
+Start the console in that terminal. `--panel` requires the existing folder.
+It creates the `views.sock` endpoint and keeps private connection records
+in `.zerus-provider-v1` inside the folder.
 
 ```bash
-ZERUS_PROVIDER_V1_SOCKET="$HOME/.whitewh-display/desk" "$HOME/.local/bin/hgs-tray"
+tool=examples/whitewh/console.py
+team=(--operator "$OPERATOR" --generation "$GENERATION")
+python3 -IB "$tool" serve "${team[@]}" --panel "$PANEL"
 ```
 
-Opening a window of an existing process does not set the variable. Use a
-normal desktop outside replay mode. The desktop discovers the two displays
-at startup. If discovery failed, check the socket and start a fresh desktop.
-This process uses the socket **instead of** the displays of installed local
-modules. Settings still manages the separate installations, even when an
-ID matches. Start the desktop without the variable to return to them.
+1. Wait for `{"status":"ready"}` and leave the console running.
+2. In your open desktop, choose **Settings → Extensions → Local providers
+   → Connect local console…**.
+3. In the system folder picker, select the folder you just prepared
+   (`WhiteWh-panel` in the example). Check the folder and confirm the
+   connection. Keep the operator directory and the Python file private.
 
-Open **Local providers**.
+The panel provides two pages. It adds no session tabs, groups or
+background notices. For those features see [Advanced socket mode](#advanced-socket-mode).
 
-* **whitewh.teams** shows the team's pages, editable drafts, actions,
-  membership and notices. A session's member strip opens its team tab.
+* **whitewh.teams** shows the plan, editable drafts and team actions.
   A concurrent page read, including a CLI view, retires an older offer.
   Refresh before acting. The private build ticket stays in the kit.
 * **whitewh.operator** shows the remaining session budget, the latest 20
@@ -60,13 +64,14 @@ Open **Local providers**.
   Counts cover whole conversations. Shared totals are omitted. If a
   session changes during collection, refresh the snapshot separately.
 
-The display never starts a scheduler. Keep one [watch or service](stream-service.md)
-running when the team should advance. To change the console's proposal,
-stop the foreground console after its current job settles, then start it
-again with the **same socket path**. The app can reconnect with Refresh.
-Stopping this connection does not revoke the team. To close its authority
-use [the source operator's revoke command](control.md). Do not operate
-another team's installation from this console.
+Connecting does not start a scheduler. Keep one [watch or service](stream-service.md)
+running when the team should advance. To change the console's options or
+proposal, wait for the current job to settle, stop the console with Ctrl+C,
+and serve again in the same folder. **Reconnect manually** using **Connect
+local console…** whenever the socket is replaced, even at the same path.
+Refresh only reads an existing connection. Stopping the console leaves the
+team's grant in place. To close its authority use [the source operator's
+revoke command](control.md).
 
 ## Check local build tools
 
@@ -74,18 +79,18 @@ When the team is waiting for a **Build** that nobody has reserved, you
 can check a private recipe before preparing a proposal. [Review the recipe
 and its SHA-256](tools.md#review-and-check-one-recipe) on this Linux
 computer. Keep the recipe outside worker folders. Use the same `team`
-and `SOCKET` settings from [Connect](#connect). Start the console with
+and `PANEL` settings from [Connect](#connect). Start the console with
 
 ```bash
-python3 -IB "$tool" serve "${team[@]}" --socket "$SOCKET" \
+python3 -IB "$tool" serve "${team[@]}" --panel "$PANEL" \
   --tools "$RECIPE" "$RECIPE_SHA256"
 ```
 
 In **whitewh.operator**, open **Build tools**. The startup check covers
 every recipe step, including suites an affected build might skip. Step 0
-is the build. Missing or rejected prerequisites also appear under **Needs
-attention**. Open the operator to see the affected steps and the suggested
-next action. The console keeps paths, commands and the Build ticket private.
+is the build. Inspect each missing or rejected prerequisite, its affected
+steps and the suggested next action. The console keeps paths, commands and
+the Build ticket private.
 
 The check neither runs nor installs tools. It grants no permissions and
 offers no build or branch update. Prepare any proposal separately. The
@@ -117,11 +122,11 @@ Reusing a successful measurement or artifact requires a compatible
 policy. The preview shows the proposed reuse.
 
 ```bash
-python3 -IB "$tool" serve "${proposal[@]}" --socket "$SOCKET" --expect "$APPROVAL"
+python3 -IB "$tool" serve "${proposal[@]}" --panel "$PANEL" --expect "$APPROVAL"
 ```
 
-In **whitewh.operator**, open **Review build**. Compare the summary and
-digest, then choose **Start build**. The existing runner rechecks the
+Reconnect the panel. In **whitewh.operator**, open **Review build**.
+Compare the summary and digest, then choose **Start build**. The runner rechecks the
 scope and deadline on its own connection. A refused, expired or changed
 proposal never authorizes a different build.
 
@@ -141,6 +146,7 @@ python3 -IB "$tool" review "${proposal[@]}"
 Use a full local branch name such as `refs/heads/integration`. Omit
 `--land-check "$POLICY"` only when no additional check is required.
 Start the console with the reviewed arguments and its new `--expect`.
+Reconnect the panel.
 Check **Review local Git update**. **Update local branch** can change
 that exact local ref. The console never pushes. A hold, return, expired
 deadline, existing queued update or moved ref cannot be treated as success.
@@ -164,3 +170,34 @@ The preparation CLI, trusted checkout creation, SSH worker selection and
 long-running scheduler remain separate from this display. The source console
 supports local committed builds and local branch updates. Use the existing
 kit commands for working-file overlays, remote builds and checkout batches.
+
+## Advanced socket mode
+
+Use the startup display socket if you need session groups, member tabs
+or **Needs attention** notices. This mode replaces installed provider
+displays for the whole desktop process. Settings still manages the
+separate installations, even when an ID matches. Use one connection
+mode at a time.
+
+Use the same private folder and team settings from [Connect](#connect).
+For this mode substitute `--socket "$SOCKET"` for `--panel "$PANEL"`
+in the serve commands. Give the socket an absolute path.
+
+```bash
+SOCKET="$PANEL/desk"
+python3 -IB "$tool" serve "${team[@]}" --socket "$SOCKET"
+```
+
+Wait for `{"status":"ready"}`. Exit the normal desktop. In a second
+terminal, set `DESKTOP` to the Linux desktop executable and start it
+outside replay mode with the same socket path.
+
+```bash
+ZERUS_PROVIDER_V1_SOCKET="$HOME/WhiteWh-panel/desk" "$DESKTOP"
+```
+
+The desktop discovers providers at startup. Opening an existing window
+does not change its environment. Open **Local providers** to see both
+pages and notices, including any missing prerequisites from `--tools`.
+A session's member strip opens its team tab. To return to installed
+provider displays, restart the desktop without the variable.

@@ -336,7 +336,8 @@ export function ExtensionsSection(props: { reveal?: { anchor?: string } }) {
   const visibleAdapters = createMemo(() => showing("providers") ? adapters() : filter() === "disabled" ? hidden() : []);
   const visibleProviders = () => filter() === "disabled" ? disabledProviders() : providers();
   const showProviders = () => desktop && (showing("providers") || filter() === "disabled") &&
-    (!!visibleProviders().length || (showing("providers") && !exactId() && matches(...providerFields())) ||
+    (!!visibleProviders().length || (showing("providers") && !exactId() && (matches(...providerFields()) ||
+      (platform === "linux" && matches(names(trNoop("Connect local console…")))))) ||
       (!!providerRegistry.issue() && !providerRegistry.inventory()));
   const toolsMatch = () => words().length > 0 && (localGroup() || activityTools());
   const showPackages = () => showing("packages") ? toolsMatch() || !!local().length || packages.failed() ||

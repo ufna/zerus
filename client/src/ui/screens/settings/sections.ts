@@ -107,6 +107,7 @@ export const SECTIONS: readonly Section[] = [
       topic(trNoop("Provider adapters"), "provider-adapters", trNoop("Plugins and integrations")),
       { ...topic(trNoop("Local providers"), "local-providers", "Python .py"), visible: () => inTauri() },
       { ...topic(trNoop("Add provider…"), "local-providers"), visible: () => inTauri() },
+      { ...topic(trNoop("Connect local console…"), "local-providers"), visible: () => inTauri() && platform === "linux" },
       topic(trNoop("Agent order in New session"), "launcher-order", trNoop("Customize order")),
       topic(trNoop("Card order in Plan & agents"), "plan-order", trNoop("Customize order")),
       ...providerAdapters.map(p => ({ ...topic(p.label, p.id, [p.id, ...p.capabilities].join(" ")), secondary: true })),

@@ -120,9 +120,10 @@ keys. Never create a replacement to resolve an uncertain enrollment.
 
 ## Draft, approve and run
 
-The [source console](console.md) can show the same team, membership,
-recent builds and proposed operator decisions in Zerus on Linux. A desktop
-display alone never pumps the queue. Choose one scheduler for the operator.
+On Linux, [connect this source console](console.md#connect) to the running
+Zerus desktop to review the plan, recent builds and proposed operator
+decisions. A desktop display alone never pumps the queue. Choose one
+scheduler for the operator.
 
 `view` shows one page including each offered action's `id` and optional
 `input`. Copy the top-level `offer` from that response into `ADD_OFFER`.

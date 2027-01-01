@@ -1,11 +1,13 @@
 """Exercise the standard desktop protocol against a private WhiteWh operator."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 import fcntl
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import select
+import signal
 import subprocess
 import sys
 import threading
@@ -31,6 +33,125 @@ def click(display, action):
     if result != {"status": "applied"}:
         raise AssertionError((action, result))
     return page["token"]
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux source operator")
+class ConsolePanel(unittest.TestCase):
+    def setUp(self):
+        source = self.source = test_control.Control()
+        self.addCleanup(source.doCleanups)
+        source.setUp()
+        source.install()
+        self.args = ["--operator", str(source.operator), "--generation", source.cli("status")["generation"]]
+        self.panel = source.root / "Local console"
+        self.panel.mkdir(mode=0o700)
+        self.endpoint = self.panel / "views.sock"
+        self.command = [sys.executable, "-IB", str(Path(console.__file__).resolve()), "serve", *self.args]
+
+    def test_exactly_one_endpoint_for_serve_only(self):
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            console.parse(["serve", *self.args, "--panel", str(self.panel), "--socket", str(self.endpoint)])
+        review = ["--repo", str(self.source.root), "--head", "0" * 40, "--build-file", str(self.source.config),
+                  "--until", str(int(time.time()) + 60), "--panel", str(self.panel)]
+        with patch.object(gateway, "serve_at", side_effect=AssertionError), \
+                patch.object(console.console_gate.Gate, "review", side_effect=AssertionError):
+            for action, extra in (("serve", []), ("serve", ["--panel", str(self.panel)] * 2),
+                                  ("review", review)):
+                with self.assertRaises(control.Refused):
+                    console.execute(console.parse([action, *self.args, *extra]))
+        self.assertEqual(list(self.panel.iterdir()), [])
+
+    def test_existing_owned_private_directory_only(self):
+        missing = self.panel / "missing"
+        result = subprocess.run([*self.command, "--panel", str(missing)], capture_output=True, timeout=10)
+        self.assertEqual((result.returncode, result.stdout), (1, b""))
+        self.assertEqual(json.loads(result.stderr), {"error": "private_panel_required"})
+        self.assertFalse(missing.exists())
+        alias = self.source.root / "alias"
+        alias.symlink_to(self.panel)
+        child = self.panel / "child"
+        child.mkdir(mode=0o700)
+        for path in (alias, alias / "child", child / "..", self.source.config, Path("relative")):
+            with self.assertRaisesRegex(control.Refused, "private_panel_required"):
+                console.panel_endpoint(str(path))
+        with patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaisesRegex(control.Refused, "private_panel_required"):
+                console.panel_endpoint(str(self.panel))
+        for mode in (0o500, 0o710, 0o755, 0o1700):
+            child.chmod(mode)
+            with self.assertRaisesRegex(control.Refused, "private_panel_required"):
+                console.panel_endpoint(str(child))
+        long_path = self.panel / ("x" * 108)
+        long_path.mkdir(mode=0o700)
+        with self.assertRaisesRegex(control.Refused, "panel_path_too_long"):
+            console.panel_endpoint(str(long_path))
+
+    def test_existing_entries_and_excluded_locations_are_untouched(self):
+        self.source.folder.chmod(0o700)
+        checkout = self.source.root / "checkout"
+        checkout.mkdir(mode=0o700)
+        (checkout / ".git").mkdir()
+        with patch.object(gateway, "serve_at", side_effect=AssertionError):
+            for path, error in ((self.source.folder, "socket_in_worker_folder"),
+                                (self.source.operator, "private_socket_required"),
+                                (checkout, "external_storage_required")):
+                with self.assertRaisesRegex(control.Refused, error):
+                    console.execute(console.parse(["serve", *self.args, "--panel", str(path)]))
+            self.endpoint.symlink_to(self.source.config)
+            with self.assertRaisesRegex(control.Refused, "occupied_panel_socket"):
+                console.panel_endpoint(str(self.panel))
+            self.assertTrue(self.endpoint.is_symlink())
+            self.endpoint.unlink()
+            self.endpoint.write_bytes(b"untouched")
+            with self.assertRaisesRegex(control.Refused, "occupied_panel_socket"):
+                console.execute(console.parse(["serve", *self.args, "--panel", str(self.panel)]))
+            self.assertEqual(self.endpoint.read_bytes(), b"untouched")
+
+    def test_directory_replaced_during_startup_is_not_used(self):
+        def replaced(*args):
+            self.panel.rename(self.panel.with_name("before"))
+            self.panel.mkdir(mode=0o700)
+
+        args = console.parse(["serve", *self.args, "--panel", str(self.panel), "--usage"])
+        with patch.object(console.usage, "collect", side_effect=replaced), \
+                patch.object(gateway, "serve_at", side_effect=AssertionError), \
+                self.assertRaisesRegex(control.Refused, "changed_panel"):
+            console.execute(args)
+        self.assertEqual(list(self.panel.iterdir()), [])
+
+    @test_runner.isolated
+    def test_page_protocol_and_reconnect_in_same_directory(self):
+        for first in (True, False):
+            with subprocess.Popen([*self.command, "--panel", str(self.panel)],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
+                try:
+                    self.assertTrue(select.select([server.stdout], [], [], 10)[0])
+                    self.assertEqual(json.loads(server.stdout.readline()), {"status": "ready"})
+                    self.assertTrue(self.endpoint.is_socket())
+                    self.assertEqual(self.endpoint.stat().st_uid, os.geteuid())
+                    self.assertEqual(self.endpoint.stat().st_mode & 0o077, 0)
+                    self.assertEqual(gateway.connect(self.endpoint, dict(op="list")),
+                                     dict(providers=[console.TEAM, console.PANEL]))
+                    view = gateway.connect(self.endpoint, dict(PAGE, op="view"))
+                    self.assertEqual(view["view"]["title"], "WhiteWh operator")
+                    team = gateway.connect(self.endpoint, dict(control.PAGE, op="view"))
+                    if first:
+                        token = team["token"]
+                        request = dict(control.PAGE, op="command", id="add", value="Check wording", token=token)
+                        self.assertEqual(gateway.connect(self.endpoint, request), {"status": "applied"})
+                        query = dict(control.PAGE, op="outcome", token=token)
+                        self.assertEqual(gateway.connect(self.endpoint, query), {"status": "applied"})
+                    else:
+                        self.assertIn("Check wording", str(team["view"]))
+                    self.assertEqual(self.source.cli("audit")["rows"], [])
+                    server.send_signal(signal.SIGINT)
+                    self.assertEqual(server.wait(timeout=5), 0)
+                    self.assertFalse(self.endpoint.exists())
+                    self.assertTrue(self.panel.is_dir())
+                finally:
+                    if server.poll() is None:
+                        server.terminate()
+                        server.wait(timeout=5)
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux source operator")
