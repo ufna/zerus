@@ -23,7 +23,8 @@ if __package__:
     from . import channel, desktop, session_views, views
     from .desktop import Failure, _check
     from .protocol import opaque
-    from .session_host import Host, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id, _session_identity
+    from .session_host import (Host, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id,
+                               _launch_effort, _session_identity)
 else:
     import channel
     import desktop
@@ -31,7 +32,8 @@ else:
     import views
     from desktop import Failure, _check
     from protocol import opaque
-    from session_host import Host, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id, _session_identity
+    from session_host import (Host, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id,
+                              _launch_effort, _session_identity)
 
 
 MAX_OWNERS = 4
@@ -117,19 +119,22 @@ def _targets(scope, machine, count):
             _check("account" in spec and "selected" not in item and type(item["model"]) is str
                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}", item["model"]))
             spec["model"] = item["model"]
+        if "effort" in item:
+            _check("model" in spec and _launch_effort(spec["agent"], item["effort"]))
+            spec["effort"] = item["effort"]
         if "selected" in item:
             selected = item["selected"]
             _check(type(selected) is dict and set(selected) == _SESSION_FIELDS
                    and _session_identity(selected, spec["agent"]), "destination")
             spec["selected"] = selected
         if not alias:
-            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account", "model", "selected")}
+            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account", "model", "effort", "selected")}
             spec["expected_directory"] = _folder(local)
             target = dict(machine=machine, slots=[spec])
         else:
             # Native resolves the registered computer. Only that owner can
             # inspect its directory and pin it during authorization.
-            _check(set(item) - {"account", "model", "selected"} == {"agent", "computer", "machine", "folder"}
+            _check(set(item) - {"account", "model", "effort", "selected"} == {"agent", "computer", "machine", "folder"}
                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}", alias)
                    and _id(item["machine"]) and item["machine"] != machine
                    and aliases.setdefault(alias.lower(), item["machine"]) == item["machine"]
@@ -517,7 +522,10 @@ def dispatch(root, req, *, cli):
                 if "/" in row["owner_generation"]:
                     host.cli_timeout = 9
                     contact = lambda machine: _note_contact(root, row, machine)
-                host.enroll(before_authorize=contact)
+                try:
+                    host.enroll(before_authorize=contact)
+                except UnsupportedSettings as error:
+                    raise Failure("settings_unsupported") from error
             else:
                 # Keep all four revocations inside the native 95 s window.
                 # One stalled SSH route must not starve a later owner.

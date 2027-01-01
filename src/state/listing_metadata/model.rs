@@ -226,6 +226,7 @@ impl Seed {
             "transcript",
             "model_source_path",
             "model_source_offset",
+            "switch_effort_offset",
             "effort_source_path",
             "effort_source_offset",
             "fork_parent_id",

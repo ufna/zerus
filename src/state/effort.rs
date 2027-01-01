@@ -724,6 +724,14 @@ fn ready(record: &Value) -> bool {
     telemetry::settled(record) || input::first_message_ready(record)
 }
 
+pub(super) fn hook_effort<'a>(agent: &str, event: &'a Value) -> Option<&'a str> {
+    // Keep the journal's last valid field. Claude also reports {"level": ...}.
+    ["thinking_effort", "reasoning_effort", "effort"].into_iter().find_map(|field| {
+        event[field].as_str().or(event[field]["level"].as_str())
+            .filter(|level| valid_for(agent, level))
+    })
+}
+
 /// Claude's PostModelSwitch: the exact model the session runs from now on,
 /// after /model in Terminal or from Zerus, an automatic switch or a resume. It
 /// stands until the transcript records a later turn or /model receipt; the
@@ -737,13 +745,24 @@ pub(super) fn observe_switch(record: &mut Value, event: &Value) {
     match claude_transcript(record) {
         Ok(path) => {
             // Claude writes the transcript with its first message.
-            record["model_source_offset"] = json!(fs::metadata(&path).map_or(0, |meta| meta.len()));
+            let offset = fs::metadata(&path).map_or(0, |meta| meta.len());
+            // Only a switch that actually names a level supersedes older
+            // effort history. Keep its boundary separate from applied settings
+            // so a Terminal action cannot create or change a resume choice.
+            if let Some(level) = hook_effort("claude", event) {
+                record["effort"] = json!(level);
+                record["switch_effort_offset"] = json!(offset);
+            } else if record["model_source_path"].as_str() != path.to_str() {
+                record.as_object_mut().unwrap().remove("switch_effort_offset");
+            }
+            record["model_source_offset"] = json!(offset);
             record["model_source_path"] = json!(path.to_string_lossy());
         }
         Err(_) => {
             let fields = record.as_object_mut().unwrap();
             fields.remove("model_source_path");
             fields.remove("model_source_offset");
+            fields.remove("switch_effort_offset");
         }
     }
 }
@@ -761,7 +780,9 @@ fn settings(record: &Value, live_pane: bool) -> Settings {
     if value.model.is_empty() || confirmed || switched {
         value.model = string(record, "model").into();
     }
-    if value.effort.is_empty() || confirmed {
+    let switched_effort = switched && record["switch_effort_offset"].as_u64()
+        .is_some_and(|offset| offset >= value.offset);
+    if value.effort.is_empty() || confirmed || switched_effort {
         value.effort = string(record, "effort").into();
     }
     if string(record, "agent") == "codex" && !record["pending_settings"].is_object()
@@ -826,6 +847,12 @@ fn effort_reason(record: &Value, known: bool, running: bool, resumed: bool) -> &
 /// Read-only effective alias, including a native model choice made in Terminal.
 /// The cache-expiry reader still requires a matching main-agent upstream route.
 pub(super) fn native_model(record: &Value) -> String { settings(record,true).model }
+
+/// Read both launch constraints from one history and terminal observation.
+pub(super) fn observed_settings(record: &Value) -> (String, String) {
+    let value = settings(record, true);
+    (value.model, value.effort)
+}
 
 pub(super) fn summary(record: &Value, live_pane: bool, check: &Option<Result<()>>) -> Value {
     let resumed = check.as_ref().is_some_and(Result::is_ok) && resume_input::settings_candidate(record);
@@ -4081,6 +4108,31 @@ auth={command="/bin/false"}
         let other = json!({"agent":"claude","agent_home":home.path(),"conversation_id":"another","transcript":path});
         assert!(history(&other).model.is_empty());
         assert!(settings_reason(&other, &catalog(&other), false).contains("confirm this conversation"));
+    }
+
+    #[test]
+    fn claude_same_model_switch_can_supersede_effort_but_not_a_later_turn() {
+        let home = claude_home();
+        let id = "22222222-3333-4444-8555-666666666666";
+        let path = home.path().join(format!("{id}.jsonl"));
+        let model = "claude-opus-5-5";
+        let turn = |level: &str| json!({"type":"assistant","sessionId":id,
+            "requestedModel":model,"effort":level}).to_string() + "\n";
+        fs::write(&path, turn("high")).unwrap();
+        let mut record = json!({"agent":"claude","agent_home":home.path(),"conversation_id":id,
+            "transcript":path,"model":model,"effort":"high"});
+        let switch = |value: Value| json!({"to_model":model,"effort":value});
+        observe_switch(&mut record, &switch(json!({"level":"low"})));
+        assert_eq!(settings(&record, false).effort,"low");
+        assert!(record.get("effort_source_offset").is_none());
+        assert!(effective_resume_settings(&record).is_null());
+        observe_switch(&mut record, &switch(Value::Null));
+        assert_eq!(settings(&record, false).effort,"low");
+        fs::write(&path, turn("high") + &turn("medium")).unwrap();
+        observe_switch(&mut record, &switch(json!("unsupported")));
+        assert_eq!(settings(&record, false).effort,"medium");
+        observe_switch(&mut record, &switch(json!("high")));
+        assert_eq!(settings(&record, false).effort,"high");
     }
 
     #[test]

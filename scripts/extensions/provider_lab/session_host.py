@@ -37,6 +37,10 @@ class _Closed(RuntimeError):
     """The owner refused registration after its authorization closed."""
 
 
+class UnsupportedSettings(ValueError):
+    """The selected owner cannot check one of the requested settings."""
+
+
 def _uuid():
     return str(uuid.uuid4())
 
@@ -60,6 +64,14 @@ def _hash(data):
 
 
 _SESSION_FIELDS = {"launch_id", "session_id", "run_id", "name", "conversation_id"}
+
+
+def _launch_effort(agent, level):
+    # Keep in sync with the two launch adapters. The desktop additionally
+    # narrows this set to the selected profile and model's own catalog.
+    return type(level) is str and (
+        level in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+        or agent == "codex" and level == "persistent")
 
 
 def _session_identity(value, agent, *, first=False):
@@ -137,7 +149,7 @@ def _scope(review):
         _check(slots <= 64, "too many launch slots")
         for slot in entry["slots"]:
             pin = slot.get("expected_directory")
-            _check(set(slot) <= {"agent", "folder", "model", "account", "expected_directory", "existing"}
+            _check(set(slot) <= {"agent", "folder", "model", "effort", "account", "expected_directory", "existing"}
                    and ("expected_directory" not in slot or
                         type(pin) is list and len(pin) == 2 and
                         all(type(n) is int and 0 <= n < 2**64 for n in pin))
@@ -145,8 +157,11 @@ def _scope(review):
                    and isinstance(slot["folder"], str) and slot["folder"].startswith("/")
                    and not slot["folder"].startswith("//") and os.path.normpath(slot["folder"]) == slot["folder"]
                    and slot["folder"].isprintable() and len(slot["folder"].encode()) <= 4096
-                   and all(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", slot[k])
-                           for k in ("account", "model") if k in slot), "invalid launch slot")
+                   and all(type(slot[k]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", slot[k])
+                           for k in ("account", "model") if k in slot)
+                   and ("effort" not in slot or "existing" not in slot
+                        and "model" in slot and "account" in slot and len(slot["model"]) <= 120
+                        and _launch_effort(slot["agent"], slot["effort"])), "invalid launch slot")
         targets[lab.opaque()] = entry
     _check(_existing_slots(review["targets"]), "invalid existing session")
     return targets, owners
@@ -441,8 +456,9 @@ class Host(_OwnerCLI):
             _check(type(capacity) is int and count <= capacity, "unsupported owner target count")
             if any("existing" in slot for slot in data["slots"]):
                 _check(api.get("existingSession") is True, "unsupported existing session")
-            if any("model" in slot for slot in data["slots"]):
-                _check(api.get("observedModel") is True, "unsupported model check")
+            for setting, capability in (("model", "observedModel"), ("effort", "observedEffort")):
+                if api.get(capability) is not True and any(setting in slot for slot in data["slots"]):
+                    raise UnsupportedSettings("unsupported " + setting + " check")
         with self.db:
             # A concurrent revoke writes closing before waiting for this
             # lease. Serialize each enrollment with that fence as well.
@@ -838,8 +854,9 @@ class Host(_OwnerCLI):
     def _action(self, machine, row):
         action = dict(self._lookup(machine, row), target=row["target"], slot=row["slot"])
         slot = self.targets[row["target"]]["slots"][row["slot"]]
-        if "model" in slot:
-            action["expected_model"] = slot["model"]
+        for field in ("model", "effort"):
+            if field in slot:
+                action["expected_" + field] = slot[field]
         return action
 
     def _defer(self, row, machine, slot, reply):
@@ -953,12 +970,19 @@ class Host(_OwnerCLI):
                        for k in ("name", "launch_id", "session_id", "run_id"))):
             self._record(row, "refused")
             return
-        if "model" in slot and snap.get("model") != slot["model"]:
-            # The first empty prompt can precede its model footer. Poll the
-            # same launch, never send a bootstrap input or relax a mismatch.
-            if snap.get("model") in (None, "") and 0 <= time.time() - row["stamp"] < 60:
+        missing = None
+        for field in ("model", "effort"):
+            if field in slot and snap.get(field) != slot[field]:
+                if snap.get(field) not in (None, ""):
+                    self._record(row, "refused", problem=field + "_unconfirmed")
+                    return
+                missing = missing or field
+        if missing:
+            # Only absent evidence may wait for the prompt's footer. Never
+            # send a bootstrap input or relax a mismatch in either setting.
+            if 0 <= time.time() - row["stamp"] < 60:
                 return
-            self._record(row, "refused", problem="model_unconfirmed")
+            self._record(row, "refused", problem=missing + "_unconfirmed")
             return
         self._record(row, "confirmed", name=row["name"], origin=_bytes(origin))
 
@@ -1004,7 +1028,7 @@ class Host(_OwnerCLI):
             ready = snap.get("activity") == "idle"
         if (not same or any(snap.get(k) != origin[k] for k in ("run_id", "session_id"))
                 or any(snap.get(field) != slot[k] for k, field in
-                       (("account", "account_id"), ("model", "model")) if k in slot)):
+                       (("account", "account_id"), ("model", "model"), ("effort", "effort")) if k in slot)):
             self._decline(row, machine)
             return
         if not ready:

@@ -185,9 +185,13 @@ def _idle(host, row, machine, slot):
     first = origin["conversation_id"] == ""
     flags = ["--skip-processes", "--after", str(2**63 - 1)] if first else ["--summary"]
     snap = host._call(machine, ["inspect", name, *flags])
-    require(all(snap.get(k) == origin[k] for k in ("run_id", "session_id"))
-            and all(snap.get(field) == slot[k] for k, field in
-                    (("account", "account_id"), ("model", "model")) if k in slot), "wrong_worker")
+    require(all(snap.get(k) == origin[k] for k in ("run_id", "session_id")), "wrong_worker")
+    if any(snap.get(field) != slot[k] for k, field in
+           (("account", "account_id"), ("model", "model"), ("effort", "effort")) if k in slot):
+        # Match the ordinary send path. A changed pin retires the request
+        # before Git, including a ticket whose earlier expect reply was lost.
+        host._decline(row, machine)
+        return False
     if first:
         require(snap.get("conversation_id") in ("", None) and slot["agent"] == snap.get("agent") == "codex"
                 and snap.get("cwd") == slot["folder"] and snap.get("name") == name

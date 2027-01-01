@@ -336,6 +336,7 @@ it("keeps the approved existing run across an edit and refuses replacement or du
   expect(requests()[1].request.targets[0]).toStrictEqual(reused);
   expect(checkedTargets([{ ...reused, separateFolder: true }], 1)).toBeUndefined();
   expect(checkedTargets([{ ...reused, model: "test" }], 1)).toBeUndefined();
+  expect(checkedTargets([{ ...reused, effort: "high" }], 1)).toBeUndefined();
   expect(checkedTargets([{ ...reused, folder: "/project", separateFolder: true }], 1)).toBeUndefined();
   expect(JSON.stringify(requests()[1])).not.toContain("/private/");
 });
@@ -394,6 +395,133 @@ it("offers models by exact local and remote profiles, with defaults omitted from
     { agent: "codex", computer: "mac", account: "work", model: "remote-key.v2", machine: mac, folder: "/project" },
     { agent: "claude", computer: "", account: "work" },
   ]);
+});
+
+const effortCatalog = (levels: string[]): bridge.AccountModelCatalog => ({
+  ...catalog(), effort_supported: true,
+  models: [
+    { id: "one", label: "One", effort_options: levels },
+    { id: "two", label: "Two", effort_options: ["medium"] },
+    { id: "plain", label: "Plain", effort_options: [] },
+  ],
+});
+
+it("offers only adapter levels on the exact model and profile, preserving explicit none and omitted effort", async () => {
+  const common = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+  vi.spyOn(bridge, "accountProfileModels").mockImplementation(async (_, profile) =>
+    effortCatalog(profile === "remote-key" ? ["none"] : [...common, "persistent", "HIGH", "high", "", "low ", "future"]));
+  await setup();
+  modelProfiles();
+  choose("Computer for session 2", "mac/" + mac);
+  choose("Agent for session 3", "claude");
+  await settle();
+  path("/project");
+  for (const n of [1, 2, 3]) choose("Account for session " + n, "work");
+  await settle();
+  for (const n of [1, 2, 3]) {
+    expect(combo("Effort for session " + n)).toBeNull();
+    choose("Model for session " + n, "one");
+    expect(combo("Effort for session " + n).textContent).toBe("Default effort");
+  }
+  const local = choices("Effort for session 1");
+  expect(local.map(option => option.dataset.value)).toEqual(["", ...common, "persistent"]);
+  local.at(-1)!.click();
+  const remote = choices("Effort for session 2");
+  expect(remote.map(option => option.dataset.value)).toEqual(["", "none"]);
+  remote[1].click();
+  const claude = choices("Effort for session 3");
+  expect(claude.map(option => option.dataset.value)).toEqual(["", ...common]);
+  claude[0].click();
+  ipc.registry.mockResolvedValueOnce(inventory(running));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets).toStrictEqual([
+    { agent: "codex", computer: "", account: "work", model: "one", effort: "persistent" },
+    { agent: "codex", computer: "mac", account: "work", model: "one", effort: "none", machine: mac, folder: "/project" },
+    { agent: "claude", computer: "", account: "work", model: "one" },
+  ]);
+});
+
+it("requires a decision for a stale level after model changes or a catalog withdrawing effort", async () => {
+  const read = vi.spyOn(bridge, "accountProfileModels").mockResolvedValue(effortCatalog(["high"]));
+  await setup();
+  modelProfiles();
+  choose("Account for session 1", "work");
+  await settle();
+  choose("Model for session 1", "plain");
+  expect(combo("Effort for session 1")).toBeNull();
+  choose("Model for session 1", "one");
+  choose("Effort for session 1", "high");
+  choose("Model for session 1", "two");
+  expect(review().disabled).toBe(true);
+  expect(combo("Effort for session 1").textContent).toBe("high (unavailable)");
+  expect(card(ready).textContent).toContain("Effort is unavailable for the selected model.");
+  choose("Effort for session 1", "medium");
+  expect(review().disabled).toBe(false);
+  read.mockResolvedValue({ ...effortCatalog(["high"]), effort_supported: false });
+  modelProfiles(2, "same", true, "updated");
+  expect(review().disabled).toBe(true);
+  await settle();
+  const level = combo("Effort for session 1");
+  level.click();
+  level.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  expect(level.textContent).toBe("medium (unavailable)");
+  expect(review().disabled).toBe(true);
+  review().click();
+  expect(requests()).toHaveLength(1);
+  choose("Effort for session 1", "");
+  expect(combo("Effort for session 1")).toBeNull();
+  ipc.registry.mockResolvedValueOnce(inventory(running));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets[0]).toStrictEqual({ agent: "codex", computer: "", account: "work", model: "two" });
+});
+
+it("does not transfer effort to a replacement account with the same model or a reused session", async () => {
+  vi.spyOn(bridge, "accountProfileModels").mockResolvedValue(effortCatalog(["low"]));
+  await setup();
+  modelProfiles();
+  choose("Account for session 1", "work");
+  await settle();
+  choose("Model for session 1", "one");
+  choose("Effort for session 1", "low");
+  setAccountsPage(emptyAccounts());
+  const account = combo("Account for session 1");
+  account.click();
+  account.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  expect(account.textContent).toBe("work (unavailable)");
+  expect(combo("Effort for session 1").textContent).toBe("low (unavailable)");
+  expect(review().disabled).toBe(true);
+  modelProfiles(2, "replacement");
+  await settle();
+  choose("Model for session 1", "one");
+  expect(combo("Effort for session 1").textContent).toBe("low (unavailable)");
+  expect(review().disabled).toBe(true);
+  choose("Effort for session 1", "low");
+  expect(review().disabled).toBe(false);
+  const reuse = card(ready).querySelector<HTMLButtonElement>(".provider-reuse")!;
+  reuse.click();
+  expect(combo("Effort for session 1")).toBeNull();
+  reuse.click();
+  choose("Account for session 1", "work");
+  await settle();
+  choose("Model for session 1", "one");
+  expect(combo("Effort for session 1").textContent).toBe("Default effort");
+});
+
+it("rechecks the effort, adapter and model at submission", async () => {
+  await setup();
+  modelProfiles();
+  const row = { agent: "claude", computer: "", account: "work", model: "one", effort: "high" } as const;
+  const choices = new Map([["one", "One"], ["two", "Two"]]);
+  const efforts = new Map([["one", ["high", "persistent", "wrong"]], ["two", ["low"]]]);
+  const known = [{ key: providerModelSource(row)!.key, choices, efforts }];
+  expect(checkedTargets([row], 1, known)).toStrictEqual([row]);
+  for (const effort of ["", "HIGH", "high ", "persistent", "wrong", "low"])
+    expect(checkedTargets([{ ...row, effort }], 1, known)).toBeUndefined();
+  expect(checkedTargets([{ ...row, model: "two" }], 1, known)).toBeUndefined();
+  expect(checkedTargets([{ agent: "claude", computer: "", account: "work", effort: "high" }], 1, known)).toBeUndefined();
+  expect(checkedTargets([row], 1, [{ key: known[0].key, choices }])).toBeUndefined();
 });
 
 it("shares pending and finished profile reads only while the profile has a slot", async () => {
@@ -818,6 +946,7 @@ it("rechecks custom choices, keeps failed destination reviews editable and never
 
 it.each([
   ["enable", ready, "enrolling", "invalid", "Setup stopped"],
+  ["enable", ready, "enrolling", "settings_unsupported", "cannot verify the model or effort"],
   ["disable", running, "closing", "unavailable", "New work has stopped"],
 ] as const)("reconciles one lost %s reply after a second owner disconnects without repeating the write",
   async (op, initial, phase, error, message) => {

@@ -9,12 +9,17 @@ export const sessionOwnerLimit = 4;
 export type Placement = { agent: "codex" | "claude"; computer: string; name?: string };
 export type SelectedSession = { launch_id: string; session_id: string; run_id: string; conversation_id: string };
 export type SessionTarget = Placement & {
-  machine?: string; folder?: string; separateFolder?: true; account?: string; model?: string; selected?: SelectedSession;
+  machine?: string; folder?: string; separateFolder?: true; account?: string; model?: string; effort?: string; selected?: SelectedSession;
 };
-export type ProviderModels = { key: string; choices: ReadonlyMap<string, string> };
+export type ProviderModels = {
+  key: string; choices: ReadonlyMap<string, string>; efforts?: ReadonlyMap<string, readonly string[]>;
+};
 // Model IDs must also fit the launcher's 120-byte hook record.
 export const validModelId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id);
+const commonEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+export const validTargetEffort = (agent: Placement["agent"], value: unknown): value is string =>
+  typeof value === "string" && (commonEfforts.includes(value) || agent === "codex" && value === "persistent");
 
 export function selection(row: Session | undefined): SelectedSession | undefined {
   if (!row?.tracked || row.state !== "running" || row.archiveId || row.backend ||
@@ -98,13 +103,13 @@ export function checkedTargets(rows: SessionTarget[], count: number,
   const checked: SessionTarget[] = [];
   for (const row of rows) {
     if (!validPlacement(row)) return;
-    const { agent, computer, machine, folder, separateFolder, account, model, selected } = row;
+    const { agent, computer, machine, folder, separateFolder, account, model, effort, selected } = row;
     if (computer) {
       if (!machine || peerId(computer) !== machine ||
           checked.some(prev => prev.machine === machine && prev.computer !== computer)) return;
     } else if (machine !== undefined || folder !== undefined) return;
     if (selected !== undefined) {
-      if (account !== undefined || model !== undefined || folder !== undefined || separateFolder !== undefined ||
+      if (account !== undefined || model !== undefined || effort !== undefined || folder !== undefined || separateFolder !== undefined ||
           !existingRow(computer, agent, selected) ||
           Object.keys(row).length !== (computer ? 4 : 3) ||
           checked.some(prev => prev.computer === computer && prev.selected?.session_id === selected.session_id)) return;
@@ -113,13 +118,14 @@ export function checkedTargets(rows: SessionTarget[], count: number,
     }
     if (separateFolder !== undefined && separateFolder !== true) return;
     if (account !== undefined && !providerAccounts(computer, agent).has(account)) return;
-    if (model !== undefined) {
+    if (model !== undefined || effort !== undefined) {
       const source = providerModelSource(row), catalog = catalogs?.[checked.length];
       if (!validModelId(model) || accountsPage().catalog_loading || !source || !catalog ||
           catalog.key !== source.key || !catalog.choices.has(model)) return;
+      if (effort !== undefined && (!validTargetEffort(agent, effort) || !catalog.efforts?.get(model)?.includes(effort))) return;
     }
     const identity: SessionTarget = { agent, computer, ...(account && { account }), ...(model && { model }),
-      ...(separateFolder && { separateFolder }) };
+      ...(effort && { effort }), ...(separateFolder && { separateFolder }) };
     if (Object.keys(row).length !== Object.keys(identity).length + (computer ? 2 : 0)) return;
     if (!computer) {
       checked.push(identity);

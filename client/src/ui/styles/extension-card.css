@@ -92,6 +92,8 @@
   .provider-slot + .provider-slot { padding-top: 10px; border-top: 1px solid var(--z-color-border); }
   .provider-folder { display: grid; gap: 4px; min-width: 0; }
   .provider-slot .provider-folder { grid-column: 2 / -1; }
+  .provider-slot .provider-model { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 8px; }
+  .provider-setting { display: grid; align-content: start; gap: 4px; min-width: 0; }
   .provider-separate {
     display: flex;
     grid-column: 2 / -2;

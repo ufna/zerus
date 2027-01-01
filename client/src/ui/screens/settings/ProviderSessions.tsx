@@ -3,7 +3,7 @@ import { createStore } from "solid-js/store";
 import { accountProfileModels } from "../../../bridge";
 import { providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
 import { existingRow, peerId, providerAccounts, providerModelSource, selection, sessionOwnerLimit, validModelId, validRemoteFolder,
-  type Placement, type ProviderModels, type SelectedSession } from "../../../extensions/providerTargets";
+  validTargetEffort, type Placement, type ProviderModels, type SelectedSession } from "../../../extensions/providerTargets";
 import { tr } from "../../../i18n";
 import { accountsPage, loadMarkCatalogs } from "../../../store/accounts";
 import { catalog } from "../../../store/catalog";
@@ -26,6 +26,7 @@ export function SessionPlacements(props: { rows: readonly Placement[] }) {
 type Slot = {
   agent: Placement["agent"]; route: string; account: string; reuse?: boolean; pin?: SelectedSession;
   model?: { id: string; identity: string };
+  effort?: { value: string; identity: string };
   // Undefined shares the computer's folder. An empty string requests a native
   // local picker or awaits an explicit remote path for this slot.
   individualFolder?: string;
@@ -104,12 +105,16 @@ function RemoteFolder(props: { label: string; value: string; disabled: boolean; 
 function readModels({ account, profile, expected, key }: NonNullable<ReturnType<typeof providerModelSource>>) {
   const [catalog, setCatalog] = createSignal<ProviderModels>();
   void accountProfileModels(account, profile, expected).then(reply => {
-    const choices = new Map<string, string>();
-    if (!reply.catalog_unavailable) for (const { id, label } of reply.models.slice(0, 256)) {
+    const choices = new Map<string, string>(), efforts = new Map<string, string[]>();
+    if (!reply.catalog_unavailable) for (const { id, label, effort_options } of reply.models.slice(0, 256)) {
       if (!validModelId(id)) continue;
+      // An ambiguous model row cannot establish a unique set of levels.
+      if (choices.has(id)) { efforts.delete(id); continue; }
       choices.set(id, label && label !== id ? label + " (" + id + ")" : id);
+      if (reply.effort_supported === true && Array.isArray(effort_options))
+        efforts.set(id, [...new Set(effort_options.slice(0, 32).filter(value => validTargetEffort(expected.provider, value)))]);
     }
-    setCatalog({ key, choices });
+    setCatalog({ key, choices, efforts });
   }).catch(() => setCatalog({ key, choices: new Map() }));
   return catalog;
 }
@@ -202,7 +207,19 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
       ...(unavailable() ? [{ value: value(), label: tr("%1 (unavailable)", slot.model!.id), disabled: true }] : []),
     ]);
     const pending = () => refreshing() || !readFailed() && !!source() && !catalog();
-    return { source, catalog, value, options, unavailable, loading: pending };
+    const levels = () => slot.model && !unavailable() ? catalog()?.efforts?.get(slot.model.id) ?? [] : [];
+    const staleEffort = () => !!slot.effort &&
+      (slot.effort.identity !== source()?.identity || !levels().includes(slot.effort.value));
+    const effort = () => slot.effort ? (staleEffort() ? "!" : "") + slot.effort.value : "";
+    const effortOptions = createMemo(() => [
+      { value: "", label: tr("Default effort") },
+      ...levels().map(value => ({ value, label: value })),
+      ...(staleEffort() ? [{ value: effort(), label: tr("%1 (unavailable)", slot.effort!.value), disabled: true }] : []),
+    ]);
+    // Changing a parent choice also clears its dependent fields. Never
+    // accept a highlighted fallback just by tabbing away from a stale row.
+    const stale = () => unavailable() || staleEffort();
+    return { source, catalog, value, options, unavailable, loading: pending, levels, stale, staleEffort, effort, effortOptions };
   });
   // Count existing sessions as well as launches. Replacing the sole slot
   // on one computer can still free a place for a different computer.
@@ -221,22 +238,23 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     let individualFolder = slots[i].individualFolder;
     if (patch.reuse !== undefined) individualFolder = undefined;
     else if (individualFolder !== undefined && (patch.route !== undefined || patch.agent !== undefined)) individualFolder = "";
-    setSlots(i, { account: "", model: undefined, pin: undefined, individualFolder, ...patch });
+    setSlots(i, { account: "", model: undefined, effort: undefined, pin: undefined, individualFolder, ...patch });
   }
   const duplicate = () => slots.some((s, i) => s.pin && slots.some((other, j) => i !== j && s.route === other.route &&
     other.pin?.session_id === s.pin?.session_id));
   const invalid = () => missing() || shared().some(key => !validRemoteFolder(folders().get(key))) ||
-    accounts.some(choice => !!choice.unavailable()) || models.some(choice => choice.unavailable()) ||
+    accounts.some(choice => !!choice.unavailable()) || models.some(choice => choice.stale()) ||
     duplicate() || slots.some(slot => slot.reuse ? !current(slot) :
       slot.route && slot.individualFolder !== undefined && !validRemoteFolder(slot.individualFolder));
   function submit() {
     if (!mounted || props.disabled || invalid()) return;
-    void providerRegistry.change("enable", props.item, slots.map(({ agent, route, account, model, reuse, pin, individualFolder }) => reuse ? ({
+    void providerRegistry.change("enable", props.item, slots.map(({ agent, route, account, model, effort, reuse, pin, individualFolder }) => reuse ? ({
       agent, ...(route ? peers().get(route)! : { computer: "" }), selected: pin,
     }) : ({
       agent, ...(route ? { ...peers().get(route)!, folder: individualFolder ?? folders().get(route) } : { computer: "" }),
       ...(account && { account }),
       ...(model && { model: model.id }),
+      ...(effort && { effort: effort.value }),
       ...(individualFolder !== undefined && { separateFolder: true as const }),
     })), models.map(model => model.catalog()));
   }
@@ -245,35 +263,57 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     <For each={slots}>{(slot, i) => <div class="provider-slot">
       <span>{tr("Session %1", i() + 1)}</span>
       <Dropdown class="field set-select" aria-label={tr("Agent for session %1", i() + 1)} disabled={props.disabled}
+        commitOnTab={!models[i()].stale()}
         options={agents} value={slot.agent} onChange={agent => {
           if (agent === "codex" || agent === "claude") update(i(), { agent });
         }} />
       <Dropdown class="field set-select" aria-label={tr("Computer for session %1", i() + 1)} disabled={props.disabled}
+        commitOnTab={!models[i()].stale()}
         options={options[i()]()} value={slot.route} onChange={route => update(i(), { route })} />
       <Show keyed when={!slot.reuse && slot.route + "/" + slot.agent + "/" + loading()}>{_identity =>
         <Dropdown class="field set-select provider-account" aria-label={tr("Account for session %1", i() + 1)}
+          commitOnTab={!models[i()].stale()}
           disabled={props.disabled || !!slot.route && !peers().has(slot.route)}
           value={slot.account} options={accounts[i()].options()}
           onChange={account => update(i(), { account })} />
       }</Show>
       <Show when={!slot.reuse && slot.account}>
         <div class="provider-folder provider-model">
-          <span>{tr("Model")}</span>
-          <Dropdown class="field set-select" aria-label={tr("Model for session %1", i() + 1)}
-            commitOnTab={!models[i()].unavailable()}
-            disabled={props.disabled || models[i()].loading() || !slot.model && !models[i()].catalog()?.choices.size}
-            value={models[i()].value()} options={models[i()].options()} onChange={id => {
-              const model = models[i()], identity = model.source()?.identity;
-              if (!mounted || props.disabled || slot.reuse) return;
-              if (!id) setSlots(i(), "model", undefined);
-              else if (identity && model.catalog()?.choices.has(id)) setSlots(i(), "model", { id, identity });
-            }} />
-          <Show when={models[i()].loading()}><span role="status">{tr("Reading the account's models…")}</span></Show>
-          <Show when={!models[i()].loading() && models[i()].unavailable()}>
-            <span role="alert">{tr("Choose a model this account offers, or Account defaults.")}</span>
-          </Show>
-          <Show when={!models[i()].loading() && !slot.model && !models[i()].catalog()?.choices.size}>
-            <span role="status">{tr("Models are unavailable for this account.")}</span>
+          <div class="provider-setting">
+            <span>{tr("Model")}</span>
+            <Dropdown class="field set-select" aria-label={tr("Model for session %1", i() + 1)}
+              commitOnTab={!models[i()].stale()}
+              disabled={props.disabled || models[i()].loading() || !slot.model && !models[i()].catalog()?.choices.size}
+              value={models[i()].value()} options={models[i()].options()} onChange={id => {
+                const model = models[i()], identity = model.source()?.identity;
+                if (!mounted || props.disabled || slot.reuse) return;
+                if (!id) setSlots(i(), { model: undefined, effort: undefined });
+                else if (identity && model.catalog()?.choices.has(id)) setSlots(i(), "model", { id, identity });
+              }} />
+            <Show when={models[i()].loading()}><span role="status">{tr("Reading the account's models…")}</span></Show>
+            <Show when={!models[i()].loading() && models[i()].unavailable()}>
+              <span role="alert">{tr("Choose a model this account offers, or Account defaults.")}</span>
+            </Show>
+            <Show when={!models[i()].loading() && !slot.model && !models[i()].catalog()?.choices.size}>
+              <span role="status">{tr("Models are unavailable for this account.")}</span>
+            </Show>
+          </div>
+          <Show when={slot.model && (!!slot.effort || models[i()].levels().length > 0)}>
+            <div class="provider-setting">
+              <span>{tr("Effort")}</span>
+              <Dropdown class="field set-select" aria-label={tr("Effort for session %1", i() + 1)}
+                commitOnTab={!models[i()].stale()}
+                disabled={props.disabled || models[i()].loading() || models[i()].unavailable()}
+                value={models[i()].effort()} options={models[i()].effortOptions()} onChange={value => {
+                  const model = models[i()];
+                  if (!mounted || props.disabled || slot.reuse || !slot.model || model.loading() || model.unavailable()) return;
+                  if (!value) setSlots(i(), "effort", undefined);
+                  else if (model.levels().includes(value)) setSlots(i(), "effort", { value, identity: slot.model.identity });
+                }} />
+              <Show when={!models[i()].loading() && !models[i()].unavailable() && models[i()].staleEffort()}>
+                <span role="alert">{tr("Effort is unavailable for the selected model.")}</span>
+              </Show>
+            </div>
           </Show>
         </div>
       </Show>

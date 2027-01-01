@@ -34,11 +34,12 @@ class BranchFlow(unittest.TestCase):
         batch.setUp()
         batch.mixed()
         del batch.data["slots"][1]["task"]
+        batch.data["slots"][1].update(account="writer", effort="high")
         batch.data["slots"][2] = dict(agent="codex", placement="shared")
         batch.spec.write_bytes(control.encode(batch.data))
         self.worker = batch.root / "sample-slot-2"
         self.blocker = self.worker / "keep.txt"
-        self.dirty = self.busy = False
+        self.dirty = self.busy = self.changed_effort = False
         self.busy_checks = 0
         self.origins, self.tickets, self.sent, self.commits = {}, {}, {}, {}
         self.starts, self.messages = [], []
@@ -95,8 +96,10 @@ class BranchFlow(unittest.TestCase):
             busy = self.busy and Path(slot["folder"]) == self.worker and (4, "Review #1 A1") in self.messages
             if busy:
                 self.busy_checks += 1
+            changed = self.changed_effort and Path(slot["folder"]) == self.worker and (4, "Review #1 A1") in self.messages
             return control.encode(dict(origin, activity="busy" if busy else "idle", agent=slot["agent"], cwd=slot["folder"],
-                                       model=slot.get("model")))
+                                       account_id=slot.get("account"), model=slot.get("model"),
+                                       effort="low" if changed else slot.get("effort")))
         self.assertEqual(argv[1:3], ["extension", "provider"])
         verb = argv[3]
         if verb == "origin":
@@ -136,6 +139,9 @@ class BranchFlow(unittest.TestCase):
             result = dict(status="submitted", request_id=request, digest=control.digest(body["wire"].encode()),
                           transport="terminal", **{k: origin[k] for k in ("name", "run_id", "conversation_id")})
         elif verb == "receipt":
+            if request not in self.sent and self.changed_effort:
+                self.assertNotIn(request, self.tickets)
+                return control.encode(dict(status="absent", active=True))
             self.assertIn(request, self.sent)
             result = dict(status="confirmed", active=True, value=1)
         else:
@@ -186,6 +192,19 @@ class BranchFlow(unittest.TestCase):
 
     def test_same_member_starts_once_and_gets_two_independent_branches(self):
         self.assert_complete(self.control("run", "--steps", "32"))
+
+    def test_effort_change_before_checkout_retires_send_even_after_restoration(self):
+        self.changed_effort = True
+        self.control("run", "--steps", "24")
+        row = self.control("audit")["rows"][-1]
+        self.assertEqual((row["id"], row["state"]), ("work-2-1", "refused"))
+        self.assertNotIn(row["request"], self.tickets)
+        self.changed_effort = False
+        self.control("run", "--steps", "4")
+        self.assertEqual(self.control("audit")["rows"][-1], row)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(len(self.branches("status")["switches"]), 1)
+        self.assertEqual(ref(self.worker, "symbolic-ref", "HEAD"), START + "-task-1")
 
     def assert_waiting(self):
         row = self.control("audit")["rows"][-1]

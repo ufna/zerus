@@ -206,7 +206,7 @@ def execute(args):
         expected = control.read(configure.BASE.with_name("lead.py"), configure.MAX_SIZE, public=True)
         require(program == expected and digest(expected) == sha, "wrong_program")
         if args.action == "enroll":
-            host.enroll()
+            control.enroll(host)
             return control.status(host)
         return run(host, args)
 

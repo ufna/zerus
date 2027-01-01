@@ -67,7 +67,8 @@ outside the worktree root. Keep the spec unchanged, including whitespace.
   raw tracked regular files are copied. Source edits and staging stay intact.
 * Use four slots with the stock file or 3–16 with a [generated program](roster.md).
   Order them Lead, workers, Reviewer. Use one local owner and fresh sessions.
-  Each slot requires `agent` and may pin `model` and `account`. A worker in a
+  Each slot requires `agent` and may pin `model` and `account`. With
+  both set, a slot can also pin [effort](control.md). A worker in a
   new worktree can name one distinct `task` number (1–64) to label its branch.
 * Set a future Unix expiry within 24 hours and a limit of 1–128 starts
   and sends combined. Optional `per_hour` may further restrict that limit.

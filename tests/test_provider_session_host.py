@@ -34,7 +34,14 @@ def session_start():
     if reported.exists():
         event("SessionStart", model=reported.read_text(), require_success=True)
     elif "--model" in args and not deferred_start:
-        event("SessionStart", model=args[args.index("--model") + 1], require_success=True)
+        settings = {}
+        if agent == "claude" and "--effort" in args:
+            settings["effort"] = {"level": args[args.index("--effort") + 1]}
+        if agent == "codex":
+            for arg in args:
+                if arg.startswith("model_reasoning_effort="):
+                    settings["reasoning_effort"] = json.loads(arg.split("=", 1)[1])
+        event("SessionStart", model=args[args.index("--model") + 1], require_success=True, **settings)
     else:
         event("SessionStart", require_success=deferred_start)
 
@@ -72,9 +79,16 @@ PROBE = r'''
     if not pending and line == b"f" and agent == "codex":
         prompt()
         continue
-    if not pending and line == b"m" and agent == "claude" and "--model" in args:
+    if not pending and line in (b"m", b"e") and agent == "claude" and "--model" in args:
         model = args[args.index("--model") + 1]
-        event("PostModelSwitch", from_model=model, to_model="claude-other", source="auto", require_success=True)
+        if line == b"e":
+            # The last assistant turn predates a same-model switch. Without
+            # an effort timestamp, inspect can keep reporting the old level.
+            with (home / "history" / (sid + ".jsonl")).open("a") as transcript:
+                transcript.write(json.dumps(dict(type="assistant", sessionId=sid, requestedModel=model,
+                                                 effort="high", message=dict(model=model, content=[]))) + "\n")
+        change = dict(to_model="claude-other") if line == b"m" else dict(to_model=model, effort={"level": "low"})
+        event("PostModelSwitch", from_model=model, source="auto", require_success=True, **change)
         prompt()
         continue
     # A single typed character can win the race with a guarded send.
@@ -188,6 +202,11 @@ class SessionHost(unittest.TestCase):
         startup = 'event("SessionStart")\n' + loop
         self.assertIn(startup, test_pause.AGENT)
         agent = test_pause.AGENT.replace(startup, TERMINAL + loop, 1)
+        # test_pause normally replaces history on every hook. Preserve the
+        # earlier assistant turn when changing effort without changing model.
+        reset = '    path.write_text(json.dumps({"session_id": sid})'
+        self.assertEqual(agent.count(reset), 1)
+        agent = agent.replace(reset, '    if kind != "PostModelSwitch":\n    ' + reset)
         with patch.object(test_pause, "AGENT", agent), patch.object(native, "PROBE", PROBE):
             fixture.setUp()
         self.addCleanup(fixture.tearDown)
@@ -232,6 +251,12 @@ class SessionHost(unittest.TestCase):
                 op = "start" if "start" in argv else "send"
                 self.assertEqual(argv[1:], ["extension", "provider", op, "--json"])
                 action = json.loads(stdin)
+                slot = host.targets[action["target"]]["slots"][action["slot"]]
+                for setting in ("model", "effort"):
+                    if setting in slot:
+                        self.assertEqual(action["expected_" + setting], slot[setting])
+                    else:
+                        self.assertNotIn("expected_" + setting, action)
                 request = action["request"]
                 self.assertNotIn(request, self.admissions)
                 self.admissions[request] = (host.generation, op, action["input_sha256"])
@@ -273,13 +298,15 @@ class SessionHost(unittest.TestCase):
         self.enterContext(patch.object(Host, "_run", run))
         self.enterContext(patch.object(Host, "connect", watch))
 
-    def install(self, name, agent, source, *, per_hour=None, existing=None, model=None):
+    def install(self, name, agent, source, *, per_hour=None, existing=None, model=None, effort=None):
         root = self.fixture.root / name
         program = root.with_suffix(".py")
         program.write_text(source)
         slot = dict(agent=agent, account="native-" + agent, folder=str(self.fixture.project))
         if model is not None:
             slot["model"] = model
+        if effort is not None:
+            slot["effort"] = effort
         if existing is not None:
             slot["existing"] = existing
         review = dict(package="test." + name, project=self.project, sha256=sha256(program.read_bytes()).hexdigest(),
@@ -304,7 +331,7 @@ class SessionHost(unittest.TestCase):
         self.assertEqual((send["op"], send["id"]), ("send", "b"))
         return send
 
-    def check_model_launch(self, name, agent, model):
+    def check_model_launch(self, name, agent, model, effort=None):
         binding = self.fixture.binding(name)
         launches = (self.fixture.root / "argv.jsonl").read_text().splitlines()
         launch, = (r for r in map(json.loads, launches) if r["hgs_session_id"] == binding["session_id"])
@@ -316,20 +343,53 @@ class SessionHost(unittest.TestCase):
         self.assertEqual(args.count("--model"), int(model is not None))
         if model is not None:
             self.assertEqual(args[args.index("--model") + 1], model)
+        # Check native argument boundaries and quoting, including default omission.
+        self.assertFalse(any(arg.startswith("--effort=") for arg in args))
+        self.assertEqual(args.count("--effort"), int(effort is not None and agent == "claude"))
+        if effort is not None and agent == "claude":
+            self.assertEqual(args[args.index("--effort") + 1], effort)
+        configs = [i for i, arg in enumerate(args) if "model_reasoning_effort" in arg]
+        if effort is not None and agent == "codex":
+            index, = configs
+            self.assertEqual(args[index-1:index+1], ["-c", f'model_reasoning_effort="{effort}"'])
+        else:
+            self.assertFalse(configs)
         info = json.loads(self.fixture.hgs("inspect", name, "--summary"))
         self.assertEqual(info["account_id"], "native-" + agent)
         self.assertEqual(info["session_id"], binding["session_id"])
+        if effort is not None:
+            self.assertEqual(info["effort"], effort)
         return info["model"]
 
     def test_owner_launch_model_and_account_survive_reopen_and_explicit_results(self):
+        self.check_launch_and_reopen(effort=None)
+
+    def test_owner_launch_effort_survives_reopen_and_explicit_results(self):
+        self.check_launch_and_reopen(effort="high")
+
+    def test_owner_requires_the_approved_effort_before_spending_a_launch(self):
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol", effort="high")) as host:
+            target, = host.targets
+            action = dict(host._owner(self.machine), target=target, slot=0, input_sha256="b" * 64)
+            for fields in (dict(expected_model="gpt-6.1-sol"), dict(expected_effort="high"),
+                           dict(expected_model="gpt-6.1-sol", expected_effort="low")):
+                body = dict(action, request=native.uid(), **fields)
+                self.assertEqual(self.fixture.cli("start", body), {"status": "refused"})
+                changed = dict(body, expected_model="gpt-6.1-sol", expected_effort="high")
+                self.fixture.cli("start", changed, error="conflict")
+            self.assertFalse((self.fixture.root / "argv.jsonl").exists())
+            self.enqueue_send(host)
+            self.assertEqual(len((self.fixture.root / "argv.jsonl").read_text().splitlines()), 1)
+
+    def check_launch_and_reopen(self, effort):
         for name, agent, model, source, answer, expected in (
                 ("tally", "codex", "gpt-6.1-" + "x" * 112, TALLY, 42, {"sum": 42}),
                 ("catalog", "claude", "claude-fixture_A.2", CATALOG, 1, {"plum": "fruit"})):
             with self.subTest(agent=agent):
-                with closing(self.install(name, agent, source, model=model)) as host:
+                with closing(self.install(name, agent, source, model=model, effort=effort)) as host:
                     self.enqueue_send(host)
                     worker = host.audit()[0]["name"]
-                    self.assertEqual(self.check_model_launch(worker, agent, model), model)
+                    self.assertEqual(self.check_model_launch(worker, agent, model, effort), model)
                 with closing(self.Host(self.fixture.root / name, cli=test_pause.HGS)) as host:
                     self.pump_until(host, lambda: host.step() == expected)
                     self.wait_for_result(agent)
@@ -337,7 +397,7 @@ class SessionHost(unittest.TestCase):
                     self.assertEqual(self.fixture.cli("receipt", self.lookups[request]),
                                      dict(status="confirmed", active=True, value=answer))
                     self.assertEqual(host.audit()[-1]["delivery"], "submitted")
-                    self.assertEqual(self.check_model_launch(worker, agent, model), model)
+                    self.assertEqual(self.check_model_launch(worker, agent, model, effort), model)
                     self.assertEqual(host.step(), expected)
         self.assertEqual(len(self.sends), 2)
 
@@ -348,6 +408,21 @@ class SessionHost(unittest.TestCase):
             self.pump_until(host, lambda: host.step() == dict(phase="start", status="refused"))
             launch, = host.audit()
             self.assertEqual(self.check_model_launch(launch["name"], "codex", "approved-model"), "different-model")
+            self.assertFalse(self.lookups or self.sends)
+
+    def test_agent_argv_cannot_supply_missing_effort_evidence(self):
+        # A model-only hook reports the expected model but no effort.
+        (self.fixture.root / "reported-model").write_text("claude-approved")
+        with closing(self.install("tally", "claude", TALLY, model="claude-approved", effort="high")) as host:
+            self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+            host.pump()
+            with host.db:
+                host.db.execute("UPDATE effects SET stamp=stamp-60 WHERE op='start'")
+            self.pump_until(host, lambda: host.step() == dict(phase="start", status="refused"))
+            launch, = host.audit()
+            observed = json.loads(self.fixture.hgs("inspect", launch["name"], "--summary"))
+            self.assertEqual(observed["model"], "claude-approved")
+            self.assertFalse(observed.get("effort"))
             self.assertFalse(self.lookups or self.sends)
 
     def switch_claude_model(self, name):
@@ -392,11 +467,30 @@ class SessionHost(unittest.TestCase):
         with closing(self.install("tally", "claude", TALLY, model="claude-approved")) as host:
             self.check_model_switch_after_ticket(host, "claude", self.switch_claude_model)
 
+    def switch_claude_effort(self, name):
+        self.fixture.t("send-keys", "-t", "=" + name + ":", "-l", "e")
+        self.fixture.wait(lambda: self.fixture.binding(name).get("effort") == "low")
+        observed = json.loads(self.fixture.hgs("inspect", name, "--summary"))
+        self.assertEqual((observed["model"], observed["effort"]), ("claude-approved", "low"))
+
+    def test_changed_effort_declines_work_before_requesting_a_ticket(self):
+        with closing(self.install("tally", "claude", TALLY, model="claude-approved", effort="high")) as host:
+            job = self.enqueue_send(host)
+            self.switch_claude_effort(host.audit()[0]["name"])
+            host.pump()
+            self.assertEqual(host.connect(host.generation)(dict(op="receipt", request=job)),
+                             dict(status="refused", reason="stale"))
+            self.assertFalse(self.lookups or self.sends)
+
+    def test_owner_rechecks_claude_effort_if_it_changes_after_the_ticket(self):
+        with closing(self.install("tally", "claude", TALLY, model="claude-approved", effort="high")) as host:
+            self.check_model_switch_after_ticket(host, "claude", self.switch_claude_effort)
+
     def codex_footer(self):
         catalog = self.fixture.root / ".codex"
         catalog.mkdir(exist_ok=True)
-        models = [dict(slug=label.lower(), display_name=label, supported_reasoning_levels=[dict(effort=effort)])
-                  for label, effort in (("GPT-6.1-Sol", "high"), ("GPT-6.1-Astra", "low"))]
+        models = [dict(slug=label.lower(), display_name=label, supported_reasoning_levels=[
+            dict(effort="high"), dict(effort="low")]) for label in ("GPT-6.1-Sol", "GPT-6.1-Astra")]
         (catalog / "models_cache.json").write_text(json.dumps(dict(models=models)))
         (self.fixture.root / "model-footer").write_text("GPT-6.1-Sol high")
 
@@ -407,14 +501,21 @@ class SessionHost(unittest.TestCase):
                           == "gpt-6.1-astra")
 
     def test_first_codex_job_uses_observed_model_before_session_start(self):
+        self.check_deferred_codex(effort=None)
+
+    def test_first_codex_job_uses_observed_effort_before_session_start(self):
+        self.check_deferred_codex(effort="high")
+
+    def check_deferred_codex(self, effort):
         (self.fixture.root / "deferred-start").touch()
         self.codex_footer()
-        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol")) as host:
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol", effort=effort)) as host:
             job = self.enqueue_send(host)
             name = host.audit()[0]["name"]
             original = self.fixture.binding(name)
             self.assertFalse(original.get("conversation_id") or original.get("model"))
-            self.assertEqual(self.check_model_launch(name, "codex", "gpt-6.1-sol"), "gpt-6.1-sol")
+            self.assertFalse(original.get("effort"))
+            self.assertEqual(self.check_model_launch(name, "codex", "gpt-6.1-sol", effort), "gpt-6.1-sol")
             self.pump_until(host, lambda: host.step() == {"sum": 42})
             self.wait_for_result("codex")
             (_, request, _), = self.sends
@@ -432,6 +533,24 @@ class SessionHost(unittest.TestCase):
             self.pump_until(host, lambda: port(query) == dict(status="confirmed", result=1))
             self.wait_for_result("codex", count=2)
             self.assertEqual(len(self.sends), 2)
+
+    def switch_codex_effort(self, name):
+        (self.fixture.root / "model-footer").write_text("GPT-6.1-Sol low")
+        self.fixture.t("send-keys", "-t", "=" + name + ":", "-l", "f")
+        self.fixture.wait(lambda: json.loads(self.fixture.hgs("inspect", name, "--summary")).get("effort") == "low")
+        self.assertEqual(json.loads(self.fixture.hgs("inspect", name, "--summary"))["model"], "gpt-6.1-sol")
+
+    def test_owner_rechecks_codex_effort_when_the_footer_changes_after_the_ticket(self):
+        self.codex_footer()
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol", effort="high")) as host:
+            self.check_model_switch_after_ticket(host, "codex", self.switch_codex_effort)
+            self.assertEqual(self.fixture.binding(host.audit()[0]["name"])["effort"], "high")
+
+    def test_first_codex_job_refuses_changed_footer_effort_after_ticket(self):
+        (self.fixture.root / "deferred-start").touch()
+        self.codex_footer()
+        with closing(self.install("tally", "codex", TALLY, model="gpt-6.1-sol", effort="high")) as host:
+            self.check_model_switch_after_ticket(host, "codex", self.switch_codex_effort)
 
     def test_missing_codex_model_waits_but_no_input_can_bootstrap_it(self):
         (self.fixture.root / "deferred-start").touch()
