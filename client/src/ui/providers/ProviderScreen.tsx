@@ -1,7 +1,7 @@
 import { clearProviderFocus, focusedProvider } from "../../extensions/providerSessionGroups";
 import { For, Show, batch, createEffect, createMemo, createSignal } from "solid-js";
 import {
-  activeProvider, initialProvider, localProviders, providerSelection, sameInstallation,
+  activeProvider, initialProvider, localProviders, providerSelection, resultNoteNotice, sameInstallation,
 } from "../../extensions/providerWorkspace";
 import { tr } from "../../i18n";
 import { selected } from "../../store/ui";
@@ -54,6 +54,7 @@ function Providers(props: { session?: string }) {
           : activeProvider(provider())?.session
             ? tr("This provider can direct agents with your account permissions. Disable it in Extensions to end access.")
             : tr("This provider can use its own files and what you enter here. It cannot read your conversations or use the network.")}</p>
+        <Show when={activeProvider(provider())?.session?.resultTextBytes}>{bytes => <p>{resultNoteNotice(bytes())}</p>}</Show>
       </header>
       <div class="provider-picker" role="group" aria-label={tr("Provider")}>
         <For each={localProviders()}>{id =>

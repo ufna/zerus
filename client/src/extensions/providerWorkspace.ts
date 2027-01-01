@@ -46,8 +46,13 @@ async function discover() {
   if (!installed()) setNames(discovered);
 }
 
+export function resultNoteNotice(bytes: number) {
+  return tr("Agents can include a short note (up to %1 bytes) with a result. This provider can save these notes and forward them to other agents without asking again.", bytes);
+}
+
 export function sameInstallation(a?: InstalledProvider, b?: InstalledProvider) {
-  return a?.id === b?.id && a?.generation === b?.generation && a?.digest === b?.digest;
+  return a?.id === b?.id && a?.generation === b?.generation && a?.digest === b?.digest &&
+    a?.session?.resultTextBytes === b?.session?.resultTextBytes;
 }
 
 // The native registry supersedes even a late startup response. An external

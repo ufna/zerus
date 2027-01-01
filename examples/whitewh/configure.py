@@ -217,7 +217,7 @@ def main():
     parser.add_argument("--cutover", help="Reviewed scopeSha256 from continuity.py")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--findings", action="store_true",
-                        help="Source operator only. Accept up to 384 bytes of check feedback per reply.")
+                        help="Accept up to 384 bytes of check feedback per reply.")
     parser.add_argument("--expect", help="Reviewed sha256, required when writing a new file")
     args = parser.parse_args()
     try:

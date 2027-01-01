@@ -6,6 +6,16 @@ Choose whether to share this information **when you create the team**.
 
 ## Review the scope
 
+In the [new team wizard](new-team.md#optional-review-notes) open Review and select
+**Allow review notes**. Download the provider and check its digest. Install
+the file in Extensions. Check the note disclosure, accounts, folders and
+other limits in the native confirmation before enabling the team. The
+choice is off by default. Saving or importing a plan does not grant it.
+The [source operator](control.md) remains available for measured builds
+and other steps that need a separate operator.
+
+## Generate the same file from the command line
+
 Run these commands from the kit root on Linux. Use a new private directory
 for the program, outside any session folder. The first command only previews
 the program. Review the draft, operation count and `resultTextBytes: 384`.

@@ -295,6 +295,7 @@ pub(super) fn verify(plan: &[Target], live: impl Fn(&str) -> Option<MachineMeta>
 pub(super) fn confirmed_scope(
     plan: &[Target],
     local: Option<&Value>,
+    notice: Option<&str>,
 ) -> Result<(Value, Vec<String>)> {
     if !(1..=MAX_TARGETS).contains(&plan.len()) {
         return Err("invalid");
@@ -307,7 +308,7 @@ pub(super) fn confirmed_scope(
         let start = targets.len();
         let mut end = plan.len().min(start + REVIEW_ROWS);
         loop {
-            let page = review_page(&plan[start..end], local, &mut targets)?;
+            let page = with_notice(review_page(&plan[start..end], local, &mut targets)?, notice);
             if end == start + 1 || page.chars().count() <= REVIEW_CHARS {
                 pages.push(page);
                 break;
@@ -434,7 +435,7 @@ mod tests {
         let target = json!({"agent":"codex","computer":"","selected":selected});
         let mut plan = parse(&json!([target])).unwrap();
         assert!(!plan[0].local());
-        assert!(confirmed_scope(&plan, None).is_err());
+        assert!(confirmed_scope(&plan, None, None).is_err());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap();
         let row = zerus_client_core::ViewRow {
@@ -461,7 +462,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(held.len(), 1);
-        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
         assert_eq!(pages.len(), 1);
         let message = &pages[0];
         assert_eq!(scope["targets"][0]["selected"]["name"], row.name);
@@ -500,7 +501,7 @@ mod tests {
             json!({"agent":"codex","computer":"studio","machine":OTHER,"selected":selected});
         let mut plan = parse(&json!([remote])).unwrap();
         bind(&mut plan, |_, _| Some(row.clone()), &mut Vec::new()).unwrap();
-        let entry = &confirmed_scope(&plan, None).unwrap().0["targets"][0];
+        let entry = &confirmed_scope(&plan, None, None).unwrap().0["targets"][0];
         assert_eq!(entry["machine"], OTHER);
         assert_eq!(entry["folder"], row.cwd);
         assert!(entry.get("inode").is_none() && entry.get("model").is_none());
@@ -538,7 +539,7 @@ mod tests {
         let mut first = remote();
         first["account"] = json!("reviewer-1");
         let plan = parse(&json!([first, remote()])).unwrap();
-        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
         let message = &pages[0];
         assert_eq!(scope["targets"][0], first);
         assert_eq!(scope["targets"][1], remote());
@@ -657,7 +658,7 @@ mod tests {
         assert_eq!(super::super::super::validate(&request), Ok("enable"));
         let plan = parse(&rows).unwrap();
         let pin = json!({"folder":"/local","device":"7","inode":"22"});
-        let (scope, pages) = confirmed_scope(&plan, Some(&pin)).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, Some(&pin), None).unwrap();
         assert_eq!(
             scope["targets"][0],
             json!({"agent":"codex","computer":"","folder":"/local",
@@ -771,7 +772,7 @@ mod tests {
         let mut plan = parse(&json!([own, remote(), local(), peer, own])).unwrap();
         let mut held = Vec::new();
         let (shared, _file) = folder(root.clone()).unwrap();
-        assert!(confirmed_scope(&plan, Some(&shared)).is_err());
+        assert!(confirmed_scope(&plan, Some(&shared), None).is_err());
         assert!(pick_individual(
             &mut plan,
             |number| {
@@ -785,7 +786,7 @@ mod tests {
         )
         .unwrap());
         assert_eq!(held.len(), 2);
-        let (scope, pages) = confirmed_scope(&plan, Some(&shared)).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, Some(&shared), None).unwrap();
         assert_eq!(pages.len(), 2);
         let targets = &scope["targets"];
         assert_eq!(targets[1], remote());
@@ -830,7 +831,7 @@ mod tests {
         let mut plan = parse(&json!([local])).unwrap();
         assert!(!plan[0].shared_local());
         assert!(!pick_individual(&mut plan, |_| Ok(None), &mut Vec::new()).unwrap());
-        assert!(confirmed_scope(&plan, Some(&json!({"folder":"/wrong"}))).is_err());
+        assert!(confirmed_scope(&plan, Some(&json!({"folder":"/wrong"})), None).is_err());
         local["selected"] =
             json!({"session_id":NODE,"run_id":OTHER,"conversation_id":NODE,"launch_id":OTHER});
         assert!(parse(&json!([local])).is_err());
@@ -850,7 +851,7 @@ mod tests {
             })
             .collect();
         let plan = parse(&json!(rows)).unwrap();
-        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
         assert_eq!(scope["targets"], json!(rows));
         assert_eq!(pages.len(), rows.len());
         for (i, page) in pages.iter().enumerate() {
@@ -871,7 +872,7 @@ mod tests {
             rows.push(slot);
         }
         let plan = parse(&json!(rows)).unwrap();
-        let (scope, pages) = confirmed_scope(&plan, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
         assert_eq!(scope["targets"], json!(rows));
         assert_eq!(pages.len(), 4);
         for i in 0..16 {
@@ -881,6 +882,13 @@ mod tests {
                 i % 4
             )));
         }
+        let notice = "Note".repeat(90);
+        let (ack, pages) = confirmed_scope(&plan, None, Some(&notice)).unwrap();
+        assert_eq!(ack, scope);
+        assert!(pages.iter().all(|text| text.starts_with(&notice)));
+        assert!(pages
+            .iter()
+            .all(|text| text.chars().count() <= REVIEW_CHARS));
         rows[0] = local();
         assert!(parse(&json!(rows)).is_err());
     }
@@ -888,9 +896,9 @@ mod tests {
     #[test]
     fn exact_order_is_both_shown_and_granted_with_native_local_pin() {
         let plan = parse(&json!([remote(), local(), remote()])).unwrap();
-        assert!(confirmed_scope(&plan, None).is_err());
+        assert!(confirmed_scope(&plan, None, None).is_err());
         let local = json!({"folder":"/local","device":"7","inode":"22"});
-        let (scope, pages) = confirmed_scope(&plan, Some(&local)).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, Some(&local), None).unwrap();
         let msg = &pages[0];
         assert_eq!(scope["targets"][0], remote());
         assert_eq!(
@@ -905,7 +913,7 @@ mod tests {
         assert!(msg.contains("/local") && msg.contains("/Users/example/demo room"));
         let only_remote = parse(&json!([remote()])).unwrap();
         assert_eq!(
-            confirmed_scope(&only_remote, None).unwrap().0,
+            confirmed_scope(&only_remote, None, None).unwrap().0,
             json!({"targets":[remote()]})
         );
     }

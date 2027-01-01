@@ -5,23 +5,31 @@ function extendedMessages(plan) {
     Object.hasOwn(job, "details") || encoder.encode(job.text + job.criteria).length > 108));
 }
 
-// Keep the manifest, slot count and inert plan byte-identical to configure.py.
-function makeTeamProgram(plan) {
+// The operator's choice is separate from the inert plan, even on import.
+function makeTeamProgram(plan, findings = false) {
+  if (typeof findings !== "boolean") throw new Error("findings");
   const slots = plan.members.length;
   if (!Number.isInteger(slots) || slots < 3 || slots > 16) throw new Error("slots");
-  const source = new TextDecoder("utf-8", {fatal:true}).decode(
+  let source = new TextDecoder("utf-8", {fatal:true}).decode(
     Uint8Array.from(atob("__WHITEWH_SOURCE__"), c => c.charCodeAt(0)));
   const sorted = (_, v) => v && typeof v === "object" && !Array.isArray(v)
     ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]])) : v;
   const ascii = JSON.stringify(plan, sorted).replace(/[\x7f-\uffff]/g,
     c => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
-  // Replacement callbacks keep literal $&, $' and $-backtick in task text.
-  const extra = extendedMessages(plan) ? ',"maxTextBytes":"1024"' : "";
-  const program = source.replace('"targets":"4"', () => '"targets":"' + slots + '"' + extra)
-    .replace("\nTARGET_COUNT = 4\n", () => "\nTARGET_COUNT = " + slots + "\n")
-    .replace("\nPLAN = None\n", () => "\nPLAN = json.loads(" + JSON.stringify(ascii) + ")\n");
-  if (!program.includes("\nPLAN = json.loads(")) throw new Error("template");
-  const bytes = new TextEncoder().encode(program);
+  // Match configure.py exactly. A callback preserves literal $&, $' and $-backtick.
+  function replace(marker, value) {
+    if (source.split(marker).length !== 2) throw new Error("template");
+    source = source.replace(marker, () => value);
+  }
+  let extra = findings || extendedMessages(plan) ? ',"maxTextBytes":"1024"' : "";
+  if (findings) {
+    extra += ',"resultTextBytes":"384"';
+    replace("\nRESULT_TEXT_BYTES = 0\n", "\nRESULT_TEXT_BYTES = 384\n");
+  }
+  replace('"targets":"4"', '"targets":"' + slots + '"' + extra);
+  replace("\nTARGET_COUNT = 4\n", "\nTARGET_COUNT = " + slots + "\n");
+  replace("\nPLAN = None\n", "\nPLAN = json.loads(" + JSON.stringify(ascii) + ")\n");
+  const bytes = new TextEncoder().encode(source);
   if (bytes.length > 524288) throw new Error("program");
   return bytes;
 }

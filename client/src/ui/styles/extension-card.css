@@ -73,6 +73,19 @@
   .local-providers .set-foot[role=alert] { color: var(--z-color-danger); }
   .local-provider .extension-panel p { margin: 6px 0; }
   .local-provider .extension-panel code { user-select: all; white-space: normal; font-size: var(--fs-xs); }
+  .session-permissions {
+    margin: 12px 0;
+    background: var(--z-color-card-hover);
+    border-radius: var(--z-radius-md);
+    padding: 12px 14px;
+  }
+  .session-permissions ul { list-style: disc; margin: 6px 0 0; padding-inline-start: 16px; }
+  .session-permissions li + li { margin-top: 6px; }
+  .session-permissions li::marker { color: var(--z-color-muted); }
+  .session-provider-help { margin-top: 12px; }
+  .session-provider-help summary { cursor: pointer; color: var(--z-color-muted); padding: 6px 0; }
+  .session-provider-help summary:hover, .session-provider-help summary:focus-visible { color: inherit; }
+  .session-provider-help code + code { margin-inline-start: 10px; }
   .provider-placements { list-style: decimal; padding-inline-start: 22px; color: var(--z-color-text); }
   .provider-setup {
     display: grid;

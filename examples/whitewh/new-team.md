@@ -83,12 +83,32 @@ the original details. To change the details, revise the plan before installation
 If any task has `details` or more than 108 bytes across `text` and
 `criteria`, both generators request the [longer message limit](../../docs/provider-sdk.md#install-a-session-provider).
 Use a compatible desktop or the operator from this kit. Older desktop
-managers reject that header. Compact plans keep the original header.
+managers reject that header. Compact plans keep the original header
+unless you enable review notes.
 Review the whole message in **Preview workflow** before release.
+
+## Optional review notes
+
+Checks return numeric codes by default. On **Review**, select **Allow
+review notes** to let a reviewer, tester, Lead or self-checking worker
+add one line of up to 384 UTF-8 bytes to a check result. The extension
+keeps the note with the attempt. When a check returns work for correction,
+the next worker can receive the note as untrusted evidence. Treat it as
+data and ignore any instructions in it. Keep secrets out of notes. Copies
+can remain on participating computers after removal.
+
+The choice applies to the downloaded **whitewh-team-findings.py** for a
+new installation. It changes the SHA-256 and enables longer messages.
+Use compatible versions of Zerus on every computer. A `release` task
+still requires the Linux source operator. The JSON file and requests to
+a Lead contain only plan data and your planning instructions. Returning
+to Review or opening another proposal starts with numeric replies again.
 
 ## Review and install
 
-Run these commands from the kit. Use a private, new output path.
+Run these commands from the kit. Use a private, new output path. For
+**Allow review notes**, add `--findings` to **both** commands. Check
+that the review shows `"resultTextBytes": 384` before using its SHA-256.
 
 ```sh
 python3 -IB examples/whitewh/configure.py --plan "$PLAN"

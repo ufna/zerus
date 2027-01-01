@@ -380,6 +380,12 @@ class WhiteWh(workflow.Workflow):
         self.check_effects(history)
 
     def test_desktop_imports_the_reviewed_plan_before_session_access(self):
+        self.reviewed_import(findings=False)
+
+    def test_desktop_requires_exact_notice_for_a_team_with_findings(self):
+        self.reviewed_import(findings=True)
+
+    def reviewed_import(self, *, findings):
         with patch.object(sys, "path", [str(workflow.test_pause.REPO), str(SOURCE.parent), *sys.path]):
             from scripts.extensions.provider_lab import session_desktop
             import configure
@@ -395,15 +401,25 @@ class WhiteWh(workflow.Workflow):
                             dict(text="Read the first chapter", criteria="Explain the result",
                                  details="Проверьте все условия. " + "abc" * 130,
                                  minutes=6, owner=2, pipeline="docs", deps=[])])])
-        code = configure.render(3, plan=plan)
+        code = configure.render(3, plan=plan, findings=findings)
         ready, = dispatch("add", source=code.decode())["providers"]
         self.assertEqual(ready["digest"], sha256(code).hexdigest())
         self.assertEqual(self.owner.cli("access", {})["entries"], [])
         info = folder.stat()
         targets = [dict(computer="", agent="codex", folder=str(folder), device=str(info.st_dev),
                         inode=str(info.st_ino)) for _ in plan["members"]]
-        enabled, = dispatch("enable", id=PACKAGE, generation=ready["generation"], digest=ready["digest"],
-                            scope=dict(targets=targets))["providers"]
+        approval = dict(id=PACKAGE, generation=ready["generation"], digest=ready["digest"],
+                        scope=dict(targets=targets))
+        if findings:
+            self.assertEqual(ready["session"]["resultTextBytes"], 384)
+            with self.assertRaises(session_desktop.Failure):
+                dispatch("enable", **approval)
+            self.assertEqual(self.owner.cli("access", {})["entries"], [])
+            approval["resultTextBytes"] = "384"
+        else:
+            self.assertNotIn("resultTextBytes", ready["session"])
+        enabled, = dispatch("enable", **approval)["providers"]
+        self.assertEqual(enabled["session"].get("resultTextBytes"), 384 if findings else None)
         pin = dict(id=PACKAGE, generation=enabled["generation"])
         for _ in range(2):
             self.assertTrue(dispatch("tick", **pin)["idle"])

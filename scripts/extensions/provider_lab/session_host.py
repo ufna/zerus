@@ -68,6 +68,16 @@ RESULT_TEXT_BYTES = 384
 SESSION_ENVELOPES = ("session.owner/1", "session.owner/1+result-text/1")
 
 
+def _session_limits(record):
+    """Validate the entire session manifest for desktop and source approvals."""
+    reply_limit = 0
+    if "resultTextBytes" in record:
+        record = record.copy()
+        desktop._check(record.pop("resultTextBytes") == str(RESULT_TEXT_BYTES))
+        reply_limit = RESULT_TEXT_BYTES
+    return desktop.session_text_bytes(record), reply_limit
+
+
 def _result_text(value):
     return (type(value) is str and value.isprintable() and value.strip() == value
             and 0 < len(value.encode()) <= RESULT_TEXT_BYTES)
@@ -361,12 +371,15 @@ class Host(_OwnerCLI):
             return 256, 0
         try:
             record = desktop._header(program.partition(b"\n")[0].decode())
-            if "resultTextBytes" in record:
-                _check(record.pop("resultTextBytes") == str(RESULT_TEXT_BYTES), "invalid result text limit")
-                return desktop.session_text_bytes(record), RESULT_TEXT_BYTES
-            return (desktop.session_text_bytes(record) if "maxTextBytes" in record else 256), 0
+            if "resultTextBytes" in record or "maxTextBytes" in record:
+                return _session_limits(record)
+            return 256, 0
         except (desktop.Failure, UnicodeError) as error:
             raise ValueError("invalid session header") from error
+
+    @classmethod
+    def session_envelope(cls, program):
+        return SESSION_ENVELOPES[1 if cls.message_limits(program)[1] else 0]
 
     @classmethod
     def text_bytes(cls, program):
@@ -383,7 +396,7 @@ class Host(_OwnerCLI):
                and _hash(code) == review["sha256"], "unapproved program")
         # A previous operator would otherwise register queued sends with
         # numeric tickets, permanently changing the intended reply format.
-        envelope = SESSION_ENVELOPES[1 if cls.message_limits(code)[1] else 0]
+        envelope = cls.session_envelope(code)
         generation = _uuid()
         approvals = [(m, alias, _approval(review, targets, generation, m)) for m, alias in owners.items()]
         root.mkdir(mode=0o700)
