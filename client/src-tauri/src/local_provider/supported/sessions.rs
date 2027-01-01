@@ -9,6 +9,22 @@ use zerus_client_core::{ComputerId, MachineMeta};
 mod targets;
 
 const MAX_TARGETS: usize = 16;
+const RESULT_TEXT_BYTES: u64 = 384;
+
+// Only the inventory for the pinned program can request this disclosure.
+// The renderer supplies neither the limit nor its acknowledgement.
+fn result_notice(session: &Value) -> Result<Option<String>> {
+    let Some(value) = session.get("resultTextBytes") else {
+        return Ok(None);
+    };
+    if value.as_u64() != Some(RESULT_TEXT_BYTES) {
+        return Err("invalid");
+    }
+    Ok(Some(render(&text!(
+        "Agents can include a short note (up to %1 bytes) with a result. This provider can save these notes and forward them to other agents without asking again.",
+        RESULT_TEXT_BYTES.to_string()
+    ))))
+}
 
 pub(super) fn valid_selection(value: &Value) -> bool {
     targets::parse(value).is_ok()
@@ -62,6 +78,11 @@ pub(super) fn review(
             .row_for_session(alias, session)
     };
     let mut selection = None;
+    let notice = if remove {
+        None
+    } else {
+        result_notice(session)?
+    };
     let (title, pages, accept) = if remove {
         if !matches!(session["phase"].as_str(), Some("ready" | "ended")) {
             return Err("stale");
@@ -132,7 +153,7 @@ pub(super) fn review(
             if !targets::pick_individual(plan, pick, &mut held)? {
                 return Ok(None);
             }
-            targets::confirmed_scope(plan, local.as_ref())?
+            targets::confirmed_scope(plan, local.as_ref(), notice.as_deref())?
         } else {
             let scope = local.ok_or("invalid")?;
             let line = render(&text!("New local Codex sessions"));
@@ -142,7 +163,7 @@ pub(super) fn review(
                 "{line} — {count}\n{}\n\n{risk}\n\n{limit}",
                 scope["folder"].as_str().ok_or("invalid")?
             );
-            (scope, vec![message])
+            (scope, vec![with_notice(message, notice.as_deref())])
         };
         request["scope"] = scope;
         (
@@ -190,7 +211,44 @@ pub(super) fn review(
         targets::verify(plan, |alias| live_peer(app, alias))?;
         targets::bind(plan, lookup, &mut Vec::new())?;
     }
+    if notice.is_some() {
+        request["resultTextBytes"] = json!(RESULT_TEXT_BYTES.to_string());
+    }
     Ok(Some((request, held)))
+}
+
+fn with_notice(message: String, notice: Option<&str>) -> String {
+    match notice {
+        Some(text) => format!("{text}\n\n{message}"),
+        None => message,
+    }
+}
+
+#[test]
+fn notes_are_opt_in_by_exact_native_limit_only() {
+    assert_eq!(result_notice(&json!({"targets": 3})), Ok(None));
+    for bad in [
+        json!("384"),
+        json!(null),
+        json!(false),
+        json!(0),
+        json!(384.0),
+        json!(385),
+    ] {
+        assert_eq!(
+            result_notice(&json!({"resultTextBytes": bad})),
+            Err("invalid")
+        );
+    }
+    let notice = result_notice(&json!({"resultTextBytes":384}))
+        .unwrap()
+        .unwrap();
+    assert!(notice.contains("384") && !notice.contains("%1"));
+    assert_eq!(with_notice("Folder".into(), None), "Folder");
+    assert_eq!(
+        with_notice("Folder".into(), Some(&notice)),
+        format!("{notice}\n\nFolder")
+    );
 }
 
 #[test]

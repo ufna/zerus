@@ -3,7 +3,7 @@ import { extensionsPaused } from "../../../extensions/diagnostics";
 import {
   canRemoveProvider, providerAction, providerLimit, providerRegistry, type InstalledProvider, type ProviderIssue,
 } from "../../../extensions/localProviders";
-import { openInstalledProvider } from "../../../extensions/providerWorkspace";
+import { openInstalledProvider, resultNoteNotice } from "../../../extensions/providerWorkspace";
 import { tr, trNoop, uiLanguage } from "../../../i18n";
 import { Icon } from "../../lib/icons";
 import { ExtensionCard } from "./ExtensionCard";
@@ -31,7 +31,7 @@ function providerError(reason: ProviderIssue) {
     case "invalid": return tr("Choose a valid Zerus provider file (.py).");
     case "destination": return tr("Check the selected computers, folders and sessions. Choose another session if its agent has restarted.");
     case "enrolling": return tr("Setup stopped before all computers confirmed access. Check their SSH connections and Zerus versions, then select Finish disabling.");
-    case "settings_unsupported": return tr("A selected computer cannot verify the model or effort. Select Finish disabling, then update Zerus on that computer or use account defaults.");
+    case "settings_unsupported": return tr("A selected computer does not support one of the requested settings for models, effort or result notes. Select Finish disabling, then update Zerus on that computer.");
     case "closing": return tr("New work has stopped. Reconnect any offline computers and select Finish disabling to close access everywhere.");
     case "recovered": return tr("The change could not be confirmed directly. Check the refreshed access status before continuing.");
     case "duplicate": return tr("A provider with this ID is already installed.");
@@ -105,9 +105,10 @@ export function LocalProviders(props: {
       const cannotEnable = () => !!pending() || !inventory()?.available || extensionsPaused();
       createEffect(() => { if (props.selected !== key) setEditing(false); });
       return <ExtensionCard kind="local-provider" id={item.id} title={item.name}
-        location={session ? "provider.session/1" : "provider.view/1"}
+        location={session ? undefined : "provider.view/1"}
         icon={<Icon name="layers" size={18} />}
-        summary={session ? tr("Agent sessions (%1)", session.targets) : <bdi dir="ltr">{item.id}</bdi>}
+        summary={session?.resultTextBytes ? tr("Agent sessions (%1) with result notes", session.targets)
+          : session ? tr("Agent sessions (%1)", session.targets) : <bdi dir="ltr">{item.id}</bdi>}
         status={providerStatus(item)}
         tone={active() || session?.phase === "active" ? "active" :
           action === "disable" || session?.phase === "unavailable" ? "neutral" : "muted"}
@@ -129,7 +130,6 @@ export function LocalProviders(props: {
           <p>{tr("This provider can use its own files and what you enter here. It cannot read your conversations or use the network.")}</p>
           <p>{tr("Disabling keeps this provider’s private data. Removing it deletes that data.")}</p>
         </>}>{access => <>
-          <p><code dir="ltr">{item.id}</code></p>
           <Show when={access().phase === "unavailable"}>
             <p role="alert">{tr("Zerus cannot read the operation log. The provider may still have access.")}</p>
             <AccessHelp />
@@ -138,9 +138,14 @@ export function LocalProviders(props: {
           <Show when={!access().placements && access().expires}>
             <p>{tr("All sessions use Codex on this computer.")}</p>
           </Show>
-          <p>{tr("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders.")}</p>
-          <p>{tr("Automatic account selection uses each computer’s settings and priorities at launch.")}</p>
-          <p>{tr("One approval covers up to 128 starts and messages combined over 24 hours.")}</p>
+          <div class="session-permissions">
+            <strong>{tr("Permissions")}</strong>
+            <ul>
+              <li>{tr("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders.")}</li>
+              <Show when={access().resultTextBytes}>{bytes => <li>{resultNoteNotice(bytes())}</li>}</Show>
+              <li>{tr("One approval covers up to 128 starts and messages combined over 24 hours.")}</li>
+            </ul>
+          </div>
           <Show when={access().phase === "ready"}>
             <Show when={editing()} fallback={<>
               <p>{tr("By default, all sessions use Codex on this computer.")}</p>
@@ -153,16 +158,22 @@ export function LocalProviders(props: {
           <Show when={access().phase === "active" && access().expires}>{stamp =>
             <p>{tr("Expires %1", new Date(stamp() * 1000).toLocaleString(uiLanguage()))}</p>
           }</Show>
-          <p>{tr("Disabling stops new work. Existing sessions stay open. Removing the provider keeps session history and the operation log.")}</p>
-          <Show when={access().phase === "ready" || access().placements?.some(row => !!row.computer)}>
-            <p>{tr("Zerus does not copy files between computers. Each folder is separate unless you share it.")}</p>
-            <p>{tr("If a computer is offline, disabling stays pending. Reconnect it and select Finish disabling.")}</p>
-          </Show>
           <Show when={access().phase === "ended"}>
             <p>{tr("To start fresh, remove this provider and add its file again.")}</p>
           </Show>
+          <details class="session-provider-help">
+            <summary>{tr("How it works")}</summary>
+            <p>{tr("Automatic account selection uses each computer’s settings and priorities at launch.")}</p>
+            <p>{tr("Disabling stops new work. Existing sessions stay open. Removing the provider keeps session history and the operation log.")}</p>
+            <Show when={access().phase === "ready" || access().placements?.some(row => !!row.computer)}>
+              <p>{tr("Zerus does not copy files between computers. Each folder is separate unless you share it.")}</p>
+              <p>{tr("If a computer is offline, disabling stays pending. Reconnect it and select Finish disabling.")}</p>
+            </Show>
+            <p><code dir="ltr">{item.id}</code> <code dir="ltr">provider.session/1</code></p>
+            <p>SHA-256 <code dir="ltr">{item.digest}</code></p>
+          </details>
         </>}</Show>
-        <p>SHA-256 <code dir="ltr">{item.digest}</code></p>
+        <Show when={!session}><p>SHA-256 <code dir="ltr">{item.digest}</code></p></Show>
         <Show when={!editing() && canRemoveProvider(item)}>
           <div class="set-actions">
             <button type="button" class="btn small" disabled={!!pending()}

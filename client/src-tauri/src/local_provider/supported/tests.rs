@@ -29,6 +29,8 @@ fn no_paths_programs_or_approval_bits_from_the_renderer() {
     assert_eq!(validate(&valid), Ok("enable"));
     assert_eq!(validate(&json!({"op":"add"})), Ok("add"));
     for forged in [
+        json!({"op":"enable","id":"example.focus-queue","generation":generation,"resultTextBytes":"384"}),
+        json!({"op":"enable","id":"example.focus-queue","generation":generation,"resultTextBytes":384}),
         json!({"op":"list","path":"/tmp/input"}),
         json!({"op":"add","source":"# choose this"}),
         json!({"op":"probe"}),
@@ -143,6 +145,11 @@ fn embedded_operator_loads_only_approved_bytes_and_fences_old_commands() {
 
 #[test]
 fn session_installation_uses_native_scope_and_the_same_private_registry() {
+    session_installation(false);
+    session_installation(true);
+}
+
+fn session_installation(notes: bool) {
     if !program_available() {
         return;
     }
@@ -151,7 +158,16 @@ fn session_installation_uses_native_scope_and_the_same_private_registry() {
     let owner = dir.path().join("fixture");
     let invoke = |req: Value| exchange_with(&root, &req, &owner);
     let source = include_str!("../../../../../examples/workroom/workroom.py");
-    let installed = invoke(json!({"op":"add","source":source})).unwrap();
+    let program = if notes {
+        source.replacen(
+            "\"targets\":\"3\"",
+            "\"targets\":\"3\",\"resultTextBytes\":\"384\"",
+            1,
+        )
+    } else {
+        source.to_owned()
+    };
+    let installed = invoke(json!({"op":"add","source":program})).unwrap();
     let row = &installed["providers"][0];
     assert_eq!(row["session"]["phase"], "ready");
     assert_eq!(row["session"]["targets"], 3);
@@ -164,6 +180,13 @@ fn session_installation_uses_native_scope_and_the_same_private_registry() {
     approve["scope"] =
         json!({"folder":selected,"device":info.dev().to_string(),"inode":info.ino().to_string()});
     approve["digest"] = row["digest"].clone();
+    if notes {
+        assert_eq!(row["session"]["resultTextBytes"], 384);
+        assert!(invoke(approve.clone()).is_err());
+        approve["resultTextBytes"] = json!("384");
+    } else {
+        assert!(row["session"].get("resultTextBytes").is_none());
+    }
     assert_eq!(validate(&approve), Err("invalid"));
     assert_eq!(
         validate(&json!({"op":"tick","id":id,"generation":row["generation"]})),
@@ -186,7 +209,7 @@ op = sys.argv[3]
 if op == 'access':
     print(json.dumps(dict(owner=machine)))
 elif op == '--describe':
-    print(json.dumps(dict(sessionAuthority=dict(api='session.owner/1'))))
+    print(json.dumps(dict(sessionAuthority=dict(api='session.owner/1',resultTextBytes=384))))
 elif op == 'authorize':
     grant = json.load(sys.stdin)
     assert len(grant['slots']) == 3 and grant['limit'] == 128
@@ -199,6 +222,10 @@ else:
 "#).unwrap();
     fs::set_permissions(&owner, fs::Permissions::from_mode(0o700)).unwrap();
     let enabled = invoke(approve).unwrap();
+    assert_eq!(
+        enabled["providers"][0]["session"].get("resultTextBytes"),
+        row["session"].get("resultTextBytes")
+    );
     let generation = &enabled["providers"][0]["generation"];
     let tick = json!({"op":"tick","id":id,"generation":generation});
     assert_eq!(invoke(tick.clone()), Ok(json!({"idle":true})));

@@ -64,6 +64,7 @@
 
   let selected = "feature", data = template(selected);
   let step = 0, group = 0, current = 0, dirty = false, pristine = true, reviewed = null;
+  let findings = false;
   const tasks = plan => plan.phases.flatMap(p => p.tasks);
   const all = () => tasks(data);
   const names = () => t(["Team", "Members", "Tasks", "Review"], ["Команда", "Участники", "Задачи", "Проверка"]);
@@ -592,7 +593,7 @@
       el(side, "p", t("Split this plan into smaller teams before installing.",
         "План превышает лимит. Разделите его между несколькими командами."), "warn");
     } else {
-      offerProgram(side, reviewed);
+      programOptions(side, reviewed);
       const list = el(side, "ol", undefined, "instructions");
       if (measured) {
         el(list, "li", t("The release pipeline requires a measured Build. Run this whole plan with the private source operator in the kit. See examples/whitewh/control.md.",
@@ -723,6 +724,9 @@
     }
   }
   function go(target) {
+    // A language redraw can keep the choice. Navigation, including opening
+    // a proposal directly in Review, always starts with numeric replies.
+    findings = false;
     const issue = issues(data).find(item => item.section < target);
     if (issue) {
       step = issue.section;
@@ -923,25 +927,57 @@
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
-  async function offerProgram(side, snapshot) {
+  function programOptions(side, snapshot) {
+    const box = el(side, "div", undefined, "findings");
+    const label = el(box, "label");
+    const check = el(label, "input");
+    check.id = "findings";
+    check.type = "checkbox";
+    check.autocomplete = "off";
+    check.checked = findings;
+    label.append(t("Allow review notes", "Разрешить замечания"));
+    el(box, "p", t(
+      "Reviewers can explain what to fix in up to 384 UTF-8 bytes. The extension can save these notes and share them with other agents. Check the advice before using it. Copies may remain after removal.",
+      "Проверяющий сможет пояснить, что исправить. На заметку отводится до 384 байт в UTF-8. Расширение может сохранить её и передать другим агентам. Проверяйте советы. Копии могут остаться после удаления модуля."
+    )).id = "sharing";
+    check.setAttribute("aria-describedby", "sharing");
+    const tip = el(box, "p", t("Each computer needs a compatible Zerus. JSON saves only the plan.",
+      "На каждом компьютере нужна совместимая версия Zerus. В JSON сохраняется только план."), "compatibility");
+    const output = el(side, "div");
+    const refresh = () => {
+      tip.hidden = !findings;
+      box.classList.toggle("enabled", findings);
+      // Remove the previous download and pin synchronously. Each digest
+      // owns a fresh container, so an older completion cannot replace it.
+      output.replaceChildren();
+      offerProgram(el(output, "div"), snapshot, findings);
+    };
+    check.onchange = () => {
+      findings = check.checked;
+      refresh();
+    };
+    refresh();
+  }
+  async function offerProgram(side, snapshot, withNotes) {
     try {
-      const program = makeTeamProgram(data);
+      const program = makeTeamProgram(data, withNotes);
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", program));
       if (!side.isConnected || snapshot !== reviewed) return;
       const pin = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
       const action = button(side, t("Download provider ↓", "Скачать расширение ↓"), () => {
-        if (step !== 3 || reviewed !== snapshot || snapshot !== JSON.stringify(data) || issues(data).length) return;
-        saveFile(program, "application/octet-stream", "whitewh-team.py");
+        if (!side.isConnected || $("findings").checked !== withNotes || step !== 3 ||
+            reviewed !== snapshot || snapshot !== JSON.stringify(data) || issues(data).length) return;
+        saveFile(program, "application/octet-stream", withNotes ? "whitewh-team-findings.py" : "whitewh-team.py");
         $("notice").textContent = t("Provider download requested. Save the JSON too.", "Расширение подготовлено. Сохраните и JSON.");
       }, "primary");
       action.id = "provider";
       const detail = el(side, "details");
       el(detail, "summary", t("Verify SHA-256", "Проверить SHA-256"));
       el(detail, "code", pin).id = "fingerprint";
-      side.querySelector("ol").before(action, detail);
     } catch {
-      el(side, "p", t("Save JSON and use configure.py --plan FILE to prepare the program.",
-        "Сохраните JSON и подготовьте расширение командой configure.py --plan FILE."), "warn");
+      const command = "configure.py --plan FILE" + (withNotes ? " --findings" : "");
+      el(side, "p", t("Save JSON and prepare the program with ", "Сохраните JSON и подготовьте расширение командой ") +
+        command + ".", "warn");
     }
   }
   function download() {

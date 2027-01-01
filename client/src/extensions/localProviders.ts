@@ -12,6 +12,7 @@ type SessionAccess = {
   phase: "ready" | "enrolling" | "active" | "closing" | "expired" | "ended" | "unavailable";
   expires: number | null;
   placements?: readonly Placement[];
+  resultTextBytes?: 384;
 };
 export type InstalledProvider = {
   id: string;
@@ -50,14 +51,16 @@ export function canRemoveProvider(item: InstalledProvider) {
 
 function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const { targets, phase, expires, placements } = value as SessionAccess;
-  if (Object.keys(value).length !== (placements === undefined ? 3 : 4)) return;
+  const { targets, phase, expires, placements, resultTextBytes } = value as SessionAccess;
+  if (resultTextBytes !== undefined && resultTextBytes !== 384) return;
+  if (Object.keys(value).length !== 3 + Number(placements !== undefined) + Number(resultTextBytes !== undefined)) return;
   if (!Number.isInteger(targets) || targets < 1 || targets > sessionTargetLimit ||
       !["ready", "enrolling", "active", "closing", "expired", "ended", "unavailable"].includes(phase) ||
       enabled !== (phase === "active") ||
       (expires === null) !== (phase === "ready" || phase === "unavailable") ||
       (expires !== null && (!Number.isSafeInteger(expires) || expires <= 0 || expires > 253402300799))) return;
-  if (placements === undefined) return { targets, phase, expires };
+  const access = { targets, phase, expires, ...(resultTextBytes && { resultTextBytes }) };
+  if (placements === undefined) return access;
   if (expires === null || !Array.isArray(placements) || placements.length !== targets) return;
   const checked: Placement[] = [];
   for (const row of placements) {
@@ -67,7 +70,7 @@ function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefi
     checked.push({ agent: row.agent, computer: row.computer, ...(row.name && { name: row.name }) });
   }
   if (new Set(checked.map(row => row.computer)).size > sessionOwnerLimit) return;
-  return { targets, phase, expires, placements: checked };
+  return { ...access, placements: checked };
 }
 
 export function providerInventory(value: unknown, previous?: Inventory): Inventory | undefined {
@@ -92,7 +95,7 @@ export function providerInventory(value: unknown, previous?: Inventory): Invento
     const same = previous?.providers.find(p => p.id === id && p.generation === generation &&
       p.digest === digest && p.name === name && p.enabled === enabled &&
       p.session?.phase === session?.phase && p.session?.targets === session?.targets &&
-      p.session?.expires === session?.expires &&
+      p.session?.expires === session?.expires && p.session?.resultTextBytes === session?.resultTextBytes &&
       p.session?.placements?.length === session?.placements?.length &&
       !session?.placements?.some((row, i) => row.agent !== p.session?.placements?.[i].agent ||
         row.computer !== p.session?.placements?.[i].computer || row.name !== p.session?.placements?.[i].name));

@@ -104,11 +104,11 @@ class Installed(unittest.TestCase):
         fields = dict(scope=self.scope, digest=row["digest"]) if op == "enable" else {}
         return self.request(op, id=row["id"], generation=row["generation"], **fields)["providers"]
 
-    def configure(self, row, targets):
+    def configure(self, row, targets, **review):
         with patch.object(manager.desktop._Program, "invoke", return_value=({}, {})), \
                 patch.object(manager.views, "validate"):
             return self.request("enable", id=row["id"], generation=row["generation"],
-                                digest=row["digest"], scope=dict(targets=targets))["providers"][0]
+                                digest=row["digest"], scope=dict(targets=targets), **review)["providers"][0]
 
     def selected(self, target):
         chosen = dict(name=target["agent"] + "/fixture/old $tag", launch_id=str(uuid.uuid4()),
@@ -264,6 +264,115 @@ class Installed(unittest.TestCase):
         item, = self.request("add", source=source)["providers"]
         self.assertEqual(self.request("list"), {"providers": [item]})
         self.assertFalse(self.calls)
+
+    def test_only_a_session_manifest_can_request_the_exact_result_text_limit(self):
+        for value in ('384', 'false', 'null', '"0384"', '"383"', '"385"', '[]',
+                      '"384","resultTextBytes":"384"', '"384","extra":"data"'):
+            source = SOURCE.replace('"targets"', '"resultTextBytes":' + value + ',"targets"', 1)
+            with self.subTest(value=value), self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.request("add", source=source)
+        display = SOURCE.replace("provider.session/1", "provider.view/1").replace(
+            '"targets":"16"', '"resultTextBytes":"384"')
+        with self.assertRaisesRegex(manager.Failure, "invalid"):
+            self.request("add", source=display)
+        self.assertEqual(self.request("list"), {"providers": []})
+        ready = self.add()
+        self.assertNotIn("resultTextBytes", ready["session"])
+        with self.assertRaisesRegex(manager.Failure, "invalid"):
+            self.configure(ready, self.plan, resultTextBytes="384")
+        self.assertFalse(self.calls)
+
+    def test_result_text_needs_native_review_of_the_exact_source_before_contact(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"1","resultTextBytes":"384"')
+        ready, = self.request("add", source=source)["providers"]
+        self.assertEqual(ready["session"], dict(targets=1, phase="ready", expires=None, resultTextBytes=384))
+        self.assertEqual(ready["digest"], manager.sha256(source.encode()).hexdigest())
+        fields = dict(id=ready["id"], generation=ready["generation"], digest=ready["digest"],
+                      scope=dict(targets=[self.local]))
+        with patch.object(manager, "_local") as local, patch.object(manager.desktop._Program, "invoke") as preview:
+            # An earlier desktop's otherwise valid enable envelope cannot authorize result notes.
+            with self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.request("enable", **fields)
+            for value in [True, 384, None, "0384", "256", ""]:
+                with self.subTest(value=value), self.assertRaisesRegex(manager.Failure, "invalid"):
+                    self.request("enable", **fields, resultTextBytes=value)
+            with self.assertRaisesRegex(manager.Failure, "stale"):
+                self.request("enable", **dict(fields, digest="f"*64), resultTextBytes="384")
+            self.assertEqual(self.change(ready, "remove"), [])
+            replacement, = self.request("add", source=source + "# changed")["providers"]
+            with self.assertRaisesRegex(manager.Failure, "stale"):
+                self.request("enable", **fields, resultTextBytes="384")
+            local.assert_not_called()
+            preview.assert_not_called()
+        self.assertEqual(self.request("list"), {"providers": [replacement]})
+        self.assertFalse(self.calls)
+
+    def test_result_text_refuses_an_older_owner_without_sending_credentials(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"1","resultTextBytes":"384"')
+        ready, = self.request("add", source=source)["providers"]
+        with self.assertRaisesRegex(manager.Failure, "settings_unsupported"):
+            self.configure(ready, [self.local], resultTextBytes="384")
+        pending, = self.request("list")["providers"]
+        self.assertEqual(pending["session"]["phase"], "enrolling")
+        self.assertEqual(pending["session"]["resultTextBytes"], 384)
+        ended, = self.change(pending, "disable")
+        self.assertEqual(ended["session"]["phase"], "ended")
+        self.assertEqual(ended["session"]["resultTextBytes"], 384)
+        self.assertFalse(self.grants)
+        self.assertFalse(self.calls)
+
+    def test_result_notes_keep_the_same_budget_and_cannot_downgrade_the_registered_envelope(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"1","maxTextBytes":"1024","resultTextBytes":"384"')
+        ready, = self.request("add", source=source)["providers"]
+
+        def modern(host, argv, stdin):
+            if argv[-1].endswith("--describe"):
+                return b'{"sessionAuthority":{"api":"session.owner/1","resultTextBytes":384}}'
+            return self.cli(host, argv, stdin)
+
+        with patch.object(manager.Host, "_run", new=modern):
+            active = self.configure(ready, [self.local], resultTextBytes="384")
+        self.assertTrue(active["enabled"])
+        self.assertEqual(active["session"]["resultTextBytes"], 384)
+        approval, = self.grants.values()
+        self.assertEqual(approval["sha256"], ready["digest"])
+        self.assertEqual(approval["limit"], 128)
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            port = host.connect(host.generation)
+            target, = port({"op": "targets"})["targets"]
+            self.assertEqual(port(dict(op="start", id="start", target=target)), {"status": "unknown"})
+            with host.db:
+                host.db.execute("UPDATE effects SET state='confirmed'")
+            handle, = host.db.execute("SELECT handle FROM effects").fetchone()
+            send = dict(op="send", id="check", session=handle, text="x"*1024, resultTextBytes=384)
+            self.assertEqual(port(send), {"status": "unknown"})
+            note = "private result"
+            with host.db:
+                host.db.execute("UPDATE effects SET state='confirmed',result=3,result_text=? WHERE op='send'", (note,))
+            self.assertEqual(port(dict(op="receipt", request=send)), dict(status="confirmed", result=3, resultText=note))
+            self.assertEqual(self.request("list"), {"providers": [active]})
+            self.assertNotIn(note, json.dumps(active))
+            budget, original = host.db.execute("SELECT budget,targets FROM installation").fetchone()
+            self.assertEqual(budget, 126)
+            self.assertEqual(json.loads(original)[0], "session.owner/1+result-text/1")
+
+            def replace_envelope(envelope):
+                with host.db:
+                    host.db.execute("UPDATE installation SET targets=?", (envelope,))
+                    host.db.execute("UPDATE control SET scope_digest=?", (manager.sha256(envelope).hexdigest(),))
+
+            replace_envelope(manager._bytes(["session.owner/1", list(host.targets.items())]))
+            damaged, = self.request("list")["providers"]
+            self.assertEqual(damaged["session"]["phase"], "unavailable")
+            self.assertEqual(damaged["session"]["resultTextBytes"], 384)
+            with self.assertRaisesRegex(manager.Failure, "store"):
+                self.change(active, "tick")
+            replace_envelope(original)
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        ended, = self.change(active, "disable")
+        self.assertEqual(ended["session"]["resultTextBytes"], 384)
+        self.assertEqual(self.change(ended, "remove"), [])
+        self.assertEqual(self.calls, ["authorize", "revoke"])
 
     def test_maximum_plan_pins_every_selected_origin_and_bounds_owners(self):
         ready, = self.request("add", source=SOURCE)["providers"]

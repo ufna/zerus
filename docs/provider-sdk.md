@@ -73,6 +73,15 @@ files and close SQLite connections before returning.
 
 ## Install a session provider
 
+The optional `"resultTextBytes":"384"` header lets agents include short
+notes with selected answers. The manager identifies these providers in
+the installed list. Native approval includes a warning that a provider
+can save and forward notes to other agents. Decline if this sharing is
+unsuitable. Installing the file leaves access off. Enabling requires
+the exact reviewed file, a compatible owner and explicit acknowledgement
+in the native request. Use a new installation to change this choice.
+See [result notes](provider-results.md#optional-result-text).
+
 Start with [Workroom](../examples/workroom/README.md). A session provider
 is one UTF-8 Python file up to 524,288 bytes (512 KiB), including the header.
 The runtime and name limits match those for a display tool. Use these

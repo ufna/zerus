@@ -7,7 +7,7 @@ import { setExtensionsPaused } from "../../../extensions/diagnostics";
 import { providerInventory, providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
 import { providerAdapters } from "../../../extensions/providerAdapters";
 import { checkedTargets, providerModelSource, validRemoteFolder, type SessionTarget } from "../../../extensions/providerTargets";
-import { localProviders, providerWorkspace, publishInstalledProviders } from "../../../extensions/providerWorkspace";
+import { localProviders, providerWorkspace, publishInstalledProviders, sameInstallation } from "../../../extensions/providerWorkspace";
 import { setAccountsPage } from "../../../store/accounts";
 import { applyBatch } from "../../../store/catalog";
 import { settingsReady } from "../../../store/settings";
@@ -203,6 +203,7 @@ it("keeps installed sessions behind one native approval and lets the user disabl
   expect(card(ready).textContent).toContain("By default, all sessions use Codex on this computer.");
   expect(card(ready).textContent).toContain("account permissions");
   expect(card(ready).textContent).toContain("128 starts and messages");
+  expect(card(ready).textContent).not.toContain("short note");
   expect(card(ready).textContent).not.toContain("cannot read your conversations");
   expect(action(card(ready), "Remove…")).toBeTruthy();
   expect(ipc.views).not.toHaveBeenCalled();
@@ -250,6 +251,41 @@ it("keeps installed sessions behind one native approval and lets the user disabl
   expect(requests()).toEqual([
     { op: "list" }, { op: "add" }, pin("enable", ready), pin("disable", running), pin("disable", closing), pin("remove", ended),
   ].map(request => ({ request })));
+});
+
+it("shows optional result notes before approval and during use without granting access from the renderer", async () => {
+  const draft = { ...ready, session: { ...ready.session, resultTextBytes: 384 } } as const;
+  const enabled = { ...running, session: { ...running.session, resultTextBytes: 384, placements: [
+    { agent: "codex", computer: "" }, { agent: "claude", computer: "mac" }, { agent: "codex", computer: "mac" },
+  ] } } as const;
+  ipc.registry.mockResolvedValueOnce(inventory()).mockResolvedValueOnce(inventory(draft))
+    .mockResolvedValueOnce(inventory(enabled, second));
+  mount(ExtensionsSection);
+  await settle();
+  add().click();
+  await settle();
+  const notice = "Agents can include a short note (up to 384 bytes) with a result. This provider can save these notes and forward them to other agents without asking again.";
+  expect(card(draft).querySelector(".extension-summary")?.textContent).toBe("Agent sessions (3) with result notes");
+  expect(card(draft).textContent).toContain(notice);
+  expect(card(draft).querySelector(".session-permissions")?.textContent).toContain(notice);
+  expect(card(draft).querySelector("details")?.textContent).toContain(draft.digest);
+  expect(card(draft).querySelector("details")?.textContent).not.toContain(notice);
+  expect(ipc.views).not.toHaveBeenCalled();
+  action(card(draft), "Enable…").click();
+  await settle();
+  expect(card(enabled).querySelector(".extension-summary")?.textContent).toContain("result notes");
+  expand(enabled);
+  expect(card(enabled).textContent).toContain(notice);
+  expect(card(enabled).textContent).toContain("Claude on mac");
+  action(card(enabled), "Open").click();
+  const view = mount(ProviderPage);
+  await settle();
+  expect(view.querySelector("header")?.textContent).toContain(notice);
+  action(view, second.name).click();
+  await settle();
+  expect(view.querySelector("header")?.textContent).not.toContain(notice);
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, { op: "add" }, pin("enable", draft)]);
 });
 
 const mac = "73310932-d95e-42ff-9456-c6c3b4119e19";
@@ -724,7 +760,7 @@ it("reviews a mixed setup in slot order with a shared folder per peer and explic
   expect(ipc.views).not.toHaveBeenCalled();
   search("Claude sessions");
   expand(configured);
-  expect([...card(configured).querySelectorAll("li")].map(node => node.textContent))
+  expect([...card(configured).querySelectorAll(".provider-placements li")].map(node => node.textContent))
     .toEqual(["Claude on this computer", "Codex on mac", "Claude on mac"]);
   expect(card(configured).textContent).not.toContain(folder.folder);
   expect(card(configured).textContent).toContain("Finish disabling");
@@ -946,7 +982,7 @@ it("rechecks custom choices, keeps failed destination reviews editable and never
 
 it.each([
   ["enable", ready, "enrolling", "invalid", "Setup stopped"],
-  ["enable", ready, "enrolling", "settings_unsupported", "cannot verify the model or effort"],
+  ["enable", ready, "enrolling", "settings_unsupported", "does not support one of the requested settings"],
   ["disable", running, "closing", "unavailable", "New work has stopped"],
 ] as const)("reconciles one lost %s reply after a second owner disconnects without repeating the write",
   async (op, initial, phase, error, message) => {
@@ -1085,6 +1121,24 @@ it("validates the session projection and refuses extra fields, contradictory sta
     expect(list({ ...running.session, ...change })).toBeUndefined();
   for (const value of [undefined, null, {}, [], running.session, { ...ready.session, expires: 1 }])
     expect(list(value, false)).toBeUndefined();
+});
+
+it("accepts only the advertised result note limit and refreshes the installed scope when it changes", () => {
+  const notes = { ...running, session: { ...running.session, resultTextBytes: 384 } } as const;
+  const previous = providerInventory(inventory(running))!;
+  const changed = providerInventory(inventory(notes), previous)!;
+  expect(changed.providers[0]).toStrictEqual(notes);
+  expect(changed.providers[0]).not.toBe(previous.providers[0]);
+  expect(sameInstallation(previous.providers[0], changed.providers[0])).toBe(false);
+  expect(providerInventory(inventory(notes), changed)?.providers[0]).toBe(changed.providers[0]);
+  expect(providerInventory(inventory(running), changed)?.providers[0]).toStrictEqual(running);
+  for (const resultTextBytes of [undefined, null, false, 0, 1, 383, 385, "384", {}]) {
+    const session = { ...running.session, resultTextBytes };
+    expect(providerInventory({ available: true, providers: [{ ...running, session }] })).toBeUndefined();
+  }
+  expect(providerInventory({ available: true, providers: [{ ...active, resultTextBytes: 384 }] })).toBeUndefined();
+  const session = { ...notes.session, resultText: "private" };
+  expect(providerInventory(inventory({ ...notes, session }))).toBeUndefined();
 });
 
 it("keeps all sixteen slots in approval order while bounding the number of owners", () => {

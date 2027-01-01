@@ -24,7 +24,7 @@ if __package__:
     from .desktop import Failure, _check
     from .protocol import opaque
     from .session_host import (Host, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id,
-                               _launch_effort, _session_identity)
+                               _launch_effort, _session_identity, _session_limits)
 else:
     import channel
     import desktop
@@ -33,7 +33,7 @@ else:
     from desktop import Failure, _check
     from protocol import opaque
     from session_host import (Host, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id,
-                              _launch_effort, _session_identity)
+                              _launch_effort, _session_identity, _session_limits)
 
 
 MAX_OWNERS = 4
@@ -77,7 +77,7 @@ def _upgrade_registry(db, sql):
 
 def _manifest(source):
     record = desktop._header(source)
-    desktop.session_text_bytes(record)
+    _session_limits(record)
     return record["id"], record["name"]
 
 
@@ -204,7 +204,7 @@ def _verified(host, row):
     state = info["state"]
     _check(_id(host.generation) and host.generation == info["generation"] and info["digest"] == row["digest"]
            and state in PHASES and len(host.targets) == row["targets"]
-           and info["targets"] == _bytes(["session.owner/1", list(host.targets.items())])
+           and info["targets"] == _bytes([Host.session_envelope(row["program"]), list(host.targets.items())])
            and info["program"] == (None if state == "removed" else row["program"])
            and 0 <= info["budget"] == 128 - info["spent"], "store")
     project = str(uuid.UUID(hex=row["installation"]))
@@ -311,11 +311,13 @@ def _reservations(db, host, row, *, advance=False):
 
 def _entry(root, cli, row, db, *, inventory=False):
     phase, expires, placements = "ready", None, None
+    result_limit = 0
     try:
-        source = row["program"].decode()
+        header = desktop._header(row["program"].decode())
         _check(sha256(row["program"]).hexdigest() == row["digest"] and
-               _manifest(source) == (row["id"], row["name"]) and
-               desktop._header(source)["targets"] == str(row["targets"]), "store")
+               (header["id"], header["name"]) == (row["id"], row["name"]) and
+               header["targets"] == str(row["targets"]), "store")
+        _, result_limit = _session_limits(header)
         if row["owner_generation"] is not None:
             with closing(Host(_root(root, row), cli=cli)) as host:
                 phase, expires, placements = _verify(host, row)
@@ -331,6 +333,8 @@ def _entry(root, cli, row, db, *, inventory=False):
     # separate UUID, which is not an identifier chosen by the renderer.
     pin = sha256((row["installation"] + "/" + phase).encode()).hexdigest()[:32]
     session = dict(targets=row["targets"], phase=phase, expires=expires)
+    if result_limit:
+        session["resultTextBytes"] = result_limit
     if placements is not None:
         session["placements"] = placements
     return dict(id=row["id"], name=row["name"], digest=row["digest"], generation=pin,
@@ -423,7 +427,6 @@ def dispatch(root, req, *, cli):
         _check(set(req) == {"op", "source"} and isinstance(req["source"], str))
         header = desktop._header(req["source"])
         _check(desktop._package(header.get("id")))
-    machine = _local(cli) if op == "enable" and "scope" in req else None
     with desktop._store(root, op == "add") as db:
         if db is None:
             if body == {"op": "list"}:
@@ -473,11 +476,15 @@ def dispatch(root, req, *, cli):
             fields = {"op", "id", "generation"}
             if op == "enable":
                 fields.update(("scope", "digest"))
+                # Only a native review for this exact source can opt in.
+                # Earlier desktops never acknowledge a result text limit.
+                if "resultTextBytes" in entry["session"]:
+                    fields.add("resultTextBytes")
+                    _check(req.get("resultTextBytes") == str(entry["session"]["resultTextBytes"]))
             _check(set(req) == fields)
             _check(entry["generation"] == req["generation"], "stale")
             if op == "enable":
                 _check(phase == "ready" and req["digest"] == row["digest"], "stale")
-                targets = _targets(req["scope"], machine, row["targets"])
             elif op == "remove":
                 _check(phase in ("ready", "ended"), "stale")
                 if phase == "ended":
@@ -502,6 +509,7 @@ def dispatch(root, req, *, cli):
                 _check(op == "tick" and phase == "active", "stale")
     # Neither a slow owner nor module work may monopolize the manager.
     if op == "enable":
+        targets = _targets(req["scope"], _local(cli), row["targets"])
         targets = _resolve(targets, cli)
         with desktop._store(root, False) as db:
             # Recheck the approved installation after any remote lookups.

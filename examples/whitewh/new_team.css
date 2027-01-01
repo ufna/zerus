@@ -240,6 +240,11 @@ dialog.wide textarea { field-sizing: fixed }
 @media (max-height: 520px) {
   footer, .outline, .side { position: static }
 }
+.findings { border: 1px solid var(--line); background: var(--well); border-radius: 9px; padding: 12px; margin: 14px 0 6px }
+.findings label { display: flex; align-items: center; gap: 9px; font-size: 14px; cursor: pointer; font-weight: 620 }
+.findings p { font-size: 13px; margin-top: 7px }
+.findings.enabled { border-color: #3e756a; background: #142927 }
+.findings.enabled label, .findings .compatibility { color: var(--mint) }
 #provider { width: 100%; margin-top: 6px }
 #fingerprint { display: block; overflow-wrap: anywhere; font-size: 13px; margin-top: 8px }
 #stage.review .side details { margin: 10px 0 }
