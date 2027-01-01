@@ -213,7 +213,7 @@ class StandardAuto(unittest.TestCase):
         self.click("add", "Build package")
         self.app.use(1, "release")
         self.controls(base.PAGE)
-        self.assertIn("Linux source operator", str(self.app.view(base.PAGE)))
+        self.assertIn("console.py installed attach", str(self.app.view(base.PAGE)))
         self.click("standard-on", "standard", base.PAGE, status="refused")
         self.click("home")
         self.click("open", "1")

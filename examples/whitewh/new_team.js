@@ -340,8 +340,8 @@
     if (selected === "game") {
       el(panel, "p", t("Replace the sample filenames and choose a shared folder at installation. Both tasks default to code. Test records an agent’s report.",
         "Замените имена файлов из примера и выберите общую папку при установке. По умолчанию обе задачи используют code. На этапе Test агент сообщает результат проверки."), "hint");
-      el(panel, "p", t("For a measured Build, choose release and run the plan with the Linux source operator (examples/whitewh/auto.md). For both checks, save Review → Test → Build → Lead in Designer → Pipeline catalog. Apply it via Change pipeline before phase approval. In the desktop app, choose desktop for manual verification.",
-        "Для сборки (Build) по рецепту выберите release и запустите план через оператора на Linux (examples/whitewh/auto.md). Для обеих проверок сохраните процесс Review → Test → Build → Lead в Designer → Pipeline catalog. До одобрения этапа назначьте его задачам через Change pipeline. Для ручной проверки сборки в приложении выберите desktop."), "hint");
+      el(panel, "p", t("For a measured Build, choose release and attach the kit on Linux or macOS (examples/whitewh/console.md). For both checks, save Review → Test → Build → Lead in Designer → Pipeline catalog. Apply it via Change pipeline before phase approval. In the desktop app, choose desktop for manual verification.",
+        "Для сборки (Build) по рецепту выберите release и подключите инструменты на Linux или macOS (examples/whitewh/console.md). Для обеих проверок сохраните процесс Review → Test → Build → Lead в Designer → Pipeline catalog. До одобрения этапа назначьте его задачам через Change pipeline. Для ручной проверки сборки в приложении выберите desktop."), "hint");
     }
     const mode = el(panel, "label", undefined, "barrier");
     const intake = el(mode, "input");

@@ -1,4 +1,4 @@
-"""Offline, single-process macOS measurements for the independent WhiteWh worker."""
+"""Offline macOS measurements for the installed tools and the independent worker."""
 
 import ctypes
 import hashlib
@@ -148,7 +148,9 @@ def _commands(platform, step, scratch, artifact):
         yield [tools["ld"][0], "-dynamic", "-arch", platform["machine"], "-platform_version", "macos",
                "11.0", platform["sdkVersion"], "-syslibroot", sdk, "-o", str(output), obj, "-lSystem"], output
     else:
-        paths = {"/artifact": str(artifact)} if artifact else {"/tmp/" + step["output"]: str(output)}
+        paths = {"/artifact": str(artifact)} if artifact else {}
+        if output:
+            paths["/tmp/" + step["output"]] = str(output)
         executable = str(artifact) if tool == "/artifact" else tools["python"][0]
         yield [executable, *(paths.get(arg, arg) for arg in args)], output
 
@@ -237,12 +239,18 @@ def _run(command, source, env, step, out, err, end):
                 child.kill()
 
 
-def execute(platform, source=None, step=None, artifact=None, *, deadline=None):
+def execute(platform, source=None, step=None, artifact=None, *, deadline=None, check=False):
     if sys.platform != "darwin" or platform["missing"]:
         raise ReviewError("sandbox_unavailable")
     started = time.monotonic()
     probe = step is None
-    if probe:
+    if check:
+        # A committed check reads its source only. Never grant a writable
+        # artifact or translate its arguments as build output paths.
+        if (probe or source is None or artifact is not None or "output" in step
+                or step["argv"][:2] != ["/usr/bin/python3", "-ISB"]):
+            raise ReviewError("invalid_macos_inputs")
+    elif probe:
         step = dict(argv=["/usr/bin/python3", "-ISB", "-c", PROBE, "/tmp/result"],
                     seconds=5, memoryMiB=128, output="result")
     elif source is None or ("output" in step) != (artifact is None):

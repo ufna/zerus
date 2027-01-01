@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 
 import configure
 
@@ -30,6 +31,21 @@ def plan():
 
 
 class NewTeam(unittest.TestCase):
+    def test_only_exact_previous_desktop_template_and_canonical_settings_are_recognized(self):
+        _, program = self.prepare(plan())
+        stock = configure.BASE.read_bytes()
+        previous = hashlib.sha256(stock + b"\n# prior release\n").hexdigest()
+        named = configure.desktop_variant(program, "docs") + b"\n# prior release\n"
+        self.assertFalse(configure.recognized(named, desktop_key="docs", installed=True))
+        with patch.object(configure, "PREVIOUS_DESKTOP_SHA256", previous):
+            self.assertTrue(configure.recognized(named, desktop_key="docs", installed=True))
+            self.assertTrue(configure.recognized(stock + b"\n# prior release\n", installed=True))
+            self.assertFalse(configure.recognized(named, desktop_key="other", installed=True))
+            self.assertFalse(configure.recognized(named, desktop_key="docs"))
+            for changed in (named + b" ", named.replace(b"TARGET_COUNT = ", b"TARGET_COUNT  = "),
+                            named.replace(b"PLAN = ", b"PLAN  = "), named.replace(b"import re", b"import os")):
+                self.assertFalse(configure.recognized(changed, desktop_key="docs", installed=True))
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

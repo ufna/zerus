@@ -8,7 +8,7 @@ the committed source with the operator's approved recipe. Lead decides
 whether to proceed. Land needs a receipt for the exact local fast-forward.
 The existing `release` pipeline still ends at Lead.
 
-For an installed team, [attach the Linux kit](console.md#use-tools-with-an-installed-team)
+For an installed team, [attach the kit](console.md#use-tools-with-an-installed-team)
 before approving the phase. Use its `build` and `land` commands.
 The low-level examples below use the [private operator](control.md). Keep one
 installation and one version for the whole attempt. Finish every queued
@@ -52,8 +52,9 @@ Subsequent Git operations may move the branch. Nothing pushes to a remote.
 ## Require a measured exit code
 
 For an additional project-specific decision at Land, approve one committed
-Python script and its exit map. The Linux operator runs it once under
-[Bubblewrap](runner.md#isolation) on the exact read-only Build snapshot.
+Python script and its exit map. The tool runs it once on the exact read-only
+Build snapshot under [Bubblewrap](runner.md#isolation) or the
+[macOS sandbox](worker.md#macos-recipes).
 It sees no working edits, Git metadata, operator database, build artifact,
 asset pack or network. A passing decision still needs the ordinary local
 Git transaction and delivery. The optional check applies only to pipelines

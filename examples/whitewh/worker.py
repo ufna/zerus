@@ -72,7 +72,7 @@ def platform_name():
 
 
 def backend():
-    return runner_macos if platform_name() == "macos" else sandbox
+    return runner.backend()
 
 
 def _folder(path):

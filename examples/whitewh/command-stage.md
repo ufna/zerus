@@ -1,14 +1,13 @@
 # Check a committed script
 
 Use **Command** to advance, return or hold a task according to the exit
-code of a specific, reviewed script. The check runs on the Linux source
-operator. It cannot update a branch. [Land](publication.md) is a separate
+code of a specific, reviewed script. The check runs in the local tool on Linux or macOS. It cannot update a branch. [Land](publication.md) is a separate
 release pipeline with its own approval.
 
 In **Designer → Pipeline catalog → Design a pipeline**, choose **Add gate**
 and **Command exit code**. Add the surrounding member stages in execution
 order. A custom pipeline has room for one gate. Save it, assign the pipeline
-to the task and [attach the Linux kit](console.md#use-tools-with-an-installed-team)
+to the task and [attach the kit](console.md#use-tools-with-an-installed-team)
 before approving the phase in Zerus. Use the installed `command` action
 with the policy below. The private source operator has its own approval path.
 

@@ -400,6 +400,7 @@ def _attach(host, binding):
 def _installed_review(args, host):
     """The CLI never asks the user to copy a raw result ticket."""
     action = args.action
+    control.require(not args.recheck or action == "build", "recheck_requires_build")
     with host._lock(seconds=1):
         program, expires = host.db.execute("SELECT program,expires FROM installation").fetchone()
         control.require(source.reviewed_program(host, program) and control.digest(program) == args.program,
@@ -440,9 +441,17 @@ def _installed_review(args, host):
                    repository=str(args.repo), commit=args.head)
     if action == "build":
         control.require(args.recipe and not args.policy and not args.branch, "need_recipe")
-        job = runner.Job(ticket, args.repo, args.head, args.recipe, full=True, fresh=True)
-        proposal = runner.plan(host, job)
+        job = runner.Job(ticket, args.repo, args.head, args.recipe, full=True, fresh=True, recheck=args.recheck)
+        try:
+            proposal = runner.plan(host, job)
+        except runner.ReviewError as error:
+            if str(error) in ("suite_quarantined", "nothing_quarantined", "macos_requires_uncached_full_build",
+                              "unsupported_macos_step", "apple_python_required"):
+                raise control.Refused(str(error)) from None
+            raise
         steps = proposal["scope"]["steps"]
+        if args.recheck:
+            summary.update(recheck=sorted(proposal["scope"]["quarantine"]), retries=0)
         summary.update(recipeSha256=proposal["scope"]["recipeSha256"], full=True, fresh=True,
                        suites=len(steps)-1, seconds=sum(s["seconds"] for s in steps))
         def execute():
@@ -471,7 +480,7 @@ def _installed_review(args, host):
 
 def installed(args):
     """The desktop remains the only scheduler. Review an attachment or one exact gate."""
-    control.require(sys.platform == "linux", "linux_required")
+    control.require(sys.platform in ("linux", "darwin"), "unsupported_host")
     try:
         package = source.DEFAULT_PACKAGE if args.desktop_key is None else source.desktop_package(args.desktop_key)
     except ValueError:
