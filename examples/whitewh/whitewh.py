@@ -912,10 +912,17 @@ def prompt(task, kind, *, max_bytes=MESSAGE_BYTES):
         findings += ", 6 wait for " + describe_wait(task["may_wait"])
     elif task.get("continuation") == kind:
         instruction = "Resume. " + instruction
-    text = (f"{kind.title()} #{task['n']} A{task['ordinal']}. {instruction} {task['text']}."
-            f"{criteria}{details}{note} Report 1 pass, 0 fail, 2 blocked{findings}.")
-    require(len(text.encode()) <= max_bytes)
-    return text
+    body = (f"{kind.title()} #{task['n']} A{task['ordinal']}. {instruction} {task['text']}."
+            f"{criteria}{details}{note}")
+    # A numeric work product can look like the integer the owner asks for.
+    # Keep every existing instruction and status option even on compact hosts.
+    codes = f"1 pass, 0 fail, 2 blocked{findings}."
+    for hint in ("The Zerus ticket takes only a status code. Keep computed answers out of the ticket. Report",
+                 "Ticket takes a status code only. Report", "Ticket status", "Status"):
+        text = f"{body} {hint} {codes}"
+        if len(text.encode()) <= max_bytes:
+            return text
+    raise Invalid()
 
 
 def commit_prompt_fits(task, base, head, *, max_bytes=MESSAGE_BYTES, catalog=CATALOG):

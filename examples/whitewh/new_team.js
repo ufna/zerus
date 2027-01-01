@@ -270,6 +270,8 @@
       onYes();
     };
     $("confirm").showModal();
+    $("question").tabIndex = -1;
+    $("question").focus({preventScroll:true});
     $("confirm").scrollTop = 0;
   }
   function usePlan(plan, source, index = 0) {
