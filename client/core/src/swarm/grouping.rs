@@ -115,6 +115,8 @@ struct Slot {
     rank: u64,
     /// Arrival order; a placement of many rows keeps it.
     seq: u64,
+    /// Last window that received this row, including before projects loaded.
+    shown: u64,
 }
 
 #[derive(Debug)]
@@ -160,6 +162,9 @@ pub struct Grouping {
     archives: BTreeMap<ComputerId, ArchivePage>,
     archive_reset_through: u64,
     dirty: BTreeSet<At>,
+    /// Zero keeps the unpaged observer contract. Advancing this stamp
+    /// starts a new empty window without walking the mirror.
+    window: u64,
     sent: Option<GroupingOut>,
     sync: SyncView,
     /// Renames for the hub ([`Grouping::take_renames`]), at most [`MAX_RENAMES`].
@@ -203,6 +208,7 @@ impl Grouping {
             archives: BTreeMap::new(),
             archive_reset_through: 0,
             dirty: BTreeSet::new(),
+            window: 0,
             sent: None,
             sync: SyncView::default(),
             renames: VecDeque::new(),
@@ -287,11 +293,10 @@ impl Grouping {
             }
         }
         let rank = self.layout.rank(&group, &member);
-        let changed = self
-            .rows
-            .get(&at)
-            .is_none_or(|slot| slot.group != group || slot.rank != rank);
-        if changed {
+        let prior = self.rows.get(&at);
+        let shown = prior.map_or(0, |slot| slot.shown);
+        if shown == self.window && prior.is_none_or(|slot| slot.group != group || slot.rank != rank)
+        {
             self.dirty.insert(at.clone());
         }
         self.rows.insert(
@@ -303,6 +308,7 @@ impl Grouping {
                 group,
                 rank,
                 seq,
+                shown,
             },
         );
         run_changed
@@ -408,6 +414,7 @@ impl Grouping {
             // no rank, no group. A rename above has already moved the layout's
             // place, but cannot move membership (none is known yet); the hub's
             // Renamed intent settles it once edits are accepted.
+            let shown = self.rows.get(&at).map_or(0, |slot| slot.shown);
             self.rows.insert(
                 at,
                 Slot {
@@ -417,6 +424,7 @@ impl Grouping {
                     group: String::new(),
                     rank: 0,
                     seq,
+                    shown,
                 },
             );
         }
@@ -1148,20 +1156,45 @@ impl Grouping {
         });
     }
 
-    /// A partial renderer pull only needs the placement of these rows.
-    /// Header and layout changes retain the complete atomic assignment set.
-    pub fn take_window(&mut self, rows: &[crate::RowOut]) -> (Vec<GroupOut>, Option<GroupingOut>) {
-        if self.headers_dirty {
-            return self.take();
+    /// Record delivery after coalescing, including rows delivered before
+    /// the first project snapshot. Unseen rows pick up their latest rank
+    /// here, so a revision flushes moves only for rows already shown.
+    pub fn project_batch(&mut self, batch: &mut crate::Batch, more: bool) {
+        if more && !self.headers_dirty && batch.replaces.is_empty() {
+            batch.groups = self.page_groups(&batch.upserts);
+            batch.grouping = self.take_headers();
+            return;
         }
-        let groups = rows
+        for row in batch
+            .upserts
             .iter()
+            .chain(batch.replaces.iter().flat_map(|r| &r.rows))
+        {
+            let at = (row.computer.clone(), row.key.clone());
+            if let Some(slot) = self.rows.get_mut(&at) {
+                if slot.shown != self.window {
+                    slot.shown = self.window;
+                    if self.loaded {
+                        self.dirty.insert(at);
+                    }
+                }
+            }
+        }
+        (batch.groups, batch.grouping) = self.take();
+    }
+
+    /// Direct projection for an ordinary page. New rows need no
+    /// intermediate insertion into the set of outstanding moves.
+    fn page_groups(&mut self, rows: &[crate::RowOut]) -> Vec<GroupOut> {
+        rows.iter()
             .filter_map(|row| {
                 let at = (row.computer.clone(), row.key.clone());
-                if !self.dirty.remove(&at) {
+                let slot = self.rows.get_mut(&at)?;
+                let first = slot.shown != self.window;
+                slot.shown = self.window;
+                if !(self.dirty.remove(&at) || first && self.loaded) {
                     return None;
                 }
-                let slot = self.rows.get(&at)?;
                 Some(GroupOut {
                     computer: at.0,
                     key: at.1,
@@ -1170,8 +1203,7 @@ impl Grouping {
                     archive_request: None,
                 })
             })
-            .collect();
-        (groups, self.take_headers())
+            .collect()
     }
 
     /// What changed since the last take.
@@ -1224,15 +1256,10 @@ impl Grouping {
     /// Empty renderer. Only mark placements as the corresponding rows
     /// are replayed, never send a catalog of assignments ahead of them.
     pub fn start_window(&mut self) -> impl Sized + use<> {
+        self.window += 1;
         self.sent = None;
         self.headers_dirty = true;
         std::mem::take(&mut self.dirty)
-    }
-
-    pub fn replay_row(&mut self, computer: &ComputerId, key: &str) {
-        if self.loaded {
-            self.dirty.insert((computer.clone(), key.to_owned()));
-        }
     }
 
     /// A reloaded webview: everything again.
@@ -1488,12 +1515,9 @@ mod tests {
         {
             present(&mut grouping, &org, 1);
             grouping.set_sync(sync.clone());
-            let (batch, more) = pending.take_window(128, &[], &grouping);
-            let (groups, headers) = if more {
-                grouping.take_window(&batch.upserts)
-            } else {
-                grouping.take()
-            };
+            let (mut batch, more) = pending.take_window(128, &[], &grouping);
+            grouping.project_batch(&mut batch, more);
+            let (groups, headers) = (batch.groups, batch.grouping);
             assert_eq!(groups.len(), 128);
             let keys: HashSet<_> = batch.upserts.iter().map(|r| &r.key).collect();
             for group in groups {
@@ -1507,6 +1531,53 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 512);
+        assert_eq!(grouping.take(), (vec![], None));
+    }
+
+    #[test]
+    fn a_future_row_uses_the_latest_project_when_its_page_arrives() {
+        let mut grouping = Grouping::default();
+        grouping.start_window();
+        let mut pending = crate::Coalescer::new();
+        present(&mut grouping, &organization(&[], &[]), 1);
+        for i in 0..384 {
+            let change = upsert(
+                &format!("row{i:03}"),
+                "workstation",
+                &format!("claude/p/s{i}"),
+            );
+            grouping.observe(&change);
+            pending.push(change);
+        }
+        let mut page = |grouping: &mut Grouping| {
+            let (mut batch, more) = pending.take_window(128, &[], grouping);
+            grouping.project_batch(&mut batch, more);
+            batch
+        };
+        let first = page(&mut grouping);
+        assert_eq!(first.groups.len(), 128);
+        assert!(first.groups.iter().all(|g| g.group == INBOX));
+        present(
+            &mut grouping,
+            &organization(
+                &["workstation\nclaude/p/s0", "workstation\nclaude/p/s383"],
+                &[],
+            ),
+            2,
+        );
+        let second = page(&mut grouping);
+        assert_eq!(second.groups.len(), 129);
+        assert!(second
+            .groups
+            .iter()
+            .any(|g| g.key == "row000" && g.group == "alpha"));
+        assert!(!second.groups.iter().any(|g| g.key == "row383"));
+        let last = page(&mut grouping);
+        assert_eq!(last.groups.len(), 128);
+        assert!(last
+            .groups
+            .iter()
+            .any(|g| g.key == "row383" && g.group == "alpha"));
         assert_eq!(grouping.take(), (vec![], None));
     }
 
@@ -1526,7 +1597,9 @@ mod tests {
         );
         grouping.set_sync(initial.unwrap().sync);
         // Header values can be equal across an actual membership change.
-        let (groups, headers) = grouping.take_window(&[]);
+        let mut batch = crate::Batch::default();
+        grouping.project_batch(&mut batch, true);
+        let (groups, headers) = (batch.groups, batch.grouping);
         assert_eq!(assigned(&groups), [("earlier", "alpha"), ("later", INBOX)]);
         assert!(headers.is_none());
         assert_eq!(grouping.take(), (vec![], None));
