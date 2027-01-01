@@ -145,7 +145,8 @@ def reader(path):
 
 def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702, 801, 802):
+    if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702, 801, 802,
+                       901, 902):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
@@ -405,9 +406,10 @@ class Project:
         return self.meta.get("pools", {}).get(name, [])
 
     def authors(self, task):
+        slots = eligible(task, "work")
         if task.get("work_role"):
-            return [slot for slot in self.pool(task["work_role"]) if slot in WORKERS]
-        return WORKERS
+            return [slot for slot in self.pool(task["work_role"]) if slot in WORKERS and slot in slots]
+        return [slot for slot in WORKERS if slot in slots]
 
     def choose_member(self, task, slots):
         """Prefer the lightest unfinished queue. Resolve ties in the role's listed order."""
@@ -578,6 +580,8 @@ class Project:
     def issue(self, task):
         if task["owner"] not in SLOTS:
             return "Choose an approved author slot"
+        if not self.model_routes_ok(task):
+            return "Keep the model-restricted stages and choose eligible slots"
         if problem := self.delegation_issue(task):
             return problem
         if task.get("work_role") and task["owner"] not in self.authors(task):
@@ -597,6 +601,10 @@ class Project:
             if slot in self.meta["unavailable"]:
                 return f"Slot {slot} unavailable"
         return ""
+
+    def model_routes_ok(self, task):
+        return all(stage in self.stages(task) and executor(task, stage) in rule["slots"]
+                   for stage, rule in task.get("model_routes", {}).items())
 
     def estimate(self, extra=(), consult=False, phase_number=None, *, all_phases=False):
         """One pass over the chosen drafts and all unfinished releases. No retries."""
@@ -1350,9 +1358,70 @@ def attest_commit(p, value):
     return "applied"
 
 
+def eligible(task, stage):
+    return task.get("model_routes", {}).get(stage, {}).get("slots", SLOTS)
+
+
+def model_label(task):
+    return "  /  ".join(stage.title() + " " + ",".join(map(str, rule["slots"]))
+                        for stage, rule in task["model_routes"].items())
+
+
+def restrict_models(p, value):
+    """Only slot indices cross into the guest. Keep the approved role intersection fixed."""
+    match = re.fullmatch(r"models ([1-9][0-9]?) (work|review|test|lead) ([1-9][0-9]{0,15}) "
+                         r"([1-9][0-9]?(?:,[1-9][0-9]?){0,15}) ([0-9a-f]{64})", value)
+    require(match)
+    number, stage, revision, choices, digest = match.groups()
+    slots = list(map(int, choices.split(",")))
+    require(slots == sorted(set(slots)) and slots[-1] in SLOTS)
+    t = p.tasks.get(int(number))
+    if not t or p.meta["revision"] != int(revision) or not p.draft(t) or not unstarted(t):
+        return "stale"
+    require(not p.phase(t["phase"]).get("free") and stage in p.stages(t)
+            and stage not in t.get("model_routes", {}))
+    if stage == "work":
+        # A manually assigned lead or reviewer may keep this assignment.
+        # Neither participates in automatic worker selection.
+        pool = p.authors(t) if t["owner"] in WORKERS or t.get("work_role") else [t["owner"]]
+    else:
+        index = CHECKS.index(stage)
+        name = t.get("stage_roles", ["", "", ""])[index]
+        excluded = p.authors_to_exclude(t) | {t.get("standby")}
+        pool = [s for s in (p.pool(name) if name else SLOTS) if s not in excluded]
+    allowed = [s for s in pool if s in slots]
+    require(allowed)
+    t.setdefault("model_routes", {})[stage] = dict(slots=sorted(allowed), digest=digest)
+    if stage == "work":
+        options = [s for s in allowed if not p.issue(dict(t, owner=s))]
+        if t["owner"] not in options:
+            t["owner"] = p.choose_member(t, options)
+            if "automatic_slot" in t:
+                t["automatic_slot"] = t["owner"]
+    else:
+        # Pin the selected checker even when it happens to be the default.
+        slot = executor(t, stage)
+        options = []
+        for candidate in allowed:
+            routes = t["routes"].copy()
+            routes[index] = candidate
+            if not p.issue(dict(t, routes=routes)):
+                options.append(candidate)
+        if slot not in options:
+            slot = p.choose_member(t, options)
+        t["routes"][index] = slot
+    require(not p.issue(t))
+    version = checkpoint_version(p.db)
+    if version < 900:
+        p.db.execute(f"PRAGMA user_version={900 + version % 100}")
+    return "applied"
+
+
 def attest(p, event):
     value = event.get("value")
     require(isinstance(value, str))
+    if value.startswith("models "):
+        return restrict_models(p, value)
     if value.startswith("commit "):
         return attest_commit(p, value)
     if value.startswith("condition "):
@@ -1981,6 +2050,8 @@ def review_assignment(p, t):
     if len(steps) == 1:
         steps.append("Accept without checks")
     rows.full_text(f"{key}  /  {t['pipeline']}" + after, " → ".join(steps))
+    if t.get("model_routes"):
+        rows.row(key + " eligible model slots", model_label(t))
     if output := output_label(t):
         rows.full_text(key + " output", output)
     if "may_wait" in t:
@@ -2176,7 +2247,7 @@ def phases(ui):
         ui.action("extend", "Add phase", lambda v: extend(p, v), "Name for the new draft, up to 48 characters")
     item = p.phase()
     if not item["released"]:
-        if m["selected"] == latest_plan(m):
+        if m["selected"] == latest_plan(m) and not any(t.get("model_routes") for t in p.rows()):
             ui.action("mode", "Use standard plan" if item.get("free") else "Use Free mode",
                       lambda: item.update(free=not item.get("free")))
         if len(WORKERS) > 1:
@@ -2414,7 +2485,7 @@ def templates(ui):
     library = m["templates"]
     for key, data in library.items():
         ui.row(key, f"{len(data)} tasks  /  " + ", ".join(item["pipeline"] for item in data))
-    if (0 < len(tasks) <= 12 and len(library) < 8 and
+    if (0 < len(tasks) <= 12 and len(library) < 8 and not any(t.get("model_routes") for t in tasks) and
             all(n in local for t in tasks for n in t["deps"])):
         def save(value):
             require(value not in library and len(value) <= 32)
@@ -2780,8 +2851,11 @@ def routing(ui):
         kind.title() + " " + str(executor(task, kind)) +
         (" (" + role_names[CHECKS.index(kind)] + ")" if role_names[CHECKS.index(kind)] else "")
         for kind in checks) or "No independent checks in this pipeline")
-    ui.row("Role selection", "Choose an approved slot or a role from Members. Roles favor the shortest queue. "
-           "Checks keep their selected slots. A held task changes only on its next attempt.")
+    if task.get("model_routes"):
+        ui.row("Eligible model slots", model_label(task))
+    else:
+        ui.row("Role selection", "Choose an approved slot or a role from Members. Roles favor the shortest queue. "
+               "Checks keep their selected slots. A held task changes only on its next attempt.")
     for i in ui.window(SLOTS, 8):
         slot_row(ui, i)
 
@@ -2822,7 +2896,9 @@ def routing(ui):
                         slot = 0
                     elif choice in m.get("pools", {}):
                         name = choice
-                        slot = p.choose_member(task, [i for i in p.pool(name) if i not in p.authors_to_exclude(task)])
+                        excluded = p.authors_to_exclude(task) | {task.get("standby")}
+                        slot = p.choose_member(task, [i for i in p.pool(name)
+                                                      if i in eligible(task, kind) and i not in excluded])
                     else:
                         slot = positive(choice, TARGET_COUNT)
                     require(slot not in p.authors_to_exclude(task) and slot not in m["unavailable"])
@@ -3559,6 +3635,9 @@ def submit(p, event):
         ui.actions[key](event["value"])
     else:
         ui.actions[key]()
+    # Edits to parent tasks, pipelines and roles may change a different
+    # task's effective checker. Reject the whole command before saving.
+    require(all(p.model_routes_ok(t) for t in p.tasks.values() if t.get("model_routes")))
     return "applied"
 
 

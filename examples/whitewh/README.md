@@ -26,6 +26,7 @@ switching or native workflow canvas.
 | Resolve one held task or proposal from the owner queue | [Review a decision](decisions.md) |
 | More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
 | A worker received an assignment but can no longer reply | [Inspect the original and choose a successor](recovery.md) |
+| Require a model or reasoning level for one task or check | [Match the draft to approved slots](models.md) in the source kit |
 | Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
 | Start a fresh draft from pending work | [Compare two quiet backups](continuity.md) |
 | Integrate a feature after the target branch moved | [Prepare and measure the combined commit](candidate.md) |
@@ -181,8 +182,8 @@ task retains its output label through acceptance. Pausing the team still
 prevents dispatch. The first wait or member option upgrades the team's
 checkpoint to at least 401 or 402. Using sub-teams, path lists or
 delegated corrections raises it to 501 or 502, standby to 601 or 602,
-automatic budget notices to 701 or 702 and Git review evidence to
-801 or 802. Earlier programs cannot
+automatic budget notices to 701 or 702, Git review evidence to
+801 or 802 and task model restrictions to 901 or 902. Earlier programs cannot
 read a newer checkpoint. Keep the matching kit for operation and recovery.
 
 To see decisions across several private source installations, use the
