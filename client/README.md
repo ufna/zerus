@@ -1702,6 +1702,14 @@ Run `scripts/activity-open-smoke.html` through `scripts/menu-smoke.py` with
 `--title "Zerus Activity open regression" --paint-column 100` to exercise
 both arrival times in WebKitGTK.
 
+Run `node scripts/composer-layout-smoke.mjs` from `client/` on Linux to
+check the first composer layout and resizing with a working session, a long
+status and the inspector. This builds a temporary Vite entry and opens it
+in private Xvfb. The production CSS split matters here. Loading the inspector
+styles on first selection could give WebKit an initial zero-size observation.
+Keep those styles available with SessionDetail while the inspector code loads
+on demand.
+
 Run `scripts/list-flicker-smoke.html` and
 `scripts/activity-conversation-preview.html?send-transition&with-file&narrow`
 through `scripts/menu-smoke.py` with Vite, using the page title for `--title`.
