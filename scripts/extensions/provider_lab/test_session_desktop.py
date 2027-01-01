@@ -888,6 +888,26 @@ class Installed(unittest.TestCase):
         self.assertEqual(self.calls, ["authorize"])
 
     @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_long_edit_uses_actual_utf8_wire_budget(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"2"').replace(
+            'API = {"view": 1}', 'API = {"view": 1, "input.edit": 1, "command": 1, "outcome": 1}').replace(
+            '"actions": []', '"actions": [dict(id="save", label="Save", input="Memo", edit=dict(initial="", max=480))]')
+        source += """
+def command(path, event):
+    assert event["value"] == "🚀" * 480
+    path.write_text(event["request"])
+    return {"status": "applied"}
+def outcome(path, event):
+    return {"status": "applied" if path.read_text() == event["request"] else "absent"}
+"""
+        ready, = self.request("add", source=source)["providers"]
+        active, = self.change(ready, "enable")
+        page = dict(provider=active["id"], surface="page", selection=None)
+        token = self.request("display", request=dict(page, op="view"))["token"]
+        command = dict(page, op="command", token=token, id="save", value="🚀" * 480)
+        self.assertEqual(self.request("display", request=command), {"status": "applied"})
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
     def test_tick_lease_does_not_admit_a_command_or_drop_membership(self):
         active, = self.change(self.add(), "enable")
         self.assertEqual(self.change_tick(active), {"idle": True})
