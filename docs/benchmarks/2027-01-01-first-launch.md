@@ -87,9 +87,18 @@ rows of overscan include the whole transcript for any valid anchor. The
 new opening calculation defers the height read until it can affect the
 result. This does not eliminate the cost of mounting the detail view.
 
+Tracing geometry reads after this change found another forced layout.
+With zero transcript rows, the first reset called `virtualizer.measure()`
+and the element observer read `offsetWidth` on the Activity scroller.
+The virtualizer now attaches with the first row. The independent panel
+resize observer stays active and supplies initial widths for an empty
+pane. The real virtualizer test in `activity-opening.render.test.ts`
+checks both the absence of that read at mount and rendering on delivery.
+
 An eight-window comparison alternated temporary release probes against
 one warm service. Both included the short Activity change. Only the
-candidate included the counter change. The probes counted synchronous
+candidate included the counter change. This comparison predates the
+empty pane attachment fix. The probes counted synchronous
 Solid computations and sampled all batches over 25 ms. All eight passed
 the selection and final roster checks. In the control the four service
 batches ran 5,329 / 5,812 / 5,607 / 6,007 computations, of which

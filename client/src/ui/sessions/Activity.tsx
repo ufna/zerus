@@ -1222,6 +1222,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     if (!reportingScroll) virtualizer.scrollOffset = scroller.scrollTop;
   };
   const virtualizer = createVirtualizer({
+    // Attaching the element observer reads offsetWidth synchronously.
+    // An empty pane has no rows to place during the selection commit.
+    get enabled() { return view.items.length > 0; },
     observeElementOffset: (instance, report) => observeElementOffset(instance, (top, scrolling) => {
       const shift = untrack(wheelShift);
       // Restore real coordinates before either the native or virtual top
@@ -1536,7 +1539,9 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
     // Resizes settle before the frame paints, so opening a session never shows
     // its content shifted by a late card, image or Markdown height for a frame.
     const column = scroller.querySelector<HTMLElement>(".act-col");
-    measurementWidth = column?.getBoundingClientRect().width ?? scroller.clientWidth;
+    // ResizeObserver supplies both widths for an initially empty pane.
+    const hasRows = view.items.length > 0;
+    if (hasRows) measurementWidth = column?.getBoundingClientRect().width ?? scroller.clientWidth;
     const measureWindow = () => {
       // Off-screen rows keep their last height as an estimate until mounted.
       // Restoring a width must not clear the entire virtual layout or mount it.
@@ -1549,7 +1554,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         setMeasuring(pending);
       });
     };
-    let viewportWidth = scroller.clientWidth;
+    let viewportWidth = hasRows ? scroller.clientWidth : 0;
     // A capped column can stay fixed while the surrounding viewport resizes.
     const widths = createActivityResize(setResizing, () => { end.settle(); settleReading(); });
     const resize = new ResizeObserver((entries) => {
