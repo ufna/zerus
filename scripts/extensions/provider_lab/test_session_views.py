@@ -65,7 +65,9 @@ class Installation(unittest.TestCase):
             if args[-2] == "revoke":
                 return b'{"status":"revoked"}'
             raise AssertionError("no other effects")
-        self.enterContext(patch.object(session_host.Host, "_run", side_effect=fake))
+        runner = patch.object(session_host.Host, "_run", side_effect=fake)
+        runner.start()
+        self.addCleanup(runner.stop)
         self.digest = sha256(self.program.read_bytes()).hexdigest()
         target = dict(machine=self.machine, slots=[dict(agent="codex", folder="/tmp")] * self.slots)
         self.review = dict(package="fixture.panels", project=str(uuid.uuid4()), sha256=self.digest,

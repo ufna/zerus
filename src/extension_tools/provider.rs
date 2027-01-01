@@ -44,11 +44,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending ON requests(grant_id,launch) WHERE val
 const HELP: &str = "hgs extension provider --describe
 hgs extension provider origin NAME --json
 hgs extension provider grant|expect|result|receipt|abandon|revoke --json
-hgs extension provider authorize|start|first|send|action|close --json
+hgs extension provider authorize|renew|start|first|send|action|close --json
 hgs extension provider access|suspend|unblock --json
 hgs extension provider caller --json
 Read one JSON object from standard input except for origin and caller. Linux and macOS.
 Result grants cannot control sessions. Only authorize enrolls reviewed launch slots.
+Renew extends a live approval's deadline with its original slots and remaining budget.
+Set the optional check flag to true to verify renewal eligibility without changing the approval.
 Use access with {} to list local approvals, then suspend with owner and grant.
 Unblock permits fresh enrollment only. See docs/provider-sessions.md.";
 
@@ -255,6 +257,10 @@ fn hash(key: &str) -> String {
 }
 
 fn open(state: &Path, create: bool) -> Result<Connection> {
+    open_inbox(state, create, OpenFlags::SQLITE_OPEN_READ_WRITE)
+}
+
+fn open_inbox(state: &Path, create: bool, access: OpenFlags) -> Result<Connection> {
     let dir = state.join("provider-inbox-v1");
     if create {
         match fs::DirBuilder::new().mode(0o700).create(&dir) {
@@ -286,11 +292,8 @@ fn open(state: &Path, create: bool) -> Result<Connection> {
         }
     }
     let expected = sqlite_file::private(&path).map_err(|_| "store")?;
-    let db = Connection::open_with_flags(
-        &path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|_| "store")?;
+    let db = Connection::open_with_flags(&path, access | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(|_| "store")?;
     sqlite_file::bind_private(&db, &path, expected).map_err(|_| "store")?;
     db.busy_timeout(Duration::from_secs(2))
         .map_err(|_| "store")?;
@@ -605,6 +608,9 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
     {
         return authority::access(None, machine, bytes);
     }
+    if op == "renew" {
+        return authority::renew(state, machine, bytes);
+    }
     let mut db = open(state, matches!(op, "grant" | "authorize" | "close"))?;
     if matches!(op, "start" | "send" | "action") {
         return authority::dispatch(&mut db, state, machine, op, bytes);
@@ -745,7 +751,7 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Ok(
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
             "sessionAuthority":{"api":"session.owner/1","maxTargets":MAX_TARGETS,"authorizeBytes":262144,"sendBytes":16384,
-              "grant":"authorize","operations":["start","first","send","action","close"],"management":["access","suspend","unblock"],
+              "grant":"authorize","renew":true,"operations":["renew","start","first","send","action","close"],"management":["access","suspend","unblock"],
               "firstMessage":true,"first":["name","session_id"],"existingSession":true,
               "existingAgents":["codex","claude","kimi"],
               "observedModel":true,"observedEffort":true,"resultTextBytes":RESULT_TEXT_BYTES},
@@ -773,7 +779,7 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Err("usage");
     };
     let op = op.to_str().ok_or("usage")?;
-    if flag == "--json" && matches!(op, "caller" | "authorize" | "start" | "send") {
+    if flag == "--json" && matches!(op, "caller" | "authorize" | "renew" | "start" | "send") {
         crate::cli::check_send_caller(false).map_err(|_| "caller")?;
         if op == "caller" {
             return Ok(json!({"status":"verified"}));
@@ -789,6 +795,7 @@ fn command(args: &[OsString]) -> Result<Value> {
                 | "revoke"
                 | "result"
                 | "authorize"
+                | "renew"
                 | "first"
                 | "start"
                 | "send"
@@ -805,7 +812,7 @@ fn command(args: &[OsString]) -> Result<Value> {
         authority::require_local_owner()?;
     }
     let limit = match op {
-        "authorize" => 262_144,
+        "authorize" | "renew" => 262_144,
         "send" => 16_384,
         _ => 4096,
     };
@@ -840,7 +847,8 @@ pub(super) fn run(args: &[OsString]) -> ExitCode {
     }
     match command(args) {
         Ok(value)
-            if value["status"] == "closed" && !matches!(args.first(),Some(v) if v=="receipt") =>
+            if value["status"] == "closed"
+                && !matches!(args.first(),Some(v) if v=="receipt" || v=="renew") =>
         {
             eprintln!("{value}");
             ExitCode::FAILURE

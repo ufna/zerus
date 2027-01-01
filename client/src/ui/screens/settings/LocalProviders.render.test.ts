@@ -40,6 +40,8 @@ const active = { ...first, enabled: true, generation: "2".repeat(32) };
 const second = { id: "studio.notes", name: "Notes", digest: "b".repeat(64), generation: "3".repeat(32), enabled: true };
 const ready = { ...first, session: { targets: 3, phase: "ready", expires: null } } as const;
 const running = { ...active, session: { targets: 3, phase: "active", expires: 2000000000 } } as const;
+const renewing = { ...running, generation: "5".repeat(32), enabled: false,
+  session: { ...running.session, phase: "renewing", renewUntil: running.session.expires + 3600 } } as const;
 const ended = { ...first, generation: "4".repeat(32), session: { ...running.session, phase: "ended" } } as const;
 const inventory = (...providers: InstalledProvider[]) => ({ available: true, providers });
 const pin = (op: string, item: InstalledProvider) => ({ op, id: item.id, generation: item.generation });
@@ -1175,6 +1177,161 @@ it.each(["enrolling", "expired"] as const)("lets %s session access close even wi
   await settle();
   expect(action(card(item), "Remove…")).toBeTruthy();
   expect(requests()).toEqual([{ request: { op: "list" } }, { request: pin("disable", item) }]);
+});
+
+it("extends only the deadline after native review and never submits destinations, approval or time", async () => {
+  const item = { ...running, session: { ...running.session, resultTextBytes: 384, placements: [
+    { agent: "codex", computer: "" }, { agent: "claude", computer: "studio" },
+    { agent: "kimi", computer: "studio", name: "kimi/reviewer" },
+  ] } } as const;
+  const extended = { ...item, session: { ...item.session, expires: renewing.session.renewUntil } };
+  ipc.registry.mockResolvedValueOnce(inventory(item, second)).mockResolvedValueOnce(inventory(item, second))
+    .mockResolvedValueOnce(inventory(extended, second));
+  mount(ExtensionsSection);
+  await settle();
+  const original = providerRegistry.inventory()!.providers[0];
+  const button = action(card(item), "Extend access…");
+  expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toContain("Expires");
+  expect(action(card(second), "Extend access…")).toBeUndefined();
+  expect(providerRegistry.change("renew", original, [])).toBeUndefined();
+  expect(providerRegistry.change("renew", providerRegistry.inventory()!.providers[1])).toBeUndefined();
+  setExtensionsPaused(true);
+  expect(button.disabled).toBe(true);
+  expect(providerRegistry.change("renew", original)).toBeUndefined();
+  setExtensionsPaused(false);
+  button.click();
+  expect(button.disabled).toBe(true);
+  await settle();
+  expect(providerRegistry.inventory()?.providers[0]).toBe(original);
+  button.click();
+  await settle();
+  expect(providerRegistry.inventory()?.providers[0]).toEqual(extended);
+  expect(providerRegistry.change("renew", original)).toBeUndefined();
+  document.body.appendChild(button).click();
+  expand(extended);
+  expect(card(extended).textContent).toContain("128 starts and messages");
+  expect(card(extended).textContent).toContain("kimi/reviewer");
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", item), pin("renew", item)]);
+});
+
+it.each([running, renewing])("shows a preflight error only when the old deadline is still active, %j", async next => {
+  ipc.registry.mockResolvedValueOnce(inventory(running)).mockRejectedValueOnce("unavailable")
+    .mockResolvedValueOnce(inventory(next));
+  mount(ExtensionsSection);
+  await settle();
+  action(card(running), "Extend access…").click();
+  await settle();
+  expect(group().textContent).toContain(next === running ? "The current deadline still applies" : "New work is paused");
+  expect(group().textContent).not.toContain("Local providers are unavailable on this computer");
+  expect(action(card(next), "Disable").disabled).toBe(false);
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", running), { op: "list" }]);
+});
+
+it("checks an interrupted extension once and waits for an explicit finish on the same installation", async () => {
+  const extended = { ...running, session: { ...running.session, expires: renewing.session.renewUntil } };
+  ipc.registry.mockResolvedValueOnce(inventory(running, second)).mockRejectedValueOnce("unknown")
+    .mockResolvedValueOnce(inventory(renewing, second)).mockResolvedValueOnce(inventory(extended, second));
+  mount(ExtensionsSection);
+  await settle();
+  action(card(running), "Extend access…").click();
+  await settle();
+  expect(localProviders()).toEqual([second.id]);
+  expect(group().textContent).toContain("Check the refreshed access status");
+  expect(card(renewing).textContent).toContain("Access extension incomplete");
+  expect(card(renewing).querySelector("[role=alert]")?.textContent).toContain("New work is paused");
+  expect(action(card(renewing), "Disable").disabled).toBe(false);
+  for (const label of ["Enable…", "Remove…", "Open", "Extend access…"])
+    expect(action(card(renewing), label)).toBeUndefined();
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", running), { op: "list" }]);
+  action(card(renewing), "Finish extension…").click();
+  await settle();
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", running), { op: "list" }, pin("renew", renewing)]);
+  expect(providerRegistry.inventory()?.providers[0]).toEqual(extended);
+  expect(action(card(extended), "Open").disabled).toBe(false);
+  expect(action(card(extended), "Finish extension…")).toBeUndefined();
+});
+
+it.each([["settings_unsupported", "does not support extending access"], ["stale", "Refresh and review it again"]])(
+  "reports %s on extension and permits disabling a pending grant without a runtime", async (error, hint) => {
+    ipc.registry.mockResolvedValueOnce(inventory(renewing)).mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({ available: false, reason: "runtime", providers: [renewing] })
+      .mockResolvedValueOnce(inventory(ended));
+    mount(ExtensionsSection);
+    await settle();
+    action(card(renewing), "Finish extension…").click();
+    await settle();
+    expect(group().textContent).toContain(hint);
+    expect(action(card(renewing), "Finish extension…").disabled).toBe(true);
+    setExtensionsPaused(true);
+    action(card(renewing), "Disable").click();
+    await settle();
+    expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", renewing), { op: "list" }, pin("disable", renewing)]);
+    expect(action(card(ended), "Finish extension…")).toBeUndefined();
+    expect(providerRegistry.change("renew", providerRegistry.inventory()!.providers[0])).toBeUndefined();
+  });
+
+it("replaces the expiration timer only after all computers confirm the new deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime((running.session.expires - 2) * 1000);
+    const extended = { ...running, session: { ...running.session, expires: renewing.session.renewUntil } };
+    const expired = { ...ended, session: { ...extended.session, phase: "expired" } } as const;
+    ipc.registry.mockResolvedValueOnce(inventory(running)).mockResolvedValueOnce(inventory(renewing))
+      .mockResolvedValueOnce(inventory(extended)).mockResolvedValueOnce(inventory(expired));
+    mount(ExtensionsSection);
+    await settle();
+    action(card(running), "Extend access…").click();
+    await settle();
+    expect(providerRegistry.issue()).toBeUndefined();
+    expect(action(card(renewing), "Disable").disabled).toBe(false);
+    action(card(renewing), "Finish extension…").click();
+    await settle();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", running), pin("renew", renewing)]);
+    expect(localProviders()).toEqual([running.id]);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", running), pin("renew", renewing), { op: "list" }]);
+    expect(action(card(expired), "Extend access…")).toBeUndefined();
+    expect(localProviders()).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("uses the original deadline to stop retries but keeps Disable available while some grants may be extended", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime((renewing.session.expires - 2) * 1000);
+    ipc.registry.mockResolvedValueOnce(inventory(renewing)).mockResolvedValueOnce(inventory(renewing))
+      .mockResolvedValueOnce(inventory(ended));
+    mount(ExtensionsSection);
+    await settle();
+    expect(action(card(renewing), "Finish extension…")).toBeTruthy();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(action(card(renewing), "Finish extension…")).toBeUndefined();
+    expect(card(renewing).textContent).toContain("The original deadline has passed");
+    expect(providerRegistry.change("renew", providerRegistry.inventory()!.providers[0])).toBeUndefined();
+    action(card(renewing), "Disable").click();
+    await settle();
+    expect(requests().map(v => v.request)).toEqual([{ op: "list" }, { op: "list" }, pin("disable", renewing)]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("accepts a proposed deadline only for a disabled, partially extended installation", () => {
+  const { expires, renewUntil } = renewing.session;
+  const list = (change: object, enabled = false) => providerInventory({ available: true, providers: [
+    { ...renewing, enabled, session: { ...renewing.session, ...change } },
+  ] });
+  const previous = list({})!;
+  expect(previous.providers).toEqual([renewing]);
+  expect(list({}, true)).toBeUndefined();
+  expect(list({ phase: "active" }, true)).toBeUndefined();
+  expect(list({ phase: "ended" })).toBeUndefined();
+  expect(list({ expires: null })).toBeUndefined();
+  expect(list({ approved: true })).toBeUndefined();
+  for (const value of [undefined, null, expires, expires - 1, renewUntil + 0.5, expires + 86401, String(renewUntil)])
+    expect(list({ renewUntil: value })).toBeUndefined();
+  expect(providerInventory(inventory(renewing), previous)?.providers[0]).toBe(previous.providers[0]);
+  const changed = { ...renewing, session: { ...renewing.session, renewUntil: renewUntil + 1 } };
+  expect(providerInventory(inventory(changed), previous)?.providers[0]).not.toBe(previous.providers[0]);
 });
 
 it("rechecks the native inventory once at expiry and retires the open page without a write", async () => {

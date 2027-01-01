@@ -112,6 +112,7 @@ mod supported {
         stage!(
             "session_desktop.py",
             "session_host.py",
+            "session_renewal.py",
             "session_update.py",
             "session_views.py",
             "lifecycle.py",
@@ -128,7 +129,10 @@ mod supported {
             root.to_str().ok_or("store")?.to_owned(),
             owner.to_str().ok_or(UNAVAILABLE)?.to_owned(),
         ];
-        let owner_call = matches!(request["op"].as_str(), Some("enable" | "disable" | "tick"));
+        let owner_call = matches!(
+            request["op"].as_str(),
+            Some("enable" | "renew" | "disable" | "tick")
+        );
         let invocation = Invocation {
             args,
             stdin: Some(serde_json::to_vec(request).map_err(|_| "invalid")?),
@@ -178,7 +182,7 @@ mod supported {
 
     fn interrupted(request: &Value) -> &'static str {
         match request["op"].as_str() {
-            Some("add" | "enable" | "disable" | "remove") => "unknown",
+            Some("add" | "enable" | "renew" | "disable" | "remove") => "unknown",
             _ => UNAVAILABLE,
         }
     }
@@ -222,7 +226,7 @@ mod supported {
         // revocation of a different installation. The registry serializes
         // admissions before releasing its lock for owner I/O.
         let lane = match request["op"].as_str() {
-            Some("enable") => &ENROLL,
+            Some("enable" | "renew") => &ENROLL,
             Some("disable") => &REVOKE,
             _ => &EXCHANGE,
         };
@@ -339,7 +343,7 @@ mod supported {
         let op = req["op"].as_str().ok_or("invalid")?;
         match op {
             "add" | "list" if fields.len() == 1 => Ok(op),
-            "enable" | "disable" | "remove"
+            "enable" | "renew" | "disable" | "remove"
                 if (fields.len() == 3
                     || (op == "enable"
                         && fields.len() == 4
@@ -355,15 +359,25 @@ mod supported {
         }
     }
 
-    fn pin<'a>(list: &'a Value, req: &Value) -> Result<&'a str> {
-        let row = list["providers"]
+    fn pinned_row<'a>(list: &'a Value, req: &Value) -> Result<(&'a Value, &'a str)> {
+        let mut rows = list["providers"]
             .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|row| row["id"] == req["id"] && row["generation"] == req["generation"])
-            })
-            .ok_or("stale")?;
-        row["digest"].as_str().filter(|s| hex(s, 64)).ok_or("store")
+            .ok_or("store")?
+            .iter()
+            .filter(|row| row["id"] == req["id"]);
+        let row = rows.next().ok_or("stale")?;
+        if rows.next().is_some() || row["generation"] != req["generation"] {
+            return Err("stale");
+        }
+        let digest = row["digest"]
+            .as_str()
+            .filter(|s| hex(s, 64))
+            .ok_or("store")?;
+        Ok((row, digest))
+    }
+
+    fn pin<'a>(list: &'a Value, req: &Value) -> Result<&'a str> {
+        Ok(pinned_row(list, req)?.1)
     }
 
     async fn reason(root: &Path) -> Option<&'static str> {
@@ -382,7 +396,9 @@ mod supported {
         }
         let op = validate(&request)?.to_owned();
         let _dialog = match op.as_str() {
-            "add" | "enable" | "remove" => Some(DIALOG.try_acquire().map_err(|_| "busy")?),
+            "add" | "enable" | "renew" | "remove" => {
+                Some(DIALOG.try_acquire().map_err(|_| "busy")?)
+            }
             _ => None,
         };
         let root = directory(&app);
@@ -391,7 +407,7 @@ mod supported {
         } else {
             reason(&root).await
         };
-        if unavailable.is_some() && matches!(op.as_str(), "add" | "enable") {
+        if unavailable.is_some() && matches!(op.as_str(), "add" | "enable" | "renew") {
             return Err(UNAVAILABLE);
         }
         // A missing interpreter cannot prove an existing inventory is empty.
@@ -409,16 +425,17 @@ mod supported {
                 .map(|source| (json!({"op":"add", "source":source}), Vec::<fs::File>::new())),
             "disable" => Some((request, Vec::new())),
             _ => {
-                let digest = pin(&list, &request)?.to_owned();
+                let (row, digest) = pinned_row(&list, &request)?;
+                let digest = digest.to_owned();
                 let id = request["id"].as_str().ok_or("invalid")?.to_owned();
                 let remove = op == "remove";
                 if !remove {
                     request["digest"] = json!(digest);
                 }
-                let session = list["providers"]
-                    .as_array()
-                    .and_then(|rows| rows.iter().find(|row| row["id"] == id)?.get("session"))
-                    .cloned();
+                let session = row.get("session").cloned();
+                if op == "renew" {
+                    sessions::check_renewable(row)?;
+                }
                 if request.get("targets").is_some() && session.is_none() {
                     return Err("invalid");
                 }

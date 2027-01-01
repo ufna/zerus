@@ -499,8 +499,9 @@ and edit **Task details** in place. Save one line of up to 480 UTF-8 bytes
 within the assignment budget, or enter `-` to clear it. Inspect the new
 message before approval. Task text and acceptance share
 108 UTF-8 bytes by default. [New team](new-team.md) can generate a plan with
-up to 768 bytes per assignment including its details. The desktop approval lasts up to 24 hours and allows
-128 session acquisitions and sends combined. A first-pass estimate
+up to 768 bytes per assignment including its details. The desktop approval
+allows 128 session acquisitions and sends combined. Renewing desktop access
+extends the deadline and keeps the original operation count. A first-pass estimate
 includes unfinished releases. Leave room for corrections. The Linux
 [source operator](quota.md) supports a separate grant from 1 to 1,024
 operations. Grants above 128 require a matching generated program.

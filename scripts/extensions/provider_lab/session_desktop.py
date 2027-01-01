@@ -20,7 +20,7 @@ import time
 import uuid
 
 if __package__:
-    from . import channel, desktop, session_views, views
+    from . import channel, desktop, session_renewal, session_views, views
     from .desktop import Failure, _check
     from .protocol import opaque
     from .session_host import (Host, UnsupportedSchema, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes,
@@ -28,6 +28,7 @@ if __package__:
 else:
     import channel
     import desktop
+    import session_renewal
     import session_views
     import views
     from desktop import Failure, _check
@@ -48,7 +49,7 @@ def _table(program_bytes, targets):
 
 # The shared display registry keeps its existing schema and version.
 TABLE = _table(channel.SESSION_PROGRAM_BYTES, channel.SESSION_TARGETS)
-PHASES = {"active": "active", "closing": "closing", "enrolling": "enrolling",
+PHASES = {"active": "active", "renewing": "renewing", "closing": "closing", "enrolling": "enrolling",
           "expired": "expired", "revoked": "ended", "removed": "ended"}
 
 
@@ -219,7 +220,7 @@ def _verified(host, row):
            and original["generation"] == host.generation and original["program_digest"] == row["digest"]
            and original["package"] == row["id"] and original["project"] == project
            and original["scope_digest"] == sha256(info["targets"]).hexdigest()
-           and original["budget"] == 128 and original["expires"] == info["expires"], "store")
+           and original["budget"] == 128, "store")
     owners = _owners(host)
     custom = row["owner_generation"] != host.generation
     if state == "removed":
@@ -228,6 +229,7 @@ def _verified(host, row):
         _check((not custom or re.fullmatch(host.generation + "/[a-f0-9]{64}", row["owner_generation"]))
                and all(r["approval"] is None for r in owners), "store")
         return state, info["expires"], None
+    session_renewal.verify(host, owners, original["expires"], info)
     if custom:
         _check(row["owner_generation"] == _registration(host, owners), "store")
     else:
@@ -252,13 +254,13 @@ def _verified(host, row):
         machine = owner["machine"]
         key = json.loads(owner["approval"])["key"]
         grant = dict(package=row["id"], project=project, sha256=row["digest"], generation=host.generation,
-                     owner=machine, slots=slots[machine], expires=info["expires"], limit=128, per_hour=128, key=key)
+                     owner=machine, slots=slots[machine], expires=original["expires"], limit=128, per_hour=128, key=key)
         _check(_id(key) and owner["approval"] == _bytes(grant)
                and (owner["grant_id"] is None or _id(owner["grant_id"]) and owner["attempted"])
                and 0 <= owner["closed"] <= owner["attempted"] <= 1
                and (state in ("closing", "revoked") or not owner["closed"])
                and (state != "revoked" or owner["closed"] == owner["attempted"])
-               and (state not in ("active", "expired") or owner["grant_id"]), "store")
+               and (state not in ("active", "renewing", "expired") or owner["grant_id"]), "store")
     return state, info["expires"], placements if custom else None
 
 
@@ -266,8 +268,11 @@ def _verify(host, row):
     with host.db:
         host.db.execute("BEGIN")
         state, expires, placements = _verified(host, row)
+    _check(expires == host.expires, "stale")
     if state == "active" and not host.active(host.generation):
         state = host._status()
+    if state == "renewing" and session_renewal.expired(host):
+        state = "closing"
     return PHASES[state], expires, placements
 
 
@@ -327,7 +332,9 @@ def _entry(root, cli, row, db, *, inventory=False):
         if row["owner_generation"] is not None:
             with closing(Host(_root(root, row), cli=cli)) as host:
                 phase, expires, placements = _verify(host, row)
-                if phase == "active" and placements and not _reservations(db, host, row):
+                if phase == "renewing":
+                    pending = session_renewal.latest(host)["expires"]
+                if phase in ("active", "renewing") and placements and not _reservations(db, host, row):
                     # Preserve the route to revoke, never restore spent authority.
                     phase = "closing"
     except (Failure, OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError, RecursionError):
@@ -339,6 +346,8 @@ def _entry(root, cli, row, db, *, inventory=False):
     # separate UUID, which is not an identifier chosen by the renderer.
     pin = _display_generation(row, phase)
     session = dict(targets=row["targets"], phase=phase, expires=expires)
+    if phase == "renewing":
+        session["renewUntil"] = pending
     if result_limit:
         session["resultTextBytes"] = result_limit
     if placements is not None:
@@ -367,6 +376,7 @@ def _enroll(root, db, cli, row, scope, targets):
         source.write_bytes(row["program"])
         host = Host.prepare(_root(root, {"installation": installation}), source, review, cli=cli)
     with closing(host), db:
+        (host.root / "tools.lock").touch(mode=0o600, exist_ok=False)
         # Never issue an approval before a reopenable registration. Losing
         # the response cannot authorize a second grant under a fresh key.
         _check(list(host.targets.values()) == targets, "store")
@@ -482,6 +492,23 @@ class _ToolJournal(Host):
 
 
 @contextmanager
+def _tool_use(host, mode):
+    # Hold a shared lock even between measurements, when no writer lease
+    # should be held. Old installations create the lock on first use.
+    path = host.root / "tools.lock"
+    fd = os.open(path, os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, 0o600)
+    try:
+        desktop._private(os.fstat(fd), stat.S_ISREG)
+        try:
+            fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Failure("busy") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
 def local_tool(root, name, digest, *, generation=None):
     """Bind a trusted, same-user SDK tool to an installed journal.
 
@@ -507,7 +534,7 @@ def local_tool(root, name, digest, *, generation=None):
             break
         except (Failure, BlockingIOError, sqlite3.OperationalError) as err:
             _wait_for_tool_lock(err, deadline)
-    with closing(host):
+    with closing(host), _tool_use(host, fcntl.LOCK_SH):
         with host._lock():
             host._require()
         yield host
@@ -533,12 +560,10 @@ def _tick(host, root, row):
         os.close(fd)
 
 
-def _remove_session(root, cli, db, row, phase):
-    # The caller holds the registry lock and has checked the exact public
-    # generation. The native child locks its reservation before entering the
-    # tool. Keep that inode locked until its name and the registration are
-    # gone so a delayed child must fail its own identity check.
-    pin = _display_generation(row, "active")
+@contextmanager
+def _idle_action(root, row):
+    # The caller holds the registry lock. A detached child can still be
+    # recording a result even if the desktop that launched it has exited.
     key = sha256(row["id"].encode()).hexdigest()
     receipt = root / f"local-action-{key}.json"
     with ExitStack() as locks:
@@ -558,12 +583,44 @@ def _remove_session(root, cli, db, row, phase):
             desktop._private(held, stat.S_ISREG)
             _check(held.st_size <= 16384, "store")
             _check(os.path.samestat(info, held) and os.path.samestat(receipt.lstat(), held), "stale")
+        yield (receipt, info) if info is not None else None
+
+
+@contextmanager
+def _renewal_window(root, row, host):
+    # Revalidate after discovery. A native review holds the trust file,
+    # its child holds the receipt. Don't invalidate a running measurement.
+    with desktop._store(root, False) as db:
+        _check(db is not None and _records(db).get(row["id"]) == row, "stale")
+        if "/" in row["owner_generation"]:
+            _check(_reservations(db, host, row, advance=True), "stale")
+        pin = _display_generation(row, "active")
+        with ExitStack() as locks:
+            try:
+                fd = os.open(root / f"local-tool-{pin}.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+            except FileNotFoundError:
+                pass
+            else:
+                locks.callback(os.close, fd)
+                desktop._private(os.fstat(fd), stat.S_ISREG)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise Failure("busy") from None
+            with _idle_action(root, row), _tool_use(host, fcntl.LOCK_EX):
+                yield
+
+
+def _remove_session(root, cli, db, row, phase):
+    pin = _display_generation(row, "active")
+    with _idle_action(root, row) as receipt:
         if phase == "ended":
             with closing(Host(_root(root, row), cli=cli)) as host:
                 host.remove()
-        if info is not None:
-            _check(os.path.samestat(receipt.lstat(), info), "stale")
-            receipt.unlink()
+        if receipt is not None:
+            path, info = receipt
+            _check(os.path.samestat(path.lstat(), info), "stale")
+            path.unlink()
         (root / f"local-tool-{pin}.json").unlink(missing_ok=True)
         with db:
             if "/" in (row["owner_generation"] or "") and _progress(db, row):
@@ -632,6 +689,13 @@ def dispatch(root, req, *, cli):
             _check(phase == "active", "unavailable")
         else:
             fields = {"op", "id", "generation"}
+            if op == "renew":
+                fields.update(("previous", "expires", "digest"))
+                # The management channel does not carry JSON numbers.
+                req = req.copy()
+                for key in ("previous", "expires"):
+                    _check(type(req.get(key)) is str and re.fullmatch("[1-9][0-9]{0,11}", req[key]))
+                    req[key] = int(req[key])
             if op == "enable":
                 fields.update(("scope", "digest"))
                 # Only a native review for this exact source can opt in.
@@ -643,11 +707,14 @@ def dispatch(root, req, *, cli):
             _check(entry["generation"] == req["generation"], "stale")
             if op == "enable":
                 _check(phase == "ready" and req["digest"] == row["digest"], "stale")
+            elif op == "renew":
+                _check(phase in ("active", "renewing") and row["digest"] == req["digest"]
+                       and entry["session"]["expires"] == req["previous"], "stale")
             elif op == "remove":
                 _check(phase in ("ready", "ended"), "stale")
                 _remove_session(root, cli, db, row, phase)
             elif op == "disable":
-                _check(phase in ("active", "enrolling", "expired", "closing"), "stale")
+                _check(phase in ("active", "renewing", "enrolling", "expired", "closing"), "stale")
                 if "/" in row["owner_generation"]:
                     saved = _progress(db, row)
                     if saved:
@@ -677,7 +744,18 @@ def dispatch(root, req, *, cli):
             if op == "tick":
                 host.desktop_limits = True
                 return _tick(host, root, row)
-            if op == "enable":
+            if op == "renew":
+                with host._lock(seconds=4):
+                    # An earlier review may have completed or been revoked
+                    # while the user was reading the native dialog.
+                    _check(_verify(host, row)[0] == phase, "stale")
+                    if phase == "active":
+                        # Spare a running tool the wait for remote preflight.
+                        # Reacquire these locks at the actual transition.
+                        with _renewal_window(root, row, host):
+                            pass
+                    session_renewal.extend(host, _owners(host), req, phase, _renewal_window(root, row, host))
+            elif op == "enable":
                 contact = None
                 if "/" in row["owner_generation"]:
                     host.cli_timeout = 9

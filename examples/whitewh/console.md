@@ -62,6 +62,20 @@ Keep the original kit while resolving outstanding actions. The desktop
 and terminal can inspect the same attempt. Each uses its own review
 and confirmation.
 
+### After renewing desktop access
+
+Keep the same installed team. Its attachment, attempts and saved results
+remain in place. Check the new **Approval expires** time. Review any
+unfinished approval again, including a pending recovery. Use the original
+attempt number when looking up a result. If your older kit cannot read
+the renewed team, connect and verify a compatible kit version on that
+installation. You can skip **Attach tools** if the original attachment
+already succeeded.
+
+Renewal keeps the original limit of 128 session acquisitions and sends
+combined, including operations already spent. Separate automation policies
+keep their own deadlines.
+
 ### Use the terminal
 
 Run the following from the kit root. Set `PROGRAM_SHA256` to the reviewed

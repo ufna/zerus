@@ -3,7 +3,10 @@
 import importlib.util
 import json
 import re
+import runpy
+import sys
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -454,6 +457,92 @@ class FoundryTests(unittest.TestCase):
         self.port.receipts["review-20-1"]["result"] = 1
         report = self.step()
         self.assertEqual((report["status"], report["completed"]), ("blocked", 19))
+
+
+class CompanionRenewal(unittest.TestCase):
+    # Keep the exported SDK importable until the last worker starts.
+    # The channel loads its macOS sandbox module at worker launch.
+    @patch.dict(sys.modules)
+    def test_deadline_changes_consent_without_resetting_attempts_or_pending_lookups(self):
+        root = Path(__file__).resolve().parents[2]
+        with patch.object(sys, "path", [str(root), *sys.path]):
+            from scripts.extensions.provider_lab import test_session_desktop
+        if not test_session_desktop.ISOLATED:
+            self.skipTest("Opt in to the desktop sandbox")
+        installed = test_session_desktop.Installed()
+        self.addCleanup(installed.doCleanups)
+        installed.setUp()
+        _, active, kit, gate, _, _, companion = installed._foundry_with_pending_build()
+        tool = runpy.run_path(str(kit / "tool.py"))
+        sdk = tool["session_desktop"]
+        manager = test_session_desktop.manager
+        document = installed.root.parent / "evidence"
+
+        fields = {"evidence": str(document)}
+
+        def renew():
+            previous = active["session"]["expires"]
+            deadline = previous + 43200
+
+            def owner(machine, argv, data=None):
+                self.assertEqual(machine, installed.machine)
+                if argv[2] == "--describe":
+                    return dict(sessionAuthority=dict(api="session.owner/1", renew=True))
+                self.assertEqual(argv[2], "renew")
+                request = json.loads(data)
+                self.assertEqual(request["approval"]["expires"], previous)
+                return dict(status="eligible" if request.get("check") else "renewed", grant=request["grant"],
+                            request=request["request"], expires=deadline)
+
+            with patch.object(time, "time", return_value=previous - 43200), \
+                    patch.object(manager.Host, "_call", side_effect=owner):
+                renewed, = installed.request("renew", id=active["id"], generation=active["generation"],
+                                             digest=active["digest"], previous=str(previous),
+                                             expires=str(deadline))["providers"]
+            self.assertEqual(renewed["generation"], active["generation"])
+            self.assertEqual(renewed["session"]["expires"], deadline)
+            active.update(renewed)
+            return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(deadline))
+
+        worker = tool["channel"].Worker
+        invoke = worker.invoke
+        calls = []
+
+        def interrupt(instance, host, method, event):
+            calls.append((method, event["request"]))
+            if committed:
+                invoke(instance, host, method, event)
+            raise TimeoutError
+
+        for attempt, committed in enumerate((False, True), 1):
+            document.write_bytes(b"verified synthetic build")
+            prior = companion("attest", fields)
+            deadline = renew()
+            self.assertEqual(companion("attest", fields, expect=prior["scopeSha256"])["status"], "refused")
+            fresh = companion("attest", fields)
+            self.assertIn(dict(label="Approval expires", value=deadline), fresh["review"])
+            self.assertIn(dict(label="Confirmation attempt", value=f"{attempt} of 4"), fresh["review"])
+            application = dict(version=1, registry=str(installed.root), provider=active["id"],
+                               digest=active["digest"], generation=active["generation"], operation="attest",
+                               values=fields, expect=fresh["scopeSha256"])
+            with patch.object(worker, "invoke", interrupt):
+                self.assertEqual(tool["handle"](application)["status"], "unknown")
+            document.unlink()
+            pending = companion("recover")
+            deadline = renew()
+            self.assertEqual(companion("recover", expect=pending["scopeSha256"])["status"], "refused")
+            lookup = companion("recover")
+            self.assertIs(lookup["lookupOnly"], True)
+            self.assertIn(dict(label="Approval expires", value=deadline), lookup["review"])
+            self.assertNotIn(gate["ticket"], json.dumps(lookup))
+            self.assertEqual(companion("recover", expect=lookup["scopeSha256"])["status"], "done")
+            with sdk.local_tool(installed.root, active["id"], active["digest"]) as host:
+                with host._lock():
+                    notes = list(host.db.execute("SELECT guest,status FROM notifications ORDER BY rowid"))
+                    self.assertEqual(calls, [("notify", n["guest"]) for n in notes])
+                    self.assertEqual([n["status"] for n in notes], ["refused", "applied"][:attempt])
+                    self.assertFalse(host.unsettled())
+        self.assertIn("Recorded evidence", companion()["message"])
 
 
 if __name__ == "__main__":

@@ -140,6 +140,17 @@ class ResumedDesktop(ManagerTest):
             time.sleep(.05)
         worker, request, _ = app.test.sends[0]
         self.assertEqual(app.owner.cli("receipt", app.test.lookups[request])["status"], "waiting")
+        # Real local grant and CLI, with a scripted worker holding a ticket.
+        # Move the deadline through the manager running in a fresh process.
+        before, = app.owner.cli("access", {})["entries"]
+        previous = enabled["session"]["expires"]
+        expires = int(time.time()) + 86400
+        self.assertGreater(expires, previous)
+        renewed, = self.restart("renew", **pin, digest=digest, previous=str(previous), expires=str(expires))["providers"]
+        self.assertEqual(renewed, dict(enabled, session=dict(enabled["session"], expires=expires)))
+        after, = app.owner.cli("access", {})["entries"]
+        self.assertEqual(after, dict(before, expires=expires))
+        self.assertEqual(app.owner.cli("receipt", app.test.lookups[request])["status"], "waiting")
         self.assertFalse(self.restart("tick", **pin)["idle"])
         self.assertEqual(self.restart("display", request=approval_receipt), {"status": "applied"})
         self.assertEqual(len(app.test.sends), 1)

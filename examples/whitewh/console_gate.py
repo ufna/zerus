@@ -503,15 +503,22 @@ def _installed_review(args, host, *, desktop):
     action = args.action
     control.require(not args.recheck or action == "build", "recheck_requires_build")
     with host._lock(seconds=1):
-        program, expires = host.db.execute("SELECT program,expires FROM installation").fetchone()
+        host._require()
+        expires = host.expires
+        program, = host.db.execute("SELECT program FROM installation").fetchone()
         control.require(source.reviewed_program(host, program) and control.digest(program) == args.program,
                         "wrong_kit_or_program")
         pin = dict(format="whitewh.installed/1", program=args.program, generation=host.generation,
                    installation=host.record["installation"], expires=expires)
-        # Preserve default installations' existing attachment and recovery bindings.
         if args.desktop_key is not None:
             pin["package"] = host.record["id"]
-        binding = _digest(pin)
+        # A renewal changes the deadline in every new approval, but the
+        # guest's one-time tools binding and notification IDs live for the
+        # original installation. Never rewrite a checkpoint on renewal.
+        original = source.require_installation(host)
+        control.require(original["generation"] == host.generation and original["program_digest"] == args.program
+                        and 0 < original["expires"] <= expires, "wrong_installation")
+        binding = _digest(dict(pin, expires=original["expires"]))
         if action in ("status", "recover", "cancel"):
             return _installed_receipt(args, host, pin, binding, program)
         control.require(args.stage is None and args.task is None and args.attempt is None, "unexpected_attempt")

@@ -317,6 +317,39 @@ program digest. The owner checks that reservation on enrollment, attachment
 and send. A normal pause grants no session access. Complete or discard
 the transfer before approving a different program.
 
+## Extend a running session provider
+
+In **Local providers**, choose **Extend access…** before the deadline.
+Review the program, ordered targets and both deadlines. The new deadline is 24 hours from the start of this review.
+The same installation keeps its agents, results, in-flight work, pending
+recovery requests and remaining budget. The total stays at 128 starts
+and messages combined. Hourly limits and separate automation approvals
+keep their original terms. There is no automatic renewal.
+
+Let running companion tools finish first, including any terminal Build.
+During a measurement the desktop can report that the installation is busy.
+Before pausing dispatch, Zerus checks every computer for compatibility,
+the original grant, folders and attached sessions. A failed check leaves
+the previous deadline in place. If an attached worker has changed, inspect
+that session before continuing. Extending cannot replace a worker.
+
+After these checks, Zerus pauses scheduling while the owners apply the
+decision. A disconnection or a change between check and apply can leave
+the renewal incomplete. Reconnect and use **Finish extension…** before
+the previous deadline. This reuses the saved requests and deadline.
+After all computers confirm, refresh open pages and review any pending
+tool action again. If an owner can no longer accept the decision, choose
+**Disable**. When the old deadline passes during a partial renewal,
+finish disabling on every computer. An owner that already accepted the
+extension can retain it until the new deadline or explicit revocation.
+
+Use a compatible companion kit after renewal. If an older kit reports a
+store error, disconnect it and verify the updated kit before reconnecting.
+An older desktop may show a renewed installation as unavailable after
+rollback. In that case [suspend the grant](#stop-a-module-on-this-computer)
+with `hgs extension provider suspend --json` on each owning computer
+and finish disabling from a compatible desktop.
+
 ## Stop a module on this computer
 
 From a local terminal, list session approvals on the executing computer.
@@ -374,6 +407,23 @@ environment or arbitrary commands come from the module.
   revoking any approval.
   For rotation supply the previous
   `{grant,key}` under `previous` after closing every original owner.
+* `renew` requires `sessionAuthority.renew: true`. Supply `grant`, a new
+  UUID `request`, `approval` and the proposed integer `expires` in Unix
+  seconds. Use the original authorization body including its key and
+  ordered slots, omit `previous` and set `approval.expires` to the current
+  deadline. The new deadline must be later and within 24 hours of the
+  owner's clock. First send this request with `check: true` to each owner.
+  A read-only check returns `{status:"eligible",grant,request,expires}`.
+  It reserves nothing. Persist the decision and the per-owner request IDs
+  before sending the same requests without `check`. Each owner checks the
+  scope again and records the deadline and receipt together. Require
+  `{status:"renewed",grant,request,expires}` with the exact request values.
+  A closed grant returns `{status:"closed"}`. Any other reply or error
+  leaves the extension unconfirmed. Recover a lost reply only with the
+  original request while the grant and pins still match. An attached
+  worker may exit after commit. Its exact receipt remains readable,
+  while a new renewal or send still requires the live original worker.
+  This operation issues no start, message or result ticket.
 * `start` binds `grant`, `key`, `request`, `input_sha256`, `target` and `slot`.
   The owner checks the directory identity. For a fresh slot it constructs the launch.
   Its receipt pins the initial session and run as well as the launch ID.

@@ -989,9 +989,19 @@ class SessionHost(unittest.TestCase):
         origin = self.existing("claude")
         with closing(self.install("catalog", "claude", CATALOG, existing=origin)) as host:
             self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+            owner, = host.db.execute("SELECT approval, grant_id FROM owners")
+            approval = json.loads(owner["approval"])
+            check = dict(check=True, request=native.uid(), grant=owner["grant_id"],
+                         approval=approval, expires=approval["expires"] + 60)
+            self.assertEqual(self.fixture.cli("renew", check),
+                             dict(status="eligible", request=check["request"],
+                                  grant=check["grant"], expires=check["expires"]))
             self.fixture.hgs("pause", origin["name"])
             self.fixture.resume(origin["name"])
             self.assertNotEqual(self.fixture.binding(origin["name"])["run_id"], origin["run_id"])
+            self.fixture.cli("renew", check, error="origin")
+            self.assertEqual(host._status(), "active")
+            self.assertEqual(host.expires, approval["expires"])
             argv = self.fixture.root / "argv.jsonl"
             before = argv.read_bytes()
             host.pump()
@@ -999,6 +1009,25 @@ class SessionHost(unittest.TestCase):
             self.assertEqual(host.audit()[0]["state"], "refused")
             host.pump()
             self.assertEqual(argv.read_bytes(), before)
+            self.assertFalse(self.sends)
+
+    def test_lost_renewal_reply_after_worker_replacement_cannot_extend_again(self):
+        origin = self.existing("claude")
+        with closing(self.install("catalog", "claude", CATALOG, existing=origin)) as host:
+            owner, = host.db.execute("SELECT approval, grant_id FROM owners")
+            approval = json.loads(owner["approval"])
+            request = dict(request=native.uid(), grant=owner["grant_id"],
+                           approval=approval, expires=approval["expires"] + 60)
+            receipt = self.fixture.cli("renew", request)
+            self.assertEqual(receipt["status"], "renewed")
+            self.fixture.hgs("pause", origin["name"])
+            self.fixture.resume(origin["name"])
+            self.assertNotEqual(self.fixture.binding(origin["name"])["run_id"], origin["run_id"])
+            self.assertEqual(self.fixture.cli("renew", request), receipt)
+            later = dict(request, request=native.uid(), approval=dict(approval, expires=request["expires"]),
+                         expires=request["expires"] + 60)
+            self.fixture.cli("renew", later, error="origin")
+            self.fixture.cli("renew", dict(request, expires=later["expires"]), error="conflict")
             self.assertFalse(self.sends)
 
     def test_owner_can_revoke_between_ticket_and_delivery(self):
