@@ -45,6 +45,18 @@ class LaunchGate(unittest.TestCase):
             self.assertEqual(json.loads(output.getvalue()), review)
         return args, review
 
+    def test_check_dependencies_without_opening_a_ticket_or_running_a_command(self):
+        self.setup_gate()
+        root, recipe = self.inputs["root"], self.inputs["recipe"]
+        with patch.object(launch_gate, "_capture", side_effect=AssertionError), \
+                patch.object(console_gate.runner.sandbox, "execute", side_effect=AssertionError):
+            report = launch_gate.prerequisites(root, recipe)
+            self.assertIn("No commands were run", report)
+            self.assertIn("Recipe SHA-256", report)
+            self.assertNotIn(str(recipe), report)
+            with self.assertRaises(launch_gate.control.Refused):
+                launch_gate.prerequisites(root, recipe.parent)
+
     def ticket(self, args):
         return Path(args[args.index("--build-file") + 1])
 

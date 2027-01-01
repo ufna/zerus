@@ -100,9 +100,15 @@ The check neither runs nor installs tools. It grants no permissions and
 offers no build or branch update. Prepare any proposal separately. The
 check is local to this computer and cannot verify a remote worker.
 
-**Refresh** checks whether the snapshot still applies. A changed recipe,
-team revision or reservation can withdraw the advice. After a repair,
-restart the console to check the tools again. If startup reports
+After a repair, choose **Recheck tools** on the **Build tools** page.
+The console checks the same recipe in the background. Only one check can
+run at a time. Choose **Refresh** to see the result. A successful check
+clears the notice. If the check was interrupted, choose **Recheck tools**
+again. Neither opening the page nor refreshing it starts a check.
+
+The console withdraws advice if the recipe file, team revision or pending
+Build changes, including when another operator reserves the ticket. Verify
+the new inputs and start a new console for that Build. If startup reports
 `check_build_and_recipe`, verify the current Build and run the [standalone
 check](tools.md) against the reviewed file.
 

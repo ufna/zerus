@@ -1,6 +1,7 @@
 """Show a private WhiteWh operator in Zerus through the standard display socket."""
 
 import argparse
+from concurrent.futures import Future
 from contextlib import closing
 import json
 import os
@@ -33,21 +34,27 @@ def _action(key, label):
     return {"id": key, "label": label}
 
 
-def _tool_summary(report):
+def _tool_summary(report, phase):
     if report is None:
         return "Check unavailable. Verify the pending Build and recipe, then restart the console."
+    if phase == "checking":
+        return "Checking prerequisites. Refresh this page for the result."
+    if phase == "failed":
+        return "Tool check interrupted. Choose Recheck tools to try again."
     missing = sum(item["status"] == "missing" for item in report["issues"])
     rejected = len(report["issues"]) - missing
     status = f"{missing} missing / {rejected} rejected" if report["issues"] else "File checks passed"
-    return f"Startup check for task #{report['task']} / attempt {report['attempt']} / {status}"
+    return f"{phase} check for task #{report['task']} / attempt {report['attempt']} / {status}"
 
 
-def _tool_rows(report, page):
+def _tool_rows(report, page, phase):
     # Only the tool check's fixed dependencies, step numbers and advice are public.
-    rows = [_row("Local build tools", _tool_summary(report))]
+    rows = [_row("Local build tools", _tool_summary(report, phase))]
     if report is None:
         return rows, False
     rows.append(_row("Recipe SHA-256", report["recipeSha256"]))
+    if phase in ("checking", "failed"):
+        return rows, False
     rows.append(_row("Recipe steps", "Step 0 is the build. Test suite numbers start at 1 in recipe order."))
     start = page * 9
     for item in report["issues"][start:start + 9]:
@@ -55,6 +62,15 @@ def _tool_rows(report, page):
         steps = ", ".join(map(str, item["steps"]))
         rows.append(_row(f"{item['name']} / {item['status']}", f"{label} {steps}. {item['offer']}"))
     return rows, len(report["issues"]) > start + 9
+
+
+def _inspect_tools(check, result):
+    # No operator connection or lease is shared with this file-only worker.
+    try:
+        report = check()
+    except Exception:
+        report = None
+    result.set_result(report)
 
 
 def installation(owner, generation):
@@ -73,6 +89,7 @@ class Console:
         installation(owner, generation)
         require(tools is None or (gate is None and expected is None), "separate_tool_check")
         self.tools = console_gate.ToolCheck(owner, *tools) if tools else None
+        self.tool_phase, self.tool_pending = "Startup", None
         self.owner, self.db, self.host = owner, owner.db, self
         self.generation = generation
         self.activation = PANEL + "/" + generation
@@ -109,6 +126,22 @@ class Console:
     def row(self, sql, *args):
         return self.db.execute(sql, args).fetchone()
 
+    def tool_report(self):
+        """Under the panel lease, publish only against the original gate and recipe."""
+        ready = self.tool_pending is not None and self.tool_pending.done()
+        # A check that finishes during validation must wait until the next
+        # read, so its recipe and gate are always validated after completion.
+        report = self.tools.current(self.owner)
+        if ready:
+            result = self.tool_pending.result()
+            self.tool_pending = None
+            if report is not None and result is not None:
+                self.tools.report = report = dict(report, **result)
+                self.tool_phase = "Latest"
+            else:
+                self.tool_phase = "failed"
+        return report
+
     def request(self, req):
         require(self.stop is None or not self.stop.is_set(), "closing")
         installation(self.owner, self.generation)
@@ -131,10 +164,10 @@ class Console:
             if self.tools and req == dict(op="groups", provider=PANEL):
                 if not self.active(self.activation):
                     return {"status": "unavailable"}
-                report = self.tools.current(self.owner)
+                report = self.tool_report()
                 notices = []
-                if report and report["issues"]:
-                    notices.append(_tool_summary(report) + ". Open Build tools.")
+                if report and (report["issues"] or self.tool_phase == "failed"):
+                    notices.append(_tool_summary(report, self.tool_phase) + ". Open Build tools.")
                 return dict(generation=self.generation, groups=[], notices=notices)
             report = self.panel.request(req)
         if (req.get("op") == "command" and req.get("id") == "start"
@@ -142,6 +175,16 @@ class Console:
             # Start only after the SDK has committed its command receipt.
             self.job = threading.Thread(target=self.measure, args=(req["token"],), daemon=False)
             self.job.start()
+        if (req.get("op") == "command" and req.get("id") == "recheck-tools"
+                and report == {"status": "applied"}):
+            # The serialized gateway commits the SDK receipt before starting
+            # a single bounded probe. No view or notice starts another one.
+            self.tool_phase, self.tool_pending = "checking", Future()
+            try:
+                threading.Thread(target=_inspect_tools, args=(self.tool_check, self.tool_pending),
+                                 daemon=True).start()
+            except (OSError, RuntimeError):
+                self.tool_pending.set_result(None)
         return report
 
     def invoke(self, token, method, event):
@@ -158,6 +201,17 @@ class Console:
         key = event["id"]
         if key == "start":
             return self.submit(event["request"])
+        if key == "recheck-tools":
+            require(self.current_page == "tools" and self.tools and self.tool_pending is None, "unsupported")
+            report = self.tools.current(self.owner)
+            if report is None:
+                return dict(status="stale")
+            try:
+                self.tool_check = console_gate.tools.prepare_recheck(self.tools.recipe, report, root=self.owner.root)
+            except console_gate._ERRORS:
+                return dict(status="stale")
+            self.page = 0
+            return dict(status="applied")
         if key in ("home", "history", "usage", "review", "tools"):
             self.current_page, self.page = key, 0
         else:
@@ -174,8 +228,11 @@ class Console:
             rows, more = console_history.rows(self.owner.root, self.page)
             title, actions = "Build history", [home]
         elif self.current_page == "tools":
-            rows, more = _tool_rows(self.tools.current(self.owner), self.page)
+            report = self.tool_report()
+            rows, more = _tool_rows(report, self.page, self.tool_phase)
             title, actions = "Build tools", [home]
+            if report and self.tool_pending is None:
+                actions.append(_action("recheck-tools", "Recheck tools"))
         elif self.current_page == "usage":
             members = self.snapshot["members"]
             more = len(members) > 10 * (self.page + 1)
@@ -197,8 +254,8 @@ class Console:
                     _row("Remaining session operations", self.row("SELECT budget FROM installation")[0])]
             actions = [_action("history", "Build history")]
             if self.tools:
-                report = self.tools.current(self.owner)
-                rows.append(_row("Local build tools", _tool_summary(report)))
+                report = self.tool_report()
+                rows.append(_row("Local build tools", _tool_summary(report, self.tool_phase)))
                 if report:
                     rows.append(_row("Recipe SHA-256", report["recipeSha256"]))
                     actions.insert(0, _action("tools", "Build tools"))
@@ -308,7 +365,7 @@ def parse(argv):
     endpoint.add_argument("--socket", metavar="PATH", help="Serve a custom display socket path (advanced)")
     parser.add_argument("--usage", action="store_true")
     parser.add_argument("--tools", nargs=2, action="append", metavar=("RECIPE", "SHA256"),
-                        help="Check local prerequisites once for the current Build, without proposing a run")
+                        help="Check and recheck local prerequisites for the current Build without proposing a run")
     parser.add_argument("--expect")
     parser.add_argument("--until", type=int)
     for option in ("repo", "recipe", "build-file", "land-check"):

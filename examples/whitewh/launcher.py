@@ -21,6 +21,7 @@ try:
     import launch_gate
     import launch_team
     import launch_runtime
+    import phone_status
     import usage
 finally:
     sys.path.pop(0)
@@ -101,7 +102,7 @@ def field(window, title, value="", *, kind="folder", hint=""):
     return entry, stack(label(title, "small"), row)
 
 
-def confirm(window, title, message, action, details="", *, danger=False, expand=True):
+def confirm(window, title, message, action, details="", *, danger=False):
     dialog = Gtk.Dialog(title=title, transient_for=window, modal=True, destroy_with_parent=True)
     dialog.set_default_size(654, -1)
     dialog.get_style_context().add_class("launcher")
@@ -117,12 +118,7 @@ def confirm(window, title, message, action, details="", *, danger=False, expand=
         area.get_buffer().set_text(details)
         scroll = Gtk.ScrolledWindow(min_content_height=270, vexpand=True)
         scroll.add(area)
-        if expand:
-            body.pack_start(scroll, True, True, 0)
-        else:
-            disclosure = Gtk.Expander(label="All settings and fingerprints")
-            disclosure.add(scroll)
-            body.pack_start(disclosure, True, True, 0)
+        body.pack_start(scroll, True, True, 0)
     dialog.get_content_area().pack_start(body, True, True, 0)
     dialog.show_all()
     try:
@@ -133,6 +129,10 @@ def confirm(window, title, message, action, details="", *, danger=False, expand=
 
 def failure(error):
     code = str(error) if isinstance(error, control.Refused) else ""
+    if code == "different_cli":
+        return "The selected executable must match the exact hgs path in the configuration."
+    if code == "wrong_target_count":
+        return "The slot count must match the selected team program. The default program uses four."
     if not re.fullmatch("[a-z_]{1,60}", code):
         code = "unavailable"
     return f"Check the original status before continuing ({code.replace('_', ' ')})."
@@ -145,10 +145,84 @@ def expiry(timestamp):
 def describe(review):
     scope = review["scope"]
     plan = scope["review"]
-    slot = plan["targets"][0]["slots"][0]
-    return (f"{len(plan['targets'])} new {slot['agent'].title()} sessions with account defaults\n"
-            f"Up to {plan['limit']} starts and messages until {expiry(plan['expires'])}\n\n"
-            f"Project folder    {slot['folder']}\nProgram    {scope['program']}\nZerus    {scope['cli']}")
+    targets = plan["targets"]
+    attached = sum("existing" in target["slots"][0] for target in targets)
+    remote = sum(bool(target.get("alias")) for target in targets)
+    owners = len({target["machine"] for target in targets})
+    summary = (f"New sessions   {len(targets) - attached}     Existing sessions   {attached}\n"
+               f"Computers   {owners}     Remote slots via SSH   {remote}\n"
+               f"Up to {plan['limit']} starts, attachments and sends until {expiry(plan['expires'])}")
+    if "per_hour" in plan:
+        summary += f"\nHourly limit per computer   {plan['per_hour']}"
+    if scope.get("resultTextBytes"):
+        summary += f"\nResults may include up to {scope['resultTextBytes']} bytes of text."
+    return summary
+
+
+def details(review):
+    """Keep the original complete public scope visible, including every slot and pin."""
+    scope = review["scope"]
+    lines = [f"Zerus    {scope['cli']}", f"Program    {scope['program']}", f"Operator    {scope['operator']}"]
+    for i, target in enumerate(scope["review"]["targets"], 1):
+        slot = target["slots"][0]
+        action = "Attach" if "existing" in slot else "Start"
+        route = "SSH " + target["alias"] if target.get("alias") else "Local"
+        lines += ["", f"Slot {i}    {action} {slot['agent'].title()}    {route}",
+                  f"Folder    {slot['folder']}"]
+        if "existing" in slot:
+            lines.append("Session    " + slot["existing"]["name"])
+        for key in ("account", "model", "effort"):
+            if key in slot:
+                lines.append(key.title() + "    " + slot[key])
+    lines += ["", "Complete approval", json.dumps(review, indent=2, ensure_ascii=True)]
+    return "\n".join(lines)
+
+
+def setup_paths(window):
+    cli, executable = field(window, "Trusted Zerus executable", str(Path.home() / ".local/bin/hgs"), kind="file")
+    home, workspace = field(window, "New private folder", str(Path.home() / ("WhiteWh-" + uuid.uuid4().hex[:8])),
+                            kind="text")
+    return cli, executable, home, workspace
+
+
+def agent_picker():
+    choice = Gtk.ComboBoxText()
+    choice.append("codex", "Codex")
+    choice.append("claude", "Claude")
+    choice.append("mixed", "Choose by slot")
+    choice.set_active(0)
+    count = Gtk.SpinButton.new_with_range(3, 16, 1)
+    count.set_value(4)
+    slots = []
+    grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+    for i in range(16):
+        item = Gtk.ComboBoxText()
+        item.append("codex", f"{i + 1}   Codex")
+        item.append("claude", f"{i + 1}   Claude")
+        item.set_active(0)
+        grid.attach(item, i % 4, i // 4, 1, 1)
+        slots.append(item)
+    group = Gtk.Revealer()
+    group.add(stack(stack(label("Slots in program order", "small"), count, horizontal=True),
+                    label("Use four for the default program. Match the size and order of a custom team.", "small"),
+                    grid))
+
+    def update(*_):
+        group.set_reveal_child(choice.get_active_id() == "mixed")
+        for i, slot in enumerate(slots):
+            visible = i < count.get_value_as_int()
+            slot.set_no_show_all(not visible)
+            slot.set_visible(visible)
+
+    def read():
+        if choice.get_active_id() == "mixed":
+            return tuple(slot.get_active_id() for slot in slots[:count.get_value_as_int()])
+        return choice.get_active_id()
+
+    choice.connect("changed", update)
+    count.connect("value-changed", update)
+    update()
+    return choice, group, read
 
 
 class Window(Gtk.Window):
@@ -159,7 +233,8 @@ class Window(Gtk.Window):
         self.set_position(Gtk.WindowPosition.CENTER)
         self.connect("delete-event", self.closing)
         self.connect("destroy", lambda *_: Gtk.main_quit())
-        self.panel = self.scheduler = self.team = None
+        self.panel = self.scheduler = self.team = self.phone = None
+        self.phone_ready = False
         self.busy = self.editing = False
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         self.message = label("", "accent", selectable=True)
@@ -183,6 +258,10 @@ class Window(Gtk.Window):
         self.scroll.get_vadjustment().set_value(0)
 
     def closing(self, *_):
+        if self.phone:
+            self.phone.stop.set()
+            self.message.set_text("Stopping the status file. Close the window once updates have stopped.")
+            return True
         if self.busy or self.panel or self.scheduler:
             self.message.set_text("Wait for pending actions, stop scheduling and close the panel first.")
             return True
@@ -222,6 +301,9 @@ class Window(Gtk.Window):
                     stack(label("New local team"), label("Start with four slots or choose a reviewed program "
                           "from New team. You decide the folder, time and session budget before installation.", "small"),
                           button("Set up a team", self.setup, "primary"), style="box"),
+                    stack(label("Prepared configuration"), label("Use a private control.py configuration for "
+                          "different folders, account settings, existing sessions or remote computers.", "small"),
+                          button("Import configuration…", self.import_config), style="box"),
                     stack(label("Existing team"), label("Choose the private folder that contains operator and panel. "
                           "You can also reopen an unfinished review.", "small"),
                           button("Open private folder…", self.open_existing), style="box"),
@@ -249,7 +331,7 @@ class Window(Gtk.Window):
             saved, review = pair
             if review and not confirm(self, "Open this approved team?",
                                       describe(review) + "\n\nOpening the team does not start the queue.",
-                                      "Open team", json.dumps(review, indent=2), expand=False):
+                                      "Open team", details(review)):
                 self.start()
                 return
             self.show_team(saved)
@@ -267,16 +349,42 @@ class Window(Gtk.Window):
                     stack(button("Back", self.start), button("Reopen and check", self.reopen, "primary"),
                           horizontal=True))
 
+    def import_config(self):
+        source, config = field(self, "Prepared control.py configuration", kind="file",
+                               hint="Select a private JSON file")
+        cli, executable, home, workspace = setup_paths(self)
+
+        def preview():
+            path, selected = Path(source.get_text()), Path(cli.get_text())
+            self.home = Path(home.get_text())
+
+            def prepare():
+                return launch_team.import_config(self.home, path, selected)
+
+            self.work("Checking the configuration and preparing the review…",
+                      lambda: launch_runtime.new_home(self.home, path, selected, prepare), self.review)
+
+        self.screen("Import a configuration",
+                    "Prepare a new installation from a private file. To continue an existing installation, "
+                    "open its original private folder instead.", config, executable, workspace,
+                    label("Choose the trusted hgs file independently. Its path must match the configuration. "
+                          "Review saves a private copy without running hgs or contacting any computer. "
+                          "Check every remote alias, host key and machine ID independently.", "small"),
+                    stack(button("Back", self.start), button("Review configuration…", preview, "primary"),
+                          horizontal=True))
+
     def setup(self):
         folder, project = field(self, "Shared project folder", hint="An existing folder for all sessions")
         program, source = field(self, "Team program  /  optional", kind="file", hint="Default team with four slots")
-        cli, executable = field(self, "Trusted Zerus executable", str(Path.home() / ".local/bin/hgs"), kind="file")
-        home, workspace = field(self, "New private folder", str(Path.home() / ("WhiteWh-" + uuid.uuid4().hex[:8])),
-                                kind="text")
-        agent = Gtk.ComboBoxText()
-        for name in ("Codex", "Claude"):
-            agent.append_text(name)
-        agent.set_active(0)
+        cli, executable, home, workspace = setup_paths(self)
+        agent, roster, agents = agent_picker()
+
+        def reveal_slots(*_):
+            if roster.get_child_revealed():
+                position = self.scroll.get_vadjustment()
+                position.set_value(position.get_upper() - position.get_page_size())
+
+        roster.connect("notify::child-revealed", reveal_slots)
         duration = Gtk.SpinButton.new_with_range(1, 1440, 5)
         duration.set_value(45)
         budget = Gtk.SpinButton.new_with_range(1, 128, 1)
@@ -285,7 +393,7 @@ class Window(Gtk.Window):
         def preview():
             self.home = Path(home.get_text())
             custom = program.get_text()
-            args = (self.home, Path(folder.get_text()), Path(cli.get_text()), agent.get_active_text().lower(),
+            args = (self.home, Path(folder.get_text()), Path(cli.get_text()), agents(),
                     duration.get_value_as_int(), budget.get_value_as_int())
             if not confirm(self, "Check this Zerus installation?",
                            "This runs the selected executable to check support and read the computer ID. "
@@ -304,13 +412,15 @@ class Window(Gtk.Window):
                     stack(stack(label("New sessions", "small"), agent),
                           stack(label("Minutes", "small"), duration), stack(label("Starts and sends", "small"), budget),
                           horizontal=True),
+                    roster,
                     stack(button("Back", self.start), button("Review access…", preview, "primary"), horizontal=True))
 
     def review(self, review):
         if confirm(self, "Allow this team to use Zerus?",
-                   describe(review) + "\n\nThe scheduler can act within these limits "
-                   "without another prompt. Installation alone starts no work.", "Allow and install",
-                   json.dumps(review, indent=2, ensure_ascii=True), expand=False):
+                   describe(review) + "\n\nCheck all slots, identities and settings below. Installation contacts "
+                   "the owners and grants access. It starts no sessions. Running the queue can start sessions "
+                   "and send instructions without another prompt.",
+                   "Allow and install", details(review)):
             self.work("Enrolling the approved team…", lambda: launch_team.install(self.home, review["scopeSha256"]),
                       self.show_team, self.recovery)
         else:
@@ -323,6 +433,7 @@ class Window(Gtk.Window):
 
     def show_team(self, info):
         if self.team and self.team["generation"] != info["generation"]:
+            self.stop_phone()
             self.message.set_text("The installation changed. Stop this window and review it again.")
             return
         self.team = info
@@ -349,13 +460,26 @@ class Window(Gtk.Window):
                 label("Running until the next decision or deadline." if self.scheduler else
                       "Review the plan in Zerus first. Run again after a build or a decision. A running "
                       "queue can start agents and submit messages.", "small"),
-                stack(run, button("Review phone report…", self.snapshot), horizontal=True), style="box"))
+                run, style="box"))
+            phone = stack(button("Review phone report…", self.snapshot), horizontal=True)
+            if self.phone:
+                if self.phone_ready and not self.phone.stop.is_set():
+                    phone.add(button("Copy status link", self.copy_status))
+                phone.add(button("Stop updates", self.stop_phone))
+            else:
+                phone.add(button("Set up status file…", self.start_phone))
+            sections.append(stack(label("3   Check from your phone"),
+                label("Save a report once or keep a local text file up to date. Open the link again "
+                      "in a Zerus conversation on this computer to read changes. No alerts are sent.",
+                      "small"), phone, style="box"))
+        elif self.phone:
+            self.stop_phone()
         if not active and (self.panel or self.scheduler):
             if self.panel:
                 actions.append(button("Close panel", self.stop_panel))
             if self.scheduler:
                 actions.append(button("Stop scheduling", self.stop_schedule))
-        if not self.panel and not self.scheduler:
+        if not self.panel and not self.scheduler and not self.phone:
             actions.append(button("Other team", self.start))
         if info["status"] in ("active", "enrolling"):
             actions.append(button("Revoke access…", self.disable, "danger"))
@@ -368,8 +492,8 @@ class Window(Gtk.Window):
         def resume_after_review(review):
             if (review["scopeSha256"] == self.team.get("scopeSha256")
                     and confirm(self, "Resume this enrollment?",
-                                "Continue the original approval. No additional sessions will be authorized.",
-                                "Resume", json.dumps(review, indent=2))):
+                                describe(review) + "\n\nContinue the original approval with its saved keys.",
+                                "Resume", details(review))):
                 self.work("Checking enrollment…",
                           lambda: launch_team.enroll(self.home, generation=self.generation), self.show_team)
             else:
@@ -382,6 +506,8 @@ class Window(Gtk.Window):
                 result = job()
                 if key == "panel":
                     text = "Panel closed. The grant remains separate."
+                elif key == "phone":
+                    text = "Status updates stopped. Private files you saved separately are unchanged."
                 else:
                     text = "Scheduling stopped. " + {
                         "gate": "Review the waiting decision in Zerus.",
@@ -436,8 +562,37 @@ class Window(Gtk.Window):
                    "Revoke access", str(self.home) + "\n" + self.generation, danger=True):
             self.stop_schedule()
             self.stop_panel()
+            self.stop_phone()
             self.work("Closing the grant…", lambda: launch_runtime.revoke(self.home, self.generation),
                       self.show_team, lambda: self.show_team(self.team))
+
+    def start_phone(self):
+        if self.phone:
+            return
+        def ready():
+            if self.phone is session and not session.stop.is_set():
+                self.phone_ready = True
+                if not self.editing and not self.busy:
+                    self.show_team(self.team)
+                    self.message.set_text("Status file ready. Copy the link to use it on this computer.")
+        session = phone_status.Status(self.home, self.generation, self.team["expires"],
+                                      lambda: GLib.idle_add(ready))
+        if confirm(self, "Keep a private status file up to date?",
+                   "Check the queue every 30 seconds until stopped or access expires. The file contains "
+                   "progress and pending decisions. Anyone who can read the file can see these details. "
+                   "No link is shared automatically.", "Start updates", str(session.path)):
+            self.phone, self.phone_ready = session, False
+            self.start_worker("phone", session.run)
+            self.message.set_text("Preparing a local status file…")
+
+    def copy_status(self):
+        if self.phone and self.phone_ready and not self.phone.stop.is_set() and not self.phone.closed.is_set():
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(self.phone.link, -1)
+            self.message.set_text("Copied. Ask a session on this computer to include the link in a reply.")
+
+    def stop_phone(self):
+        if self.phone:
+            self.phone.stop.set()
 
     def snapshot(self):
         def save(data):
@@ -499,12 +654,23 @@ class Window(Gtk.Window):
                     self.message.set_text("In the Zerus operator page, refresh and review the new proposal.")
                 self.work("Checking the exact proposal…", lambda: panel.propose(argv, approval["scopeSha256"]), shown)
 
+        checks = label("", "small", selectable=True)
+        def verify():
+            path = Path(extra.get_text())
+            checks.set_text("")
+            self.work("Checking tools without running them…",
+                      lambda: launch_gate.prerequisites(self.home / "operator", path), checks.set_text)
+        controls = stack(button("Back", back), horizontal=True)
+        if not land:
+            extra.connect("changed", lambda *_: checks.set_text(""))
+            controls.add(button("Check tools", verify))
+        controls.add(button("Review proposal…", preview, "primary"))
         self.screen("Prepare local Git update" if land else "Prepare build",
                     "Use the checkout and recipe you inspected. An expired proposal cannot start work. "
                     "The review will keep a private copy of the current gate reference.",
                     folder, commit, second, third,
                     stack(label("Valid for up to this many minutes", "small"), minutes, horizontal=True),
-                    stack(button("Back", back), button("Review proposal…", preview, "primary"), horizontal=True))
+                    controls, checks)
 
 
 def main():

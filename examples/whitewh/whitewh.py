@@ -166,13 +166,13 @@ def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702, 801, 802,
                        901, 902, 1001, 1002, 1101, 1102, 1201, 1202, 1301, 1302, 1401, 1402, 1501, 1502,
-                       1601, 1602, 1701, 1702, 1801, 1802, 1901, 1902):
+                       1601, 1602, 1701, 1702, 1801, 1802, 1901, 1902, 2001, 2002, 2101, 2102):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
 
 def has_text(version):
-    return version // 100 in (10, 11, 13, 15, 17, 19)
+    return version // 100 in (10, 11, 13, 15, 17, 19, 21)
 
 
 def enable_planning(db):
@@ -264,7 +264,8 @@ def migrate(path, event):
                 if "land" in pipeline_stages(m, item) and item["state"] not in ("accepted", "held"):
                     # The execution authority and measurement belong to the same installation.
                     require(item["index"] < 3)
-            if m["phases"][latest_plan(m) - 1].pop("auto", None):
+            auto = m["phases"][latest_plan(m) - 1].pop("auto", None)
+            if m.pop("reminder", None) or auto:
                 m["revision"] += 1
                 db.execute("UPDATE team SET data=?", (encode(m),))
         if new == 2:
@@ -381,6 +382,12 @@ class Project:
             del last["auto"]
         if self.meta["paused"] or self.meta["error"]:
             self.meta.pop("planning", None)
+            self.meta.pop("reminder", None)
+        if r := self.meta.get("reminder"):
+            latest = self.meta["inbox"][r["latest"] - 1]
+            if (latest["state"] not in ("deferred", "running") or 1 in self.meta["unavailable"]
+                    or r["sent"] >= 4 or self.meta["sessions"].get("1") != r["session"]):
+                del self.meta["reminder"]
         # A later submission, pause or failed attempt retires the close
         # decision. Never change the assignment bound to the Build ticket.
         if "close_after_build" in self.meta and not self.closing_build():
@@ -838,6 +845,12 @@ class Project:
             alarms = [t["park"]["until"] for t in parked if t["park"]["kind"] == "time"]
             if alarms:
                 result["wake"] = min(alarms)
+        if status != "blocked" and (alarm := reminder_time(self)) is not None:
+            if status in ("done", "draft"):
+                # The foreground runner exits on done and draft. Use its
+                # normal timer wait until this separate inbox work settles.
+                result.update(status="parked", parked=[])
+            result["wake"] = min(result.get("wake", alarm), alarm)
         if m["error"] or missing:
             result["reason"] = m["error"] or "Missing reserved receipt for " + missing[0]
         if gate:
@@ -1576,6 +1589,9 @@ def native_step(path, call):
         wake_tasks(p)
         plan_order(p)
         job = p.next_job() if calls <= 2 else None
+        if job is None and calls <= 2 and (alarm := reminder_time(p)) is not None and alarm <= now():
+            schedule_reminder(p)
+            job = None, "consult", 1
         if job:
             if not p.meta["targets"]:
                 require(calls == 0)
@@ -2084,7 +2100,7 @@ def queued_letter(m):
 def waiting_letter(p):
     # Keep pause/resume available between the last task and a budget send,
     # including the step where a new Lead session is still starting.
-    return queued_letter(p.meta) or due_budget(p) or any(
+    return p.meta.get("reminder") or queued_letter(p.meta) or due_budget(p) or any(
         item.get("auto_budget") and item["state"] == "starting" for item in p.meta.get("inbox", []))
 
 
@@ -2111,6 +2127,42 @@ def can_consult(p):
     return (len(m.get("inbox", [])) < INBOX_LIMIT and not m["error"] and
             1 not in m["unavailable"] and not any(r["state"] == "missing" for r in p.pending.values()) and
             p.estimate(consult=True) + m["effects"] <= EFFECTS)
+
+
+def reminder_time(p):
+    """Only explicit deferrals in an already bound chat can arm the next reminder."""
+    m = p.meta
+    r = m.get("reminder")
+    if (not r or m["paused"] or m["gate"] or p.pending or not can_consult(p)
+            or any(t["state"] == "held" or t.get("renew_baseline") for t in p.tasks.values())
+            or m["sessions"].get("1") != r["session"] or r["sent"] >= 4
+            or queued_letter(m) or suggestion_active(m)):
+        return
+    items = m["inbox"]
+    latest = items[r["latest"] - 1]
+    if latest["state"] != "deferred" or latest["kind"] != "question" or "answered" not in latest:
+        return
+    # A new inbox message restarts the delay. Never catch up a backlog of
+    # reminders after a pause, a clock change or an operator restart.
+    recent = max(i.get("answered", i["created"]) for i in items)
+    remaining = 0 if len(items) > r["latest"] else r["round"]
+    return max(r["since"], recent) + 60 * min(60, r["minutes"] * 2 ** remaining)
+
+
+def schedule_reminder(p):
+    """The new request, budget and original question link commit with reserve()."""
+    m = p.meta
+    r = m["reminder"]
+    items = m["inbox"]
+    first = items[r["original"] - 1]
+    require(first["kind"] == "question" and first["state"] == "deferred")
+    number = len(items) + 1
+    wire = f"Reminder {r['sent'] + 1} for #{first['id']}. " + first["wire"]
+    require(len(wire.encode()) <= MESSAGE_BYTES)
+    items.append(dict(id=number, kind="question", wire=wire, state="queued",
+                      created=now(), reminder_for=first["id"]))
+    first["latest_reminder"] = number
+    r.update(sent=r["sent"] + 1, latest=number, round=1 if number > r["latest"] + 1 else r["round"] + 1)
 
 
 def pending_order(m):
@@ -4051,6 +4103,8 @@ def inbox(ui):
     items = m.get("inbox", [])
     at = now()
     ui.row("Lead inbox", inbox_summary(m, at=at))
+    if r := m.get("reminder"):
+        ui.row("Reminders", f"Open question #{r['original']} to stop reminders. {r['sent']} of 4 reserved.")
     automatic = p.automatic(selected=True)
     approval = ("Auto-accept ON for new validated task additions. Other changes need your approval." if automatic
                 else "Only you can approve a proposed change. Paused teams keep new messages queued.")
@@ -4064,7 +4118,9 @@ def inbox(ui):
             m["letter"] = item["id"]
             p.goto("letter")
         ui.action("question", "Send a yes or no question", lambda v: ask("question", v),
-                  "Question for the Lead, up to 160 UTF-8 bytes")
+                  "Question for the Lead, up to 160 UTF-8 bytes" if ui.editable else
+                  "Question for the Lead, up to 96 characters and 160 UTF-8 bytes",
+                  initial="", limit=160)
         if len(p.tasks) < TASKS and (not p.phase()["released"] or p.intake(selected=True)):
             label = "Send for auto-accept in" if automatic else "Send a task idea for"
             hint = ("A normal or urgent Lead reply can start work." if automatic else
@@ -4102,6 +4158,32 @@ def letter(ui):
     item = m["inbox"][m["letter"] - 1]
     state, kind = item["state"], item["kind"]
     ui.full_text(f"Request #{item['id']}  /  {state.title()}", item["wire"])
+    if "reminder_for" in item:
+        ui.row("Reminder", f"Follow-up to question #{item['reminder_for']}. This answer is separate.")
+    if "latest_reminder" in item:
+        ui.row("Latest reminder", f"Open #{item['latest_reminder']} in the Lead inbox for its result.")
+    if kind == "question" and (r := m.get("reminder")) and item["id"] in (r["original"], r["latest"]):
+        ui.row("Reminders", f"{r['sent']} of 4 reserved. First delay {r['minutes']} min. "
+               "Stops on a reply other than defer. A reserved message may still arrive.")
+        ui.action("disarm", "Stop reminders", lambda: m.pop("reminder"))
+    elif (kind == "question" and state == "deferred" and "answered" in item
+          and "latest_reminder" not in item and "reminder_for" not in item and not m.get("reminder") and not m["paused"]
+          and "1" in m["sessions"] and can_consult(p)):
+        ui.row("Optional reminders", "Repeat this question in the same Lead chat only after an explicit defer. "
+               "Up to 4 new sends, doubling the delay to at most 60 min. Pausing turns this off.")
+        def arm(value):
+            minutes = positive(value, 60)
+            require(len(("Reminder 4 for #32. " + item["wire"]).encode()) <= MESSAGE_BYTES)
+            # An earlier program would ignore a timer when pausing, leaving
+            # permission for a later version to send after the person stopped it.
+            version = checkpoint_version(p.db)
+            if version < 2000:
+                level = 2100 if has_text(version) else 2000
+                p.db.execute(f"PRAGMA user_version={level + version % 100}")
+            m["reminder"] = dict(original=item["id"], latest=item["id"], session=m["sessions"]["1"],
+                                 minutes=minutes, since=now(), sent=0, round=0)
+        ui.action("remind", "Remind the Lead", arm, "First delay in minutes, 1 to 60",
+                  initial="10", limit=2)
     if item.get("choice"):
         ui.row("Lead reply", item["choice"])
     if "reason" in item:

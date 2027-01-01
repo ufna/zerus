@@ -196,7 +196,7 @@ class ConsoleTools(unittest.TestCase):
             self.assertEqual([a["id"] for a in home["actions"]], ["tools", "history"])
             click(display, "tools")
             page = self.page(display)
-            self.assertEqual([a["id"] for a in page["actions"]], ["home"])
+            self.assertEqual([a["id"] for a in page["actions"]], ["home", "recheck-tools"])
             self.assertIn(self.fixture.digest, str(page))
             self.assertIn("bwrap / missing", str(page))
             self.assertIn("python3 / rejected", str(page))
@@ -211,6 +211,107 @@ class ConsoleTools(unittest.TestCase):
         self.assertEqual(self.fixture.case.team.path.read_bytes(), before)
         self.assertFalse(self.owner._has("whitewh_runs"))
         self.assertIsNone(display.job)
+
+    def test_recheck_is_explicit_nonblocking_and_clears_the_notice_after_repair(self):
+        started, finish = threading.Event(), threading.Event()
+
+        def repaired(_):
+            started.set()
+            if not finish.wait(5):
+                raise TimeoutError
+            return "b" * 64
+
+        before = self.fixture.case.team.path.read_bytes()
+        with patch.object(subprocess, "Popen", side_effect=AssertionError), \
+                patch.object(self.tools.sandbox, "_binary", side_effect=FileNotFoundError) as binary:
+            display = self.display()
+            click(display, "tools")
+            self.assertIn("2 missing", self.notices(display)[0])
+            self.assertEqual(binary.call_count, 2)
+            binary.side_effect = repaired
+            token = click(display, "recheck-tools")
+            try:
+                self.assertTrue(started.wait(2))
+                # The worker must release the panel lease. A live read can proceed.
+                frame = display.request(dict(PAGE, op="view"))
+                self.assertIn("Checking prerequisites", str(frame))
+                self.assertEqual([a["id"] for a in frame["view"]["actions"]], ["home"])
+                self.assertEqual(display.request(dict(PAGE, op="outcome", token=token)), {"status": "applied"})
+                self.assertEqual(display.request(dict(PAGE, op="command", id="recheck-tools", token=token)),
+                                 {"status": "stale"})
+                self.assertEqual(binary.call_count, 3)
+            finally:
+                finish.set()
+                display.tool_pending.result(timeout=3)
+            self.assertEqual(self.notices(display), [])
+            self.assertIn("File checks passed", str(self.page(display)))
+            self.assertEqual(binary.call_count, 4)
+            binary.side_effect = PermissionError("private-error")
+            click(display, "recheck-tools")
+            display.tool_pending.result(timeout=3)
+            self.assertIn("2 rejected", self.notices(display)[0])
+            self.assertNotIn("private-error", str(self.page(display)))
+            self.assertEqual(binary.call_count, 6)
+        self.assertEqual(self.source.calls, self.before)
+        self.assertEqual(self.fixture.case.team.path.read_bytes(), before)
+        self.assertFalse(self.owner._has("whitewh_runs"))
+        self.assertIsNone(display.job)
+
+    def test_recheck_cannot_follow_a_replaced_recipe_or_a_reserved_gate(self):
+        with patch.object(self.tools.sandbox, "_binary", side_effect=FileNotFoundError) as binary:
+            display = self.display()
+            click(display, "tools")
+            token = display.request(dict(PAGE, op="view"))["token"]
+            command = dict(PAGE, op="command", id="recheck-tools", token=token)
+            with self.owner.db as db:
+                db.execute("CREATE TABLE whitewh_runs(ticket TEXT PRIMARY KEY)")
+                db.execute("INSERT INTO whitewh_runs VALUES(?)", (self.fixture.ticket,))
+            self.assertEqual(display.request(command), {"status": "stale"})
+            self.assertEqual(binary.call_count, 2)
+            self.assertIsNone(display.tool_pending)
+            with self.owner.db as db:
+                db.execute("DELETE FROM whitewh_runs")
+            self.assertEqual(display.request(command), {"status": "stale"})
+            release = threading.Event()
+            binary.side_effect = lambda _: release.wait(5) and "b" * 64
+            click(display, "recheck-tools")
+            current = display.tools.current
+
+            def finish_during_validation(owner):
+                report = current(owner)
+                release.set()
+                self.assertEqual(display.tool_pending.result(timeout=3)["status"], "checked")
+                return report
+
+            with patch.object(display.tools, "current", side_effect=finish_during_validation):
+                self.assertIn("Checking prerequisites", str(self.page(display)))
+            # The next read must validate the file again before showing success.
+            self.recipe.rename(self.recipe.with_suffix(".before"))
+            self.recipe.write_bytes(self.recipe.with_suffix(".before").read_bytes())
+            self.recipe.chmod(0o600)
+            self.assertEqual(self.notices(display), [])
+            page = self.page(display)
+            self.assertNotIn(self.fixture.digest, str(page))
+            self.assertNotIn("File checks passed", str(page))
+            self.assertNotIn("recheck-tools", str(page))
+            self.assertIn("Check unavailable", str(page))
+            self.assertEqual(display.tools.report["status"], "blocked")
+
+    def test_interrupted_recheck_withholds_old_result_and_allows_explicit_retry(self):
+        with patch.object(self.tools.sandbox, "_binary", return_value="b" * 64):
+            display = self.display()
+            click(display, "tools")
+            with patch.object(self.tools, "_inspect", side_effect=RuntimeError("private-failure")):
+                click(display, "recheck-tools")
+                self.assertIsNone(display.tool_pending.result(timeout=3))
+            self.assertIn("interrupted", self.notices(display)[0])
+            page = self.page(display)
+            self.assertNotIn("private-failure", str(page))
+            self.assertNotIn("File checks passed", str(page))
+            click(display, "recheck-tools")
+            display.tool_pending.result(timeout=3)
+            self.assertEqual(self.notices(display), [])
+            self.assertIn("File checks passed", str(self.page(display)))
 
     def test_tools_available_is_advisory_and_recipe_replacement_withdraws_snapshot(self):
         with patch.object(self.tools.sandbox, "_binary", return_value="b" * 64):
@@ -260,7 +361,7 @@ class ConsoleTools(unittest.TestCase):
         click(display, "next")
         last = self.page(display)
         self.assertEqual(len(last["rows"]), expected - 9 + 3)
-        self.assertEqual([a["id"] for a in last["actions"]], ["home", "previous"])
+        self.assertEqual([a["id"] for a in last["actions"]], ["home", "recheck-tools", "previous"])
         issues = first["rows"][3:] + last["rows"][3:]
         self.assertEqual(len({row["label"] for row in issues}), expected)
         self.assertNotIn("private-", str(issues))
@@ -282,13 +383,26 @@ class ConsoleTools(unittest.TestCase):
                 self.assertEqual([a["id"] for a in frame["view"]["actions"]], ["tools", "history"])
                 request = dict(PAGE, op="command", id="tools", token=frame["token"])
                 self.assertEqual(gateway.connect(path, request), {"status": "applied"})
-                view = gateway.connect(path, dict(PAGE, op="view"))["view"]
+                frame = gateway.connect(path, dict(PAGE, op="view"))
+                view = frame["view"]
                 self.assertIn(self.fixture.digest, str(view))
                 self.assertNotIn(str(self.recipe), str(view))
                 self.assertNotIn(self.fixture.ticket, str(view))
                 groups = gateway.connect(path, dict(op="groups", provider=console.PANEL))
                 self.assertEqual(groups["groups"], [])
                 self.assertEqual(len(groups["notices"]), int(len(view["rows"]) > 3))
+                recheck = dict(PAGE, op="command", id="recheck-tools", token=frame["token"])
+                self.assertEqual(gateway.connect(path, recheck), {"status": "applied"})
+                self.assertEqual(gateway.connect(path, recheck), {"status": "stale"})
+                deadline = time.monotonic() + 5
+                while True:
+                    refreshed = gateway.connect(path, dict(PAGE, op="view"))["view"]
+                    if "Checking prerequisites" not in str(refreshed):
+                        break
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                self.assertIn("Latest check", str(refreshed))
+                self.assertEqual(refreshed["rows"][1:], view["rows"][1:])
                 self.source.cli("revoke")
                 self.assertEqual(server.wait(timeout=5), 0)
                 self.assertFalse(path.exists())

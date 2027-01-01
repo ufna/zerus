@@ -46,8 +46,14 @@ from the queue](attention.md#inspect-local-build-prerequisites) or
 [display the check in Zerus](console.md#check-local-build-tools) without
 passing the ticket. Each check inspects every recipe step, even if a
 future affected run skips some suites. It cannot establish which recipe
-a person will approve or which tools a remote worker has. After a system
-change, repeat the check and review the new build plan.
+a person will approve or which tools a remote worker has.
+
+After a system change, repeat the command or choose **Recheck tools**
+in the console's **Build tools** page. Choose **Refresh** for the latest
+result. The console checks at most 12 executables and three runtime
+directories. The background check receives only the system tool choices.
+The original unreserved Build and private recipe must still match before
+the console shows its findings. Review the new build plan separately.
 
 ## Use the report
 

@@ -1,4 +1,4 @@
-# Run a local team from the desktop
+# Run a source team from the desktop
 
 Use this window to set up a Linux [source installation](control.md),
 connect it to a running Zerus desktop and run approved work. Start with
@@ -14,15 +14,15 @@ itself or copy the team into the Zerus registry.
 * Use Linux, a configured Zerus installation with local console support, Python
   3.11 or newer at `/usr/bin/python3`, PyGObject, GTK 3 and Bubblewrap with
   working user namespaces. Open Zerus once to initialize this computer.
-  Configure Codex or Claude on it. Keep the same kit, CLI and working folders
-  during the grant.
+  Configure Codex or Claude for new local sessions. Keep the same kit, CLI,
+  machine identities and working folders during the grant.
 * Extract the entire archive. In the file manager, open
   **examples → whitewh → launcher.py** and choose **Run**. If your extractor
   drops executable permissions, allow execution of this file in its properties
   after verification. A terminal alternative from the kit root is
   `/usr/bin/python3 -IB examples/whitewh/launcher.py`.
 
-## Authorize and connect
+## Set up a local team
 
 1. Choose **Set up a team**. Select the existing project folder for all
    sessions. Keep the proposed new private folder or enter a short new
@@ -30,18 +30,54 @@ itself or copy the team into the Zerus registry.
    the final `/panel/views.sock` and is 107 bytes.
 2. Select your installed `hgs` executable. Keep the default four slots,
    or choose a reviewed, private [generated team program](new-team.md)
-   for 3–16 slots. Pick Codex or Claude. All slots use the same local
-   agent with its configured defaults. Use the [source CLI](control.md)
-   instead for mixed agents, existing sessions, remote machines, worktrees,
-   per-slot account settings or [continuations](resume.md).
+   for 3–16 slots. Pick **Codex** or **Claude** to use that agent throughout.
+   To mix them, select **Choose by slot**, set the count to the program's
+   exact size and choose each agent in program order. For example, the
+   default team can start Codex, Claude, Claude and Codex. All new slots
+   share the chosen local folder and use the agents' configured defaults.
 3. **Review access** asks before invoking the selected CLI for discovery.
-   It creates a private configuration. Check the computer, program, folder,
-   deadline and combined budget for starts and sends. Expand **All settings
-   and fingerprints** to check the full request. Installation creates a grant.
-   It runs no queue and answers no prompts. The grant lasts at most 24 hours
-   and covers at most 128 operations. Session access to files follows each
-   agent's own permissions.
-4. Choose **Open panel** and wait for **Panel ready**. In the running
+   It checks support, reads the computer ID and saves a private configuration.
+   Continue to [Authorize and connect](#authorize-and-connect).
+
+## Import a prepared configuration
+
+Choose **Import configuration** for different working folders, account,
+model or effort settings, remote computers or existing sessions. This
+creates a **new installation** from a [control.py configuration](control.md#prepare-a-review).
+Use **Open private folder** for an existing installation or an interrupted
+review. Never import an old configuration to retry an uncertain grant.
+
+1. Select the private UTF-8 JSON file, up to 128 KiB, with one slot per
+   target and 3–16 targets in program order. Keep the file in a private
+   directory outside Git and the working folders. Each existing session
+   needs its complete original identity. Omitting `existing` authorizes a
+   new session. Check any [continuation](resume.md) against its source.
+2. Select your trusted installed `hgs` independently. Its canonical path
+   must match the configuration. Choose a new private folder outside the kit,
+   repositories and project folders. Use absolute paths without symlinks.
+   Keep the full path through `/panel/views.sock` within 107 bytes.
+3. Choose **Review configuration**. The window checks the source, then
+   checks a byte-for-byte copy saved as `config.json` in the new folder.
+   It uses the original program and CLI locations. It runs no executable
+   from the configuration and contacts no owner. Later edits to the source
+   file do not change this private copy.
+4. Verify each remote SSH alias, trusted host key, machine ID, CLI and
+   working folder on its owning computer. Local review cannot check remote
+   filesystem identities or owner capabilities. Enrollment can contact up to
+   eight computers and can fail after another computer has accepted.
+
+## Authorize and connect
+
+1. Check every slot and scroll to **Complete approval**. Verify the program
+   and CLI digests, computer IDs, folders, directory identities, agent
+   settings, any existing sessions, result sharing, deadline and limits.
+   `originSha256` covers the original session identity including the private
+   fingerprint. The grant lasts at most 24 hours and covers up to 128 starts,
+   attachments and sends combined. A configured hourly cap applies per owner.
+2. **Allow and install** contacts the owners and records the grant. It starts
+   no sessions, runs no queue and answers no prompts. Each agent keeps its
+   own file access. Cancel leaves the private review available for later.
+3. Choose **Open panel** and wait for **Panel ready**. In the running
    Zerus desktop, go to **Settings → Extensions → Local providers →
    Connect local console…**. Select the displayed **panel** directory.
    Verify the path in the native dialog. Leave the kit window open.
@@ -80,9 +116,16 @@ run a build or change a branch. If the panel reports an uncertain outcome,
 inspect the [original receipt](console.md#interrupted-actions) before taking
 another action. An accepted button press alone does not establish success.
 
+In **Prepare build**, select a private recipe and choose **Check tools**
+to see which dependencies are missing and which steps need them. This
+reads the recipe and installed files. It never runs a tool, installs
+anything or approves the action. Select it again after a repair.
+
 Choose **Review phone report** to save an optional [offline snapshot](usage.md).
 It contains task numbers, stage progress, counts and usage where available.
 It does not send anything to a phone or accept commands.
+To reopen the current queue from a phone, choose **Set up status file**
+and follow the [temporary link instructions](phone-status.md).
 
 ## Stop and recover
 
@@ -94,7 +137,10 @@ scheduling and the panel to close before exiting.
 
 After cancellation or interruption, use **Open private folder** on the
 *same* folder containing `config.json`, `panel` and, after installation,
-`operator`. A partial enrollment must match the saved review. Resume it
+`operator`. For imported configurations and **Choose by slot**, keep
+`setup.json` alongside them. It binds the exact configuration bytes and
+reviewed scope. The configuration can contain private session fingerprints.
+A partial enrollment must match the saved review. Resume it
 with its original key. Never create a second grant to recover a missing
 reply. After reopening a panel, explicitly reconnect from Zerus.
 

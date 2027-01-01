@@ -13,10 +13,28 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import console_gate
+    import tools
     from console_gate import attention, control, source
     from control import require
 finally:
     sys.path.pop(0)
+
+
+def prerequisites(root: Path, recipe: Path) -> str:
+    """Read the selected file on a worker. No ticket, network access or tool execution."""
+    try:
+        control.canonical(str(recipe))
+        pin = control.digest(control.read(recipe, 32768))
+        report = tools.check(recipe, pin, root=root)
+    except (OSError, ValueError, TypeError, RecursionError, control.Refused):
+        raise control.Refused("check_private_recipe") from None
+    issues = report["issues"]
+    title = f"{len(issues)} issues found" if issues else "All required tools found"
+    lines = [f"{title} for {report['stepCount']} steps. No commands were run."]
+    for issue in issues:
+        steps = ", ".join(map(str, issue["steps"]))
+        lines.append(f"{issue['name']} ({issue['status']}, {steps})   {issue['offer']}")
+    return "\n".join([*lines, f"Recipe SHA-256   {pin}"])
 
 
 def _capture(host, gate):

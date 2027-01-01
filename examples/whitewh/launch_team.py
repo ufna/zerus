@@ -1,4 +1,4 @@
-"""Prepare a fresh local team. Only separate consent can enroll the operator."""
+"""Prepare a new source operator. Only separate consent can enroll the team."""
 
 from __future__ import annotations
 
@@ -55,14 +55,18 @@ def _empty(parent):
         require(next(entries, None) is None, "empty_directory_required")
 
 
+def _trusted_cli(cli):
+    require(cli.name == "hgs" and control.KIT not in cli.parents, "invalid_cli")
+    control.outside_checkout(cli)
+
+
 def _paths(parent, folder, cli, program):
     for path in (folder, cli, program):
         control.canonical(str(path))
     require(folder.is_dir() and folder != parent and folder not in parent.parents
             and parent not in folder.parents and folder not in cli.parents
             and folder not in program.parents, "unsafe_folder")
-    require(cli.name == "hgs" and control.KIT not in cli.parents, "invalid_cli")
-    control.outside_checkout(cli)
+    _trusted_cli(cli)
     if program != control.BASE:
         control.private(program.parent)
         control.outside_checkout(program)
@@ -101,24 +105,52 @@ def _owner(cli, count, text_bytes):
     return machine, cli_sha
 
 
-def _save(parent, home, data, cli_sha, program_sha):
+def _settings(data, plan):
+    # Additional settings are opt-in. An edited quick-setup config cannot silently
+    # turn into an advanced or remote proposal on reopening.
+    return control.encode(dict(format="whitewh.setup/1", configSha256=control.digest(data),
+                               scopeSha256=plan["scopeSha256"]))
+
+
+def _advanced_paths(parent, scope):
+    _trusted_cli(Path(scope["cli"]))
+    require(parent not in Path(scope["cli"]).parents and parent not in Path(scope["program"]).parents,
+            "external_storage_required")
+    for target in scope["review"]["targets"]:
+        # Remote pathnames belong to their owner. The SDK binds them at enrollment.
+        if target.get("alias") is None:
+            folder = Path(target["slots"][0]["folder"])
+            require(parent not in folder.parents and parent != folder, "unsafe_folder")
+
+
+def _save(parent, home, data, cli_sha, program_sha, *, mixed=False, imported=None):
     """Create exclusively and roll back only our own entries on preparation failure."""
     require(len(data) <= control.LIMIT, "oversize_scope")
     directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     created = []
+
+    def save(name, value):
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, 0o600, dir_fd=directory), "wb") as file:
+            created.append((name, os.fstat(file.fileno()), os.unlink))
+            file.write(value)
+            file.flush()
+            os.fsync(file.fileno())
+
     try:
         require(os.path.samestat(home, os.fstat(directory)), "changed_directory")
         _empty(directory)
         os.mkdir("panel", mode=0o700, dir_fd=directory)
         created.append(("panel", os.stat("panel", dir_fd=directory, follow_symlinks=False), os.rmdir))
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-        with os.fdopen(os.open("config.json", flags, 0o600, dir_fd=directory), "wb") as file:
-            created.append(("config.json", os.fstat(file.fileno()), os.unlink))
-            file.write(data)
-            file.flush()
-            os.fsync(file.fileno())
+        save("config.json", data)
+        if mixed or imported is not None:
+            result = control.execute(_args(parent, "plan"))
+            require(imported is None or result == imported, "different_proposal")
+            _advanced_paths(parent, result["scope"])
+            save("setup.json", _settings(data, result))
+        else:
+            result = review(parent)
         os.fsync(directory)
-        result = review(parent)
         scope = result["scope"]
         require(scope["cliSha256"] == cli_sha and scope["review"]["sha256"] == program_sha
                 and os.path.samestat(home, _home(parent))
@@ -135,24 +167,47 @@ def _save(parent, home, data, cli_sha, program_sha):
 
 
 @_private_errors
-def prepare(parent: Path, folder: Path, cli: Path, agent: str, minutes: int, limit: int,
+def prepare(parent: Path, folder: Path, cli: Path, agent: str | tuple[str, ...], minutes: int, limit: int,
             *, program: Path | None = None) -> dict:
     """Discover the selected local owner and save an unapproved, recoverable plan."""
     home = _home(parent)
     _empty(parent)
-    require(agent in ("codex", "claude"), "invalid_agent")
+    mixed = isinstance(agent, tuple)
+    choices = agent if mixed else (agent,)
+    require(1 <= len(choices) <= 16 and all(value in ("codex", "claude") for value in choices), "invalid_agent")
     require(type(minutes) is int and 1 <= minutes <= 1440, "invalid_minutes")
     require(type(limit) is int and 1 <= limit <= 128, "invalid_budget")
     program = control.BASE if program is None else program
     code = _paths(parent, folder, cli, program)
     count = int(re.search(rb'"targets":"([0-9]+)"', code[:256])[1])
+    require(not mixed or len(choices) == count, "wrong_target_count")
     info = folder.stat()
-    slot = dict(agent=agent, folder=str(folder), expected_directory=[info.st_dev, info.st_ino])
+    slots = [dict(agent=value, folder=str(folder), expected_directory=[info.st_dev, info.st_ino])
+             for value in (choices if mixed else choices * count)]
     machine, cli_sha = _owner(cli, count, control.session_host.Host.message_limits(code)[1])
     config = dict(program=str(program), cli=str(cli), project=str(uuid.uuid4()),
                   expires=int(time.time()) + minutes * 60, limit=limit,
-                  targets=[dict(machine=machine, slots=[slot]) for _ in range(count)])
-    return _save(parent, home, control.encode(config), cli_sha, control.digest(code))
+                  targets=[dict(machine=machine, slots=[slot]) for slot in slots])
+    return _save(parent, home, control.encode(config), cli_sha, control.digest(code), mixed=mixed)
+
+
+@_private_errors
+def import_config(parent: Path, source: Path, cli: Path) -> dict:
+    """Validate the original and a byte-for-byte private copy without running the CLI."""
+    home = _home(parent)
+    _empty(parent)
+    control.canonical(str(source))
+    control.private(source.parent)
+    control.outside_checkout(source)
+    control.canonical(str(cli))
+    _trusted_cli(cli)
+    data = control.read(source, control.LIMIT)
+    _, plan = control.proposal(parent / "operator", str(source))
+    scope = plan["scope"]
+    require(scope["cli"] == str(cli), "different_cli")
+    _advanced_paths(parent, scope)
+    require(control.read(source, control.LIMIT) == data, "changed_file")
+    return _save(parent, home, data, scope["cliSha256"], scope["review"]["sha256"], imported=plan)
 
 
 def _args(parent, action, *options):
@@ -176,6 +231,12 @@ def _review(parent, *, state=None):
     else:
         result = control.execute(_args(parent, "plan"))
     scope = result["scope"]
+    settings = parent / "setup.json"
+    if os.path.lexists(settings):
+        data = control.read(parent / "config.json", control.LIMIT)
+        require(control.read(settings, 512) == _settings(data, result), "different_proposal")
+        _advanced_paths(parent, scope)
+        return result, generation
     targets = scope["review"]["targets"]
     target = targets[0]
     slot = target["slots"][0]
@@ -195,7 +256,7 @@ def review(parent: Path) -> dict:
 
 @_private_errors
 def verify_active(parent: Path, generation: str) -> dict:
-    """Recheck the active local scope before opening an existing team's controls."""
+    """Recheck the active scope before opening an existing team's controls."""
     plan, saved = _review(parent, state="active")
     require(type(generation) is str and generation == saved, "wrong_generation")
     return plan
