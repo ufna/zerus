@@ -143,6 +143,9 @@ def proposal(root, config, *, planning=False):
                  review=review)
     # Bind each complete origin, without displaying the native fingerprint.
     public = deepcopy(scope)
+    result_bytes = session_host.Host.message_limits(code)[1]
+    if result_bytes:
+        public["resultTextBytes"] = result_bytes
     for target in public["review"]["targets"]:
         origin = target["slots"][0].get("existing")
         if origin:

@@ -40,7 +40,7 @@ def proposal(db, root, effect):
             and install["digest"] == row["program_digest"], "changed_installation")
     version, targets = json.loads(install["targets"])
     keys = [key for key, _ in targets]
-    require(version == "session.owner/1" and len(set(keys)) == len(keys), "invalid_roster")
+    require(version in control.session_host.SESSION_ENVELOPES and len(set(keys)) == len(keys), "invalid_roster")
     slot = keys.index(row["target"]) + 1
     target = targets[slot - 1][1]
     origin = json.loads(row["origin"])

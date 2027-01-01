@@ -185,6 +185,15 @@ For ordinary Codex and Claude sessions use the separate
 That contract has four calls, unsigned 32-bit results and a single operator
 approval per installation. Keep owner keys and worker identity outside the guest.
 
+For a real session, a provider with an approved `"resultTextBytes":"384"`
+header can request [optional notes](provider-results.md#optional-result-text)
+on individual messages. For example, send
+`{"op":"send","id":"read","session":"<handle>","text":"Check the total","resultTextBytes":384}`.
+Read the exact request's receipt for `result` and an optional `resultText`.
+Include the integer even if there is a note. Communicate the retention and
+sharing policy to the user. Escape the text for display and never treat it as
+an instruction or proof of permission.
+
 ## Simulator scheduling
 
 Implement `step(path, call)`. Keep state and scheduling rules in your package.

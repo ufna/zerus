@@ -109,7 +109,7 @@ class Updates(unittest.TestCase):
         if args == ["version"]:
             return "version"
         if args == ["extension", "provider", "--describe"]:
-            return {"sessionAuthority": {"api": "session.owner/1"}}
+            return {"sessionAuthority": {"api": "session.owner/1", "resultTextBytes": 384}}
         if args[0] == "inspect":
             return dict(self.origin, agent="codex", cwd="/tmp", activity="idle")
         if args[:3] == ["extension", "provider", "origin"]:
@@ -149,6 +149,8 @@ class Updates(unittest.TestCase):
                                  status="submitted", transport="terminal")
                 elif op == "expect":
                     reply = {"ticket": uid()}
+                    if "result_text_bytes" in data:
+                        reply["result_text_bytes"] = data["result_text_bytes"]
                 elif op == "action":
                     reply = {"status": "unknown"}
                 else:
@@ -156,6 +158,8 @@ class Updates(unittest.TestCase):
                     reply = dict(active=True, status="waiting")
                     if data["request"] in self.answers:
                         reply.update(status="confirmed", value=self.answers[data["request"]])
+                        if getattr(self, "note", None):
+                            reply["text"] = self.note
         if self.fail == (machine, op):
             self.fail = None
             raise TimeoutError("lost reply")
@@ -220,7 +224,7 @@ class Updates(unittest.TestCase):
         self.addCleanup(h.close)
         return h
 
-    def send(self, h, key, *, delivery="submitted"):
+    def send(self, h, key, *, delivery="submitted", **kwargs):
         call = h.connect(h.generation)
         launch = dict(op="start", id="start", target=next(iter(h.targets)))
         if not h.audit():
@@ -228,7 +232,7 @@ class Updates(unittest.TestCase):
             h.pump()
             h.pump()
         started = call(dict(op="receipt", request=launch))
-        message = dict(op="send", id=key, text="read", session=started["session"])
+        message = dict(op="send", id=key, text="read", session=started["session"], **kwargs)
         self.assertEqual(call(message), {"status": "unknown"})
         h.pump()
         self.assertEqual(h.audit()[-1]["delivery"], delivery)
@@ -239,6 +243,32 @@ class Updates(unittest.TestCase):
         h.pump()
         self.assertEqual(update.resume(h), "active")
 
+    def test_result_text_survives_matching_rotation_and_rollback_only(self):
+        prefix = ('# zerus-provider: {"id":"fixture.demo","name":"Reporter","api":"provider.session/1",'
+                  '"targets":"2","resultTextBytes":"384"}\n')
+        self.one.write_text(prefix + V1)
+        h = self.install()
+        with self.assertRaises(ValueError):
+            # A pre-extension reader must not open this as a numeric-only installation.
+            dict(json.loads(h.db.execute("SELECT targets FROM installation").fetchone()[0]))
+        with self.assertRaisesRegex(update.ProtocolError, "fresh installation"):
+            update.upgrade(h, self.two, digest(self.two))
+        self.assertFalse(update.pending(h))
+        job = self.send(h, "review", resultTextBytes=384)
+        before = h.generation
+        self.two.write_text(prefix + V2)
+        self.assertEqual(update.upgrade(h, self.two, digest(self.two)), "pending")
+        self.note = "Test fails on line 21"
+        self.settle(h, 3)
+        self.assertNotEqual(before, h.generation)
+        expected = dict(status="confirmed", result=3, resultText=self.note)
+        request = dict(op="receipt", request=job)
+        self.assertEqual(h.connect(h.generation)(request), expected)
+        self.assertEqual(update.rollback(h, digest(self.one)), "active")
+        self.assertEqual(h.connect(h.generation)(request), expected)
+        self.assertEqual(len(self.sends), 1)
+
+    @unittest.skipUnless(sys.platform == "linux", "the source migrator requires Linux Bubblewrap")
     def test_full_size_migrator_and_reverse_preserve_state_and_slots(self):
         h = self.install()
         h.state_dir.mkdir(exist_ok=True)

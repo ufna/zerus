@@ -238,7 +238,7 @@ def inspect(root, team, now, add):
                 host, saved["cli"], saved["cli_sha"], saved["scope_sha"]), "wrong_binding")
             envelope, pairs = json.loads(install["targets"], object_pairs_hook=control.unique)
             targets = [key for key, _ in pairs]
-            require(envelope == "session.owner/1" and len(targets) == len(set(targets))
+            require(envelope in control.session_host.SESSION_ENVELOPES and len(targets) == len(set(targets))
                     == int(re.search(rb'"targets":"([0-9]+)"', program[:256])[1]), "different_roster")
             state = install["state"]
             require(state in ("active", "closing", "enrolling", "expired", "revoked"))

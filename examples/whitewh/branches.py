@@ -235,7 +235,8 @@ def _work(host, row, seat, *, review_base=None):
             team = source.checked_team(db, program)
             n = len(review_base)
             if not whitewh.commit_prompt_fits(data, "1" * n, "2" * n,
-                                             max_bytes=host.text_bytes(program), catalog=team["catalog"]):
+                                             max_bytes=host.text_bytes(program), catalog=team["catalog"],
+                                             result_text_bytes=host.message_limits(program)[1]):
                 # No Git, expect, send or first-turn admission has occurred.
                 # Refuse just this request so unrelated work can still run.
                 require(row["state"] == "reserved" and row["wire"] is None, "changed_reservation")

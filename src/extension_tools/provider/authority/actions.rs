@@ -183,7 +183,7 @@ fn eligible(
     let Some((binding, ticket)) = row else {
         return Ok(false);
     };
-    let saved: Origin = serde_json::from_str(&binding).map_err(|_| "store")?;
+    let (saved, _) = decode_binding(&binding, false)?;
     Ok(saved == *origin && data.text.contains(&ticket))
 }
 
@@ -411,7 +411,7 @@ pub(in super::super) fn dispatch(
 ) -> Result<Value> {
     if op == "action" {
         let r: Request = decode(bytes)?;
-        if r.origin.is_some() {
+        if r.origin.is_some() || r.result_text_bytes.is_some() {
             return Err("input");
         }
         authenticated(db, machine, &r.grant, &r.key, &r.request, &r.input_sha256)?;
@@ -572,17 +572,23 @@ fn reconcile(
     request: &str,
     input: &str,
 ) {
-    let Ok((binding, digest)) = db.query_row(
-        "SELECT r.binding,p.digest FROM admissions a
+    let Ok((binding, digest, confirmed)) = db.query_row(
+        "SELECT r.binding,p.digest,r.value IS NOT NULL FROM admissions a
             JOIN requests r USING(grant_id, request) JOIN delivery_pins p USING(request)
             WHERE a.request=? AND a.grant_id=? AND a.input=? AND r.digest=a.input
             AND a.operation='send' AND a.admitted IS NOT NULL AND a.outcome IS NULL",
         params![request, grant, input],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        },
     ) else {
         return;
     };
-    let Ok(origin) = serde_json::from_str::<Origin>(&binding) else {
+    let Ok((origin, _)) = decode_binding(&binding, confirmed) else {
         return;
     };
     if origin.machine_id != machine {

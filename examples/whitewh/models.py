@@ -76,7 +76,7 @@ def _proposal(host, task, stage, choices):
     row, saved = _installation(host)
     version, pairs = json.loads(row["targets"], object_pairs_hook=control.unique)
     keys = [key for key, _ in pairs]
-    require(version == "session.owner/1" and 3 <= len(keys) <= 16 and len(keys) == len(set(keys))
+    require(version in control.session_host.SESSION_ENVELOPES and 3 <= len(keys) <= 16 and len(keys) == len(set(keys))
             and keys == list(host.targets) and all(len(entry["slots"]) == 1 for _, entry in pairs),
             "different_roster")
     matches, slots = _matches(choices, pairs)

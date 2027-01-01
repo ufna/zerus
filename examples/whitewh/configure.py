@@ -85,13 +85,19 @@ def validate_transfer(data):
             remap[key] = len(remap) + 1
 
 
-def render(count, transfer=None, *, plan=None):
+def render(count, transfer=None, *, plan=None, findings=False):
     check(type(count) is int and 3 <= count <= 16)
     if plan is not None:
         whitewh.validate_plan(plan)
         check(transfer is None and len(plan["members"]) == count)
     source = BASE.read_bytes()
-    extra = b',"maxTextBytes":"1024"' if whitewh.extended_messages(plan) else b""
+    extra = b',"maxTextBytes":"1024"' if findings or whitewh.extended_messages(plan) else b""
+    if findings:
+        check(transfer is None, "Use a new installation for review findings")
+        extra += b',"resultTextBytes":"384"'
+        marker = b"\nRESULT_TEXT_BYTES = 0\n"
+        check(source.count(marker) == 1, "Missing findings support")
+        source = source.replace(marker, b"\nRESULT_TEXT_BYTES = 384\n")
     for before, after in ((b'"targets":"4"', f'"targets":"{count}"'.encode() + extra),
                           (b"\nTARGET_COUNT = 4\n", f"\nTARGET_COUNT = {count}\n".encode())):
         check(source.count(before) == 1, "Unknown kit version")
@@ -122,7 +128,10 @@ def source_pin(source):
 
 def checkpoint_team(db, source, *, minimum=1):
     """Direct readers need the same seed check as the guest after a program switch."""
-    check(whitewh.checkpoint_version(db) >= minimum, "Unsupported WhiteWh checkpoint")
+    version = whitewh.checkpoint_version(db)
+    check(version >= minimum, "Unsupported WhiteWh checkpoint")
+    check((version >= 1000) == (b'"resultTextBytes":"384"' in source.partition(b"\n")[0]),
+          "Different WhiteWh result contract")
     item = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
     count = int(re.search(rb'"targets":"([0-9]+)"', source[:256])[1])
     check(len(item["roles"]) == count and item.get("previous_team") == source_pin(source),
@@ -141,12 +150,13 @@ def recognized(source):
         transfer = _literal(source, b"TRANSFER")
         if transfer is not None:
             validate_transfer(transfer)
-        return source == render(int(count[1]), transfer, plan=_literal(source, b"PLAN"))
+        findings = b'"resultTextBytes":"384"' in source.partition(b"\n")[0]
+        return source == render(int(count[1]), transfer, plan=_literal(source, b"PLAN"), findings=findings)
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return False
 
 
-def prepare(count, path, team, *, before=None, cutover=None):
+def prepare(count, path, team, *, before=None, cutover=None, findings=False):
     check((path is None and team is None) or (path and team), "Specify both --snapshot and --team")
     check((before is None and cutover is None) or (before and path and cutover),
           "Use --before and --cutover with --snapshot")
@@ -157,13 +167,13 @@ def prepare(count, path, team, *, before=None, cutover=None):
         validate_transfer(transfer)
     elif path:
         transfer = read_snapshot(path, team)
-    program = render(count, transfer)
+    program = render(count, transfer, findings=findings)
     review = dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),
                   history=transfer)
     return review, program
 
 
-def prepare_plan(path):
+def prepare_plan(path, *, findings=False):
     """Accept inert UTF-8 data from a person or agent. Never execute plan input."""
     with open(path, "rb", opener=lambda name, flags: os.open(
             name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as src:
@@ -174,10 +184,10 @@ def prepare_plan(path):
         after = path.lstat()
         check(len(raw) == before.st_size and os.path.samestat(before, after)
               and before.st_ctime_ns == after.st_ctime_ns, "Plan changed while reading")
-    return plan_bytes(raw)
+    return plan_bytes(raw, findings=findings)
 
 
-def plan_bytes(raw):
+def plan_bytes(raw, *, findings=False):
     """Validate the exact bytes captured by either the CLI or planning operator."""
     def unique(pairs):
         obj = dict(pairs)
@@ -191,7 +201,7 @@ def plan_bytes(raw):
         raise ValueError("Invalid UTF-8 plan JSON") from error
     estimate = whitewh.validate_plan(plan)
     count = len(plan["members"])
-    program = render(count, plan=plan)
+    program = render(count, plan=plan, findings=findings)
     return dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),
                 plan=plan, onePass=estimate, overBudget=estimate["operations"] > estimate["limit"]), program
 
@@ -206,15 +216,20 @@ def main():
     parser.add_argument("--before", type=Path, help="Earlier independent backup for draft transfer")
     parser.add_argument("--cutover", help="Reviewed scopeSha256 from continuity.py")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--findings", action="store_true",
+                        help="Source operator only. Accept up to 384 bytes of check feedback per reply.")
     parser.add_argument("--expect", help="Reviewed sha256, required when writing a new file")
     args = parser.parse_args()
     try:
         if args.plan is not None:
             check(all(arg is None for arg in (args.snapshot, args.team, args.before, args.cutover)),
                   "A new plan cannot include a transfer")
-            review, program = prepare_plan(args.plan)
+            review, program = prepare_plan(args.plan, findings=args.findings)
         else:
-            review, program = prepare(args.slots, args.snapshot, args.team, before=args.before, cutover=args.cutover)
+            review, program = prepare(args.slots, args.snapshot, args.team, before=args.before, cutover=args.cutover,
+                                      findings=args.findings)
+        if args.findings:
+            review["resultTextBytes"] = 384
         if args.output is None:
             check(args.expect is None, "--expect requires --output")
             print(json.dumps(review, ensure_ascii=True, indent=2))
