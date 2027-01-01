@@ -318,6 +318,11 @@ def run(host, steps):
 class OperatorHost(session_host.Host):
     """Only the kit's explicit local operator can prepare a Git working folder."""
 
+    def _lock(self, seconds=4):
+        # Allow a concurrent receipt commit to finish before notifying
+        # the guest or closing a read-only worker's original ticket.
+        return super()._lock(seconds=seconds)
+
     @contextmanager
     def _branches(self):
         sys.path.insert(0, str(KIT / "examples/whitewh"))
@@ -440,7 +445,7 @@ def wait_cycle(wake, seconds):
         wake.poll(math.ceil(seconds * 1000))
 
 
-def watch(host, end, until_done, before_pump=None, *, supervisor=None, cancel=None):
+def watch(host, end, until_done, before_pump=None, *, supervisor=None, cancel=None, reviewed_build=None):
     report, cursor, steps, delay = {"status": "stopped"}, None, 0, 1
 
     def finish(reason):
@@ -496,7 +501,11 @@ def watch(host, end, until_done, before_pump=None, *, supervisor=None, cancel=No
                 if stopped or time.monotonic() >= end:
                     continue
                 state = report["status"]
-                if state in ("build", "waiting"):
+                # The single-build operator may measure its exact attempt
+                # while a parallel phase still has a worker outstanding.
+                if state in ("build", "waiting") or (
+                        state == "active" and report.get("gate") == "build" and
+                        reviewed_build == (report.get("build_task"), report.get("build_attempt"))):
                     return finish("gate")
                 if state in ("draft", "paused", "blocked") or state == "done" and until_done:
                     return finish(state)
@@ -532,7 +541,7 @@ def operator_database(root):
     return database
 
 
-def execute(args, *, before_pump=None, supervisor=None, generation=None, cancel=None):
+def execute(args, *, before_pump=None, supervisor=None, generation=None, cancel=None, reviewed_build=None):
     require(sys.platform == "linux", "linux_required")
     action = args.action
     if action == "watch":
@@ -601,7 +610,8 @@ def execute(args, *, before_pump=None, supervisor=None, generation=None, cancel=
         if action == "watch":
             host.store_pin, host.program_pin = pin, row[1]
             host.report_commits()
-            report = watch(host, end, args.until_done, before_pump, supervisor=supervisor, cancel=cancel)
+            report = watch(host, end, args.until_done, before_pump, supervisor=supervisor,
+                           cancel=cancel, reviewed_build=reviewed_build)
             if supervisor is not None:
                 supervisor.finish(host, report)
             return report

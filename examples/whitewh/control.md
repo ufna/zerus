@@ -223,6 +223,12 @@ provider on the next poll. Closing intake lets the team finish. Add
 `--until-done` to return as soon as the plan is complete. Without it,
 completed plans also wait for further decisions until the time limit.
 
+An [independent phase](README.md#choose-the-build-gate-before-approval)
+can keep the watcher active while a task waits for a decision. Check
+**Waiting for you** during the run. The ordinary watcher reports
+`stop: gate` once the parallel work drains. If a member finishes while you
+are reviewing a page, refresh and check the new revision before deciding.
+
 Read the single final JSON object's `stop`, `generation`, `steps` and
 `status` fields. The latest redacted report includes counts and pending
 operation IDs when available.

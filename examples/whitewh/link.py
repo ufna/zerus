@@ -214,7 +214,8 @@ def _verify_plan(review, scope, request, size, hello):
 def _admit(host, job, saved, peer, inputs, review=None):
     """Linearize authority on the controller. No SSH I/O while locked."""
     fresh, (_, _, steps, _) = inputs
-    with host._lock(seconds=1), host.db as db:
+    # The worker waits 60 seconds for the initial frame and 300 for approval.
+    with host._lock(seconds=40 if review is None else source.SETTLE_SECONDS), host.db as db:
         db.execute("BEGIN IMMEDIATE")
         target = saved["scope"]["offload"]
         _require(target["route"] == _route(peer) and target["controllerSha256"] == offload._controller(),
@@ -369,7 +370,7 @@ def main():
                 parser.error("--alias requires --worker")
             peer = Peer(args.alias, args.worker, 1 if args.slots is None else args.slots,
                         0 if args.wait is None else args.wait, args.profile, args.platform or "linux")
-        with closing(source.session_host.Host(args.operator, cli="/usr/bin/false")) as host:
+        with closing(source.ToolHost(args.operator, cli="/usr/bin/false")) as host:
             if args.action == "recover":
                 result = recover(host, job, peer)
             elif args.action == "send":

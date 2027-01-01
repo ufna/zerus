@@ -90,7 +90,7 @@ def status(root, ticket):
 
 def recover(host, ticket):
     """Only the saved result may be delivered. A reserved script never runs again."""
-    with host._lock(seconds=1):
+    with host._lock(seconds=source.SETTLE_SECONDS):
         source.require_installation(host)
         result = _result(host.db, ticket)
         if result["status"] not in ("unknown", "measured"):
@@ -128,7 +128,7 @@ def run(host, ticket, repo, head, policy, expected):
                             (ticket, request, canonical(scope), expected))
         event = execute(min(host._until, time.monotonic() + check["seconds"]))
     receipt, payload = _message(scope, request, event)
-    with host._lock(seconds=1), host.db:
+    with host._lock(seconds=source.SETTLE_SECONDS), host.db:
         host.db.execute("BEGIN IMMEDIATE")
         _require(_gate(host, ticket) == gate, "changed_gate")
         changed = host.db.execute("""UPDATE whitewh_commands SET receipt=?,payload=?
@@ -162,7 +162,7 @@ def main(argv=None):
         if args.action == "status":
             result = status(root, args.ticket)
         else:
-            with closing(session_host.Host(root, cli="/usr/bin/false")) as host:
+            with closing(source.ToolHost(root, cli="/usr/bin/false")) as host:
                 if args.action == "recover":
                     result = recover(host, args.ticket)
                 else:

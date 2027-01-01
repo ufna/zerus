@@ -94,6 +94,14 @@ class CommandStage(unittest.TestCase):
         self.assertEqual((f.repo / "ready.py").read_bytes(), b"raise RuntimeError")
         self.assertEqual(f.host.db.execute("SELECT COUNT(*) FROM effects").fetchone()[0], 0)
 
+    def test_parallel_pump_during_receipt_and_notification(self):
+        with test_source_archive.concurrent_pump(self.f.host, "whitewh_commands") as delayed:
+            self.assertEqual(self.execute()["status"], "applied")
+        self.assertEqual(delayed, {1, "notify"})
+        self.assertEqual(self.f.invocations, ["notify"])
+        self.assertEqual(command.recover(self.f.host, self.f.ticket)["status"], "applied")
+        self.assertEqual(self.f.invocations, ["notify"])
+
     def test_return_requires_a_new_attempt_and_new_ticket(self):
         f = self.f
         self.spec = test_landing_check.policy(8)

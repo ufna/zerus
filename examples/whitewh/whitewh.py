@@ -814,13 +814,28 @@ class Project:
             return stage.title() if row["state"] == "delivered" else f"{stage.title()} / {row['state']}"
         return self.wait(task) or ("Correction ready" if stage == "work" and task["note"] else "Ready to " + stage)
 
+    def alongside(self, gate, task):
+        # A phase-wide measurement, local Git update or a shared baseline
+        # still needs a quiet team. Ordinary gates belong to one task.
+        subject = self.tasks[gate["task"]]
+        a, b = subject["phase"], task["phase"]
+        return (a != b and self.phase(max(a, b))["barrier"] is False
+                and "urgent_of" not in self.phase(a) and "urgent_of" not in self.phase(b)
+                and gate["kind"] in ("build", "command", "owner", "decide")
+                and FREE_BUILD not in (subject["pipeline"], task["pipeline"]) and "baseline" not in subject
+                and "baseline" not in task and not overlap(subject, task))
+
     def next_job(self):
         m = self.meta
-        if m["paused"] or m["error"] or m["gate"] or any(
+        gate = m["gate"]
+        if m["paused"] or m["error"] or any(
                 row["state"] == "missing" for row in self.pending.values()):
             return
+        if gate and (m["effects"] >= EFFECTS or any(
+                row["state"] != "delivered" for row in self.pending.values())):
+            return
         busy = {row["slot"] for row in self.pending.values()}
-        lead_free = 1 not in busy and 1 not in m.get("stale_slots", ())
+        lead_free = not gate and 1 not in busy and 1 not in m.get("stale_slots", ())
         if m["proposal"] and m["proposal"]["state"] == "queued" and lead_free:
             return None, "design", 1
         ready = [t for t in self.tasks.values() if t["state"] == "queued" and not self.wait(t)]
@@ -830,7 +845,9 @@ class Project:
         # later ordinary work in that phase overtake the entire ballot.
         if policy and (order := pending_order(m)) and current_order(self, order):
             ready = [t for t in ready if t["phase"] != policy["phase"] or t.get("urgent") or not unstarted(t)]
-        # Drain submitted work before starting another job. Gates run alone.
+        if gate:
+            ready = [t for t in ready if self.stages(t)[t["index"]] not in GATES and self.alongside(gate, t)]
+        # Only one gate owns the decision and ticket at a time.
         ready.sort(key=lambda t: (self.stages(t)[t["index"]] not in GATES,
                                   not t["index"], not t.get("urgent"), not t["note"],
                                   t["n"] != preferred, t["n"]))
@@ -839,7 +856,11 @@ class Project:
         for t in ready:
             kind = self.stages(t)[t["index"]]
             if kind in GATES:
-                return None if busy else (t, kind, 0)
+                candidate = dict(task=t["n"], kind=kind)
+                if any(row["state"] != "delivered" or not row["task"]
+                       or not self.alongside(candidate, self.tasks[row["task"]]) for row in self.pending.values()):
+                    return
+                return t, kind, 0
             if consult_ready and not t["index"] and not t.get("urgent"):
                 return None, "consult", 1
             slot = executor(t, kind)
@@ -858,7 +879,7 @@ class Project:
                 return t, "work", options[0]
         # A Lead start can take a separate step. Recheck priority and
         # capacity before sending even a previously queued auto notice.
-        if 1 not in busy and budget_ready(self, letter):
+        if not gate and 1 not in busy and budget_ready(self, letter):
             return None, "consult", 1
 
     def alternatives(self, t, manual=False):
@@ -899,6 +920,8 @@ class Project:
         gate = m["gate"]
         if m["error"] or missing:
             status = "blocked"
+        elif gate and not m["paused"] and (self.pending or self.next_job()):
+            status = "active"
         elif gate:
             status = "build" if gate["kind"] == "build" else "waiting"
         elif m["paused"] and (active or self.intake() or waiting_letter(self)):
@@ -1443,6 +1466,7 @@ def reserve(p, task, kind, slot):
     key = f"{kind}-{n}-{ordinal}"
     request, ticket = None, None
     if kind in GATES:
+        require(not m["gate"])
         ticket = secrets.token_hex(16)
         m["gate"] = dict(id=key, ticket=ticket, task=n, ordinal=ordinal, kind=kind)
         task.update(state="gate", run=key)
@@ -1639,7 +1663,7 @@ def settle(p, run, reply, *, submitted_directly=False):
                        "Inspect the session and its output. Check folder access before reassigning.")
                 if (alternate and task.get("read_only") and task.get("exit_proof") == run["id"]
                         and not m["paused"] and repeatable(p, task)):
-                    candidate = reassignments(p, task).get(alternate)
+                    candidate = reassignments(p, task, standby=True).get(alternate)
                     if candidate:
                         candidate.update(moved_from=slot, moved_to=alternate, standby_used=run["id"])
                         p.tasks[task["n"]] = candidate
@@ -3789,12 +3813,13 @@ def offer_assignment(ui, task):
               options=ui.slots(SLOTS), caption="Fixed assignee instead of a role")
 
 
-def reassignments(p, task):
+def reassignments(p, task, *, standby=False):
     """Offer one new attempt only after the exact submitted Work was abandoned."""
     m = p.meta
     if (task["state"] != "held" or task["ordinal"] >= 10 or task["index"]
             or task["owner"] not in m["unavailable"] or task.get("run") != work_id(task)
-            or m["error"] or m["gate"] or p.wait(task) or not editable_assignment(p, task)
+            or m["error"] or (m["gate"] and not (standby and p.alongside(m["gate"], task)))
+            or p.wait(task) or not editable_assignment(p, task)
             or {"parent", "children", "baseline", "renew_baseline"} & task.keys()
             or "verify" in p.stages(task) or any(row["state"] != "delivered" for row in p.pending.values())):
         return {}
@@ -4866,7 +4891,7 @@ def waiting(ui):
             ui.row("Trusted operator required", "Only the operator can attest this build. Verify the task and attempt first.")
             if not m.get("local_tools"):
                 ui.row("Build ticket", gate["ticket"])
-            else:
+            if m.get("local_tools") or ui.source_operator:
                 # This same checkpoint is re-read under the operator lease
                 # before a receipt can commit. A late notification is stale.
                 def hold_build(value):

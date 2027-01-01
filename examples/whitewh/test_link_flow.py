@@ -60,6 +60,15 @@ class LinkFlow(unittest.TestCase):
         self.assertEqual(proposed["scopeSha256"], runner._digest(proposed["scope"]))
         return proposed["scopeSha256"]
 
+    def test_concurrent_pump_while_publishing_request_and_approving_transfer(self):
+        pin = self.approval()
+        with test_runner.fixtures.concurrent_pump(self.host, "whitewh_runs", writes=(1, 2, 3)) as delayed:
+            record = link.send(*self.args, pin)
+        self.assertEqual(delayed, {1, 2, 3, "notify"})
+        self.assertEqual(record["status"], "applied")
+        self.assertEqual(record["receipt"]["verdict"], "pass")
+        self.assertEqual(self.status(), record)
+
     def test_send_and_recover_one_build(self):
         record = link.send(*self.args, self.approval())
         self.assertEqual(record["status"], "applied")

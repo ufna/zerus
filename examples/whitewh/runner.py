@@ -937,7 +937,8 @@ def plan(host, job):
 
 def _reserve(host, scope, expected, gate, *, deadline=None):
     request = secrets.token_hex(16)
-    with host._lock(seconds=1), host.db:
+    # A reviewed automatic policy may already have consumed the attempt.
+    with host._lock(seconds=source.SETTLE_SECONDS if deadline else 1), host.db:
         host.db.execute("BEGIN IMMEDIATE")
         _require(source.gate(host, scope["ticket"], measured=True) == gate
                  and _reuse(host.db, scope) == scope["reuse"], "changed_gate")
@@ -982,24 +983,25 @@ def _pin(path):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _attempts(step, execute):
+def _attempts(step, execute, *, clock=None):
     """Only explicit retries of ordinary test exits. They can diagnose a failure, never erase it."""
     retries = step.get("retries", 0)
     if not retries:
         return execute()
-    started = time.monotonic()
+    clock = clock or time.monotonic
+    started = clock()
     deadline = started + step["seconds"]
     attempts = []
     for _ in range(retries + 1):
         outcome, _ = execute(deadline=deadline)
         attempts.append(outcome)
         if (outcome["state"] != "failed" or not 1 <= outcome["exit"] <= 125
-                or time.monotonic() >= deadline):
+                or clock() >= deadline):
             break
     if len(attempts) == 1:
         return outcome, b""
     state = "flaky" if outcome["state"] == "passed" else outcome["state"]
-    return dict(state=state, attempts=attempts, durationMs=int((time.monotonic() - started) * 1000)), b""
+    return dict(state=state, attempts=attempts, durationMs=int((clock() - started) * 1000)), b""
 
 
 def _measure(host, job, gate, inputs, data, cached, handles):
@@ -1029,11 +1031,22 @@ def _measure(host, job, gate, inputs, data, cached, handles):
             os.utime(folder, (1, 1))
             pins[folder] = _pin(folder)
 
+        # Retries and compilation units still share their step budget.
+        # Pause that clock only while acquiring the journal lease. The
+        # installation deadline and every gate check use the real clocks.
+        waited = 0.0
+
+        def clock():
+            return time.monotonic() - waited
+
         def verify():
+            nonlocal waited
             _check_inputs(job, host.root, inputs, steps)
             if handles:
                 assets.check(job.assets, inputs["assets"], job.repo)
-            with host._lock(seconds=1):
+            before = time.monotonic()
+            with host._lock(seconds=source.SETTLE_SECONDS):
+                waited += time.monotonic() - before
                 _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
 
         hits, new_entries = [], {}
@@ -1041,7 +1054,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
         def compile_one(folder, partial, deadline):
             verify()
             _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
-            result, raw = sandbox.execute(platform, folder, partial, deadline=deadline)
+            result, raw = sandbox.execute(platform, folder, partial, deadline=deadline + waited)
             if "ccache" in partial and result["state"] == "passed":
                 index = len(hits)
                 hit, entry = result.pop("ccacheHit"), result.pop("ccacheEntry")
@@ -1055,6 +1068,8 @@ def _measure(host, job, gate, inputs, data, cached, handles):
 
         def execute(**options):
             verify()
+            if "deadline" in options:
+                options["deadline"] += waited
             if handles:
                 options["assets"] = handles
             if i:
@@ -1063,7 +1078,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
             if hit:
                 result, output = dict(state="reused"), cached
             elif not i and "units" in step:
-                result, output, objects = compile_units.build(step, tree, cached.data, compile_one)
+                result, output, objects = compile_units.build(step, tree, cached.data, compile_one, clock=clock)
                 if objects:
                     measured["objects"] = [_sha(objects[j]) for j in range(len(inputs["objectInputs"]))]
                     if "ccacheInputs" in inputs:
@@ -1080,7 +1095,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
 
         for i, step in enumerate(steps):
             hit = not i and cached is not None and "units" not in step
-            result, output = _attempts(step, execute)
+            result, output = _attempts(step, execute, clock=clock)
             result["name"] = step.get("name", "build")
             measured["steps"].append(result)
             if not hit and result["state"] != "passed":
@@ -1142,7 +1157,7 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=No
         record["resourceWaitMs"] = waited
     record.update(request=request, scopeSha256=expected)
     payload = f"{job.ticket} {record['verdict']} {_digest(record)}"
-    with host._lock(seconds=1), host.db:
+    with host._lock(seconds=source.SETTLE_SECONDS), host.db:
         host.db.execute("BEGIN IMMEDIATE")
         _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
         _check_suite_state(host.db, scope)
@@ -1247,7 +1262,7 @@ def history(root, *, before=None, limit=10, suite=None):
 
 
 def recover(host, ticket, *, reviewed=None):
-    with host._lock(seconds=1):
+    with host._lock(seconds=source.SETTLE_SECONDS):
         source.require_installation(host)
         result = _read_result(host.db, ticket)
         if reviewed is not None:
@@ -1318,7 +1333,7 @@ def main(argv=None):
         elif args.action == "status":
             result = status(root, args.ticket)
         else:
-            with closing(source.session_host.Host(root, cli="/usr/bin/false")) as host:
+            with closing(source.ToolHost(root, cli="/usr/bin/false")) as host:
                 if args.action == "clear-build-cache":
                     print(json.dumps(clear_build_cache(host)))
                     return 0

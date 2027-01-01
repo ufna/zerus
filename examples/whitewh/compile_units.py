@@ -124,7 +124,7 @@ def _pin(path):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns
 
 
-def _invoke(step, files, argv, output, deadline, invoke, seed):
+def _invoke(step, files, argv, output, deadline, invoke, seed, clock):
     # Build every view from scratch. Never mount the repository, sibling
     # units, mutable cache or source tree in the linker.
     with tempfile.TemporaryDirectory(prefix="whitewh-unit-", dir="/tmp") as scratch:
@@ -147,18 +147,19 @@ def _invoke(step, files, argv, output, deadline, invoke, seed):
         partial = dict(argv=argv, output=output, seconds=step["seconds"], memoryMiB=step["memoryMiB"])
         if argv[0] == CCACHE:
             partial["ccache"] = seed
-        if time.monotonic() >= deadline:
+        if clock() >= deadline:
             return dict(state="timeout"), b""
         result, raw = invoke(folder, partial, deadline)
         _require(all(_pin(path) == old for path, old in pins.items()), "changed_projection")
-        if result["state"] == "passed" and time.monotonic() >= deadline:
+        if result["state"] == "passed" and clock() >= deadline:
             return dict(state="timeout"), b""
         return result, raw
 
 
-def build(step, tree, cached, invoke):
+def build(step, tree, cached, invoke, *, clock=None):
     """Link every time. The ordinary runner checks the final approved digest."""
-    started = time.monotonic()
+    clock = clock or time.monotonic
+    started = clock()
     validate(step)
     deadline = started + step["seconds"]
     sources, headers = (step["units"][key] for key in ("sources", "headers"))
@@ -170,10 +171,10 @@ def build(step, tree, cached, invoke):
     objects, links = {}, {}
 
     def run(files, argv, output, limit, seed=b""):
-        result, raw = _invoke(step, files, argv, output, deadline, invoke, seed)
+        result, raw = _invoke(step, files, argv, output, deadline, invoke, seed, clock)
         if result["state"] == "passed" and not (type(raw) is bytes and 0 < len(raw) <= limit):
             result = dict(result, state="invalid_artifact")
-        return dict(result, durationMs=int(1000 * (time.monotonic() - started))), raw
+        return dict(result, durationMs=int(1000 * (clock() - started))), raw
 
     for i, name in enumerate(sources):
         argv, output = _compile(step, i)

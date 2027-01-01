@@ -196,6 +196,25 @@ class Runner(unittest.TestCase):
         job = job or self.job
         return runner.run(self.host, job, (plan or self.plan(job))["scopeSha256"])
 
+    @isolated
+    def test_parallel_pump_after_reservation_and_at_notify(self):
+        with fixtures.concurrent_pump(self.host, "whitewh_runs") as delayed, \
+                patch.object(self.host, "_worker", self.fixture.worker):
+            self.assertEqual(self.execute()["status"], "applied")
+        self.assertEqual(delayed, {1, "notify"})
+        self.assertEqual(runner.recover(self.host, self.ticket)["status"], "applied")
+        self.assertEqual(self.fixture.invocations, ["notify"])
+
+    @isolated
+    def test_journal_delay_does_not_exhaust_the_retry_budget(self):
+        self.spec["suites"][0].update(seconds=1, retries=1)
+        self.save()
+        with fixtures.concurrent_pump(self.host, "whitewh_runs", writes=(2,)) as delayed:
+            result = self.execute()
+        self.assertEqual(delayed, {2, "notify"})
+        self.assertEqual(result["receipt"]["verdict"], "pass")
+        self.assertEqual(result["status"], "applied")
+
     def queued_cli(self, pool):
         job = replace(self.job, pool=pool, wait=15)
         plan = self.plan(job)
@@ -364,9 +383,19 @@ class Runner(unittest.TestCase):
         self.spec["suites"][0].update(retries=2, argv=["/usr/bin/python3", "-ISB", "-c",
             "import sys; print('private output'); print('private diagnostic',file=sys.stderr); sys.exit(7)"])
         self.save()
-        with patch.object(runner.sandbox, "execute", wraps=runner.sandbox.execute) as commands:
+        # All attempts receive the same step deadline. The sandbox uses
+        # wall time and converts it after each operator lease wait.
+        original, deadlines = runner._attempts, []
+
+        def attempts(step, execute, *, clock):
+            def invoke(**kwargs):
+                if "deadline" in kwargs:
+                    deadlines.append(kwargs["deadline"])
+                return execute(**kwargs)
+            return original(step, invoke, clock=clock)
+
+        with patch.object(runner, "_attempts", attempts):
             result = self.execute()
-        deadlines = [call.kwargs["deadline"] for call in commands.call_args_list if call.kwargs]
         self.assertEqual((len(deadlines), len(set(deadlines))), (3, 1))
         self.assertEqual(result["receipt"]["verdict"], "fail")
         report = runner.diagnostics(self.root, self.ticket)

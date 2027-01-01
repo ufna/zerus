@@ -25,6 +25,14 @@ task. A retry needs its own review. The only mode is a fresh full build
 with every suite in the [reviewed local recipe](runner.md). Choose a
 deadline within the installation grant.
 
+A watch for one reviewed task and attempt can return at its Build even
+when an independent phase still has a worker outstanding. Keep the
+reviewed checkout separate from those workers. After reservation the
+operator waits up to 100 seconds per journal lock for a concurrent
+session call. Losing that wait never restarts a build. Inspect its
+original ticket and use the [hold action](README.md#choose-the-build-gate-before-approval)
+if the measurement was lost.
+
 ```bash
 tool=examples/whitewh/auto.py
 deadline=$(date -d '+10 minutes' +%s)

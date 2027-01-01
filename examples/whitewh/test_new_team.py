@@ -30,21 +30,76 @@ def plan():
                         task("Package examples", pipeline="release", minutes=1440, deps=[1, 2])])])
 
 
+def previous(program, revision):
+    """Reconstruct and verify the earlier stock program inside an exported kit."""
+    stock = configure.BASE.read_bytes()
+
+    def restore(start, stop, original=b""):
+        nonlocal stock
+        begin = stock.index(start)
+        stock = stock[:begin] + original + stock[stock.index(stop, begin):]
+
+    restore(b"    def alongside(", b'        if m["proposal"] and', b'''    def next_job(self):
+        m = self.meta
+        if m["paused"] or m["error"] or m["gate"] or any(
+                row["state"] == "missing" for row in self.pending.values()):
+            return
+        busy = {row["slot"] for row in self.pending.values()}
+        lead_free = 1 not in busy and 1 not in m.get("stale_slots", ())
+''')
+    restore(b"        if gate:\n            ready =", b"        ready.sort(key=",
+            b"        # Drain submitted work before starting another job. Gates run alone.\n")
+    restore(b"                candidate = dict(task=", b"            if consult_ready and",
+            b"                return None if busy else (t, kind, 0)\n")
+    restore(b'        elif gate and not m["paused"]', b"        elif gate:\n")
+    stock = stock.replace(b"if not gate and 1 not in busy and budget_ready", b"if 1 not in busy and budget_ready")
+    stock = stock.replace(b'        require(not m["gate"])\n', b'')
+    stock = stock.replace(b'            if m.get("local_tools") or ui.source_operator:\n', b'            else:\n')
+    stock = stock.replace(b"reassignments(p, task, standby=True)", b"reassignments(p, task)")
+    stock = stock.replace(b"reassignments(p, task, *, standby=False)", b"reassignments(p, task)")
+    restore(b'            or m["error"] or (m["gate"] and not (standby', b"or p.wait(task) or not editable",
+            b'            or m["error"] or m["gate"] ')
+    if revision == "a9a544373":
+        stock = (stock.replace(b"Command requires a reviewed tool. Run console.py installed attach on Linux or macOS.",
+                               b"Command requires a reviewed Linux source operator. Attach the kit with console.py installed attach.")
+                 .replace(b"Build and Land require the matching kit on Linux or macOS.",
+                          b"Build and Land require the Linux source operator.")
+                 .replace(b"script and exit codes in the attached kit.", b"script and exit codes in the Linux kit."))
+    if hashlib.sha256(stock).hexdigest() != configure.PREVIOUS_DESKTOP_SHA256[revision]:
+        raise AssertionError(f"Different historical WhiteWh program for {revision}")
+    marker = b"\nMESSAGE_BYTES = "
+    return program[:program.index(marker)] + stock[stock.index(marker):]
+
+
 class NewTeam(unittest.TestCase):
-    def test_only_exact_previous_desktop_template_and_canonical_settings_are_recognized(self):
+    def test_only_exact_previous_desktop_templates_and_canonical_settings_are_recognized(self):
         _, program = self.prepare(plan())
-        stock = configure.BASE.read_bytes()
-        previous = hashlib.sha256(stock + b"\n# prior release\n").hexdigest()
-        named = configure.desktop_variant(program, "docs") + b"\n# prior release\n"
-        self.assertFalse(configure.recognized(named, desktop_key="docs", installed=True))
-        with patch.object(configure, "PREVIOUS_DESKTOP_SHA256", previous):
-            self.assertTrue(configure.recognized(named, desktop_key="docs", installed=True))
-            self.assertTrue(configure.recognized(stock + b"\n# prior release\n", installed=True))
-            self.assertFalse(configure.recognized(named, desktop_key="other", installed=True))
-            self.assertFalse(configure.recognized(named, desktop_key="docs"))
-            for changed in (named + b" ", named.replace(b"TARGET_COUNT = ", b"TARGET_COUNT  = "),
-                            named.replace(b"PLAN = ", b"PLAN  = "), named.replace(b"import re", b"import os")):
-                self.assertFalse(configure.recognized(changed, desktop_key="docs", installed=True))
+        for revision in ("e171a0aca", "a9a544373"):
+            with self.subTest(revision=revision):
+                stock = previous(configure.BASE.read_bytes(), revision)
+                self.assertTrue(configure.recognized(stock, installed=True))
+                self.assertFalse(configure.recognized(stock))
+                self.assertFalse(configure.recognized(previous(configure.render(4, operations=129), revision),
+                                                      installed=True))
+                plain = previous(program, revision)
+                named = configure.desktop_variant(plain, "docs")
+                self.assertTrue(configure.recognized(plain, installed=True))
+                self.assertTrue(configure.recognized(named, desktop_key="docs", installed=True))
+                self.assertFalse(configure.recognized(named, desktop_key="other", installed=True))
+                self.assertFalse(configure.recognized(named, desktop_key="docs"))
+                for changed in (named + b" ", named.replace(b"TARGET_COUNT = ", b"TARGET_COUNT  = "),
+                                named.replace(b"PLAN = ", b"PLAN  = "), named.replace(b"import re", b"import os"),
+                                named.replace(b"RESULT_TEXT_BYTES = 0", b"RESULT_TEXT_BYTES = 00")):
+                    self.assertFalse(configure.recognized(changed, desktop_key="docs", installed=True))
+
+    def test_installed_program_keeps_its_own_size_limit_after_template_growth(self):
+        prior = previous(configure.render(3, plan=plan(), findings=True), "e171a0aca")
+        with patch.object(configure, "MAX_SIZE", len(prior)):
+            self.assertTrue(configure.recognized(prior, installed=True))
+            with self.assertRaisesRegex(ValueError, "exceeds"):
+                configure.render(3, plan=plan(), findings=True)
+        with patch.object(configure, "MAX_SIZE", len(prior) - 1):
+            self.assertFalse(configure.recognized(prior, installed=True))
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

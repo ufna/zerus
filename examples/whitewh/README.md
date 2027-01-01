@@ -345,8 +345,25 @@ adds the result ticket and submission instructions to each message.
 
 ## Choose the build gate before approval
 
-A gate waits for outstanding assignments to drain and pauses the whole
-team. For a manual build decision, choose `desktop`. Run and
+To keep independent work moving, set the later phase to **Run in parallel**
+before approval. For example, another member can write documentation while
+a release waits for Build. A task waiting for Build, Command, a manual
+build verdict or a decision keeps its own ticket. Its phase, dependents
+and overlapping outputs wait. Other assignments must have confirmed
+delivery before a check can start beside them. Only one check or decision
+can be open at a time. Urgent phases do not opt in to this overlap.
+Land, a phase-wide Free build and work with a pinned file baseline still
+require the conflicting assignments to drain.
+
+Use separate working folders for parallel writers. Keep the checkout you
+measure or inspect quiet, including its HEAD. Output declarations help
+schedule tasks, but a member can still edit an undeclared file or move a
+shared branch. If the source changes, inspect the result before continuing.
+To close an interrupted Build without credit, use **Waiting for you →
+Hold task and discard build result** and type `hold`. A later attempt
+needs a fresh ticket. Resolve an unknown notification first.
+
+For a manual build decision, choose `desktop`. Run and
 inspect the build separately. In **Workflow → Waiting for you** record the
 pass or failure and a lowercase SHA-256 digest of the evidence. The decision
 is marked `owner`. A `decide` stage asks for a verdict without a digest.
@@ -356,7 +373,7 @@ For a measured `release` in the desktop, follow the
 A `build` stage has no manual bypass.
 
 If you implement a [separate trusted operator](../../docs/provider-sessions.md#display-and-trusted-input),
-wait for `host.step()` to return `status="build"`, check `build_task` and
+check for `gate="build"` even while `status="active"`. Check `build_task` and
 `build_attempt`, and independently verify the build for that exact
 candidate and ticket. Keep the evidence, including the candidate identity,
 outside the provider. Persist a fresh 32-character lowercase hexadecimal

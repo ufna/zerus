@@ -92,6 +92,21 @@ The operator tests advance a simulated clock across multiple deadlines.
 The isolated CLI fixture uses scripted terminals and real owner admission.
 Record a separate wall-clock run before claiming a multi-day project.
 
+### Run a second phase during a check
+
+Use two separate checkouts. Approve a release and let it reach Build.
+Review its local tool request. In a second phase choose **Run in parallel**
+and approve an independent task. Let a worker finish that task, then use
+the first review. Verify one applied receipt for the original ticket.
+The next Build must refuse that approval. Repeat with a dependency, the
+default barrier and a shared output. Each must prevent the overlap.
+
+Run `test_parallel_gates.py` and `test_tool.py` for the scheduler and
+installed journal. The tests use scripted session results. The Linux
+Build and Command suites also hold the operator lock in a separate
+process during measurement settlement. Check a source change after
+reservation, hold the task without credit and reject the late result.
+
 ## Which fork features carry over?
 
 Use the [20 feature checks](../examples/whitewh/compatibility.md#feature-scorecard) for

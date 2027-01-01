@@ -83,6 +83,34 @@ class Follow(unittest.TestCase):
             self.assertEqual([x["name"] for x in state.call_args.args[1]["steps"][1:]], ["unit", "docs"])
         self.assertFalse(self.cli.messages)
 
+    @test_runner.isolated
+    def test_reviewed_build_starts_with_an_independent_assignment_outstanding(self):
+        self.assertEqual(self.cli.cli("watch", "--seconds", 45)["status"], "build")
+        self.cli.click("phases")
+        self.cli.click("extend", "Documentation")
+        self.cli.click("phases")
+        self.cli.click("barrier")
+        self.cli.click("home")
+        self.cli.click("add", "Independent check")
+        self.cli.click("approve")
+        approval = self.plan("--full")
+        reports = []
+        original = auto.watch
+
+        def observe(*args):
+            result = original(*args)
+            reports.append(result)
+            return result
+
+        with patch.object(auto, "watch", observe):
+            result = self.follow(approval, "--full")
+        self.assertEqual((reports[0]["stop"], reports[0]["status"]), ("gate", "active"))
+        self.assertEqual((reports[0]["build_task"], reports[0]["build_attempt"]), (1, 1))
+        self.assertTrue(reports[0]["pending"])
+        self.assertEqual(result["build"]["verdict"], "pass")
+        self.assertEqual(result["session"]["completed"], 2)
+        self.assertEqual(result["session"]["stop"], "done")
+
     def test_changed_recipe_while_awaiting_gate(self):
         pin = self.plan("--full")
         original = auto.watch

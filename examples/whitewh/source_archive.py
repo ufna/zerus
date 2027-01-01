@@ -40,6 +40,18 @@ finally:
 
 
 RECIPE = "whitewh.source-tar/1"
+SETTLE_SECONDS = 100
+
+
+class ToolHost(session_host.Host):
+    """Wait for a parallel owner call before recording a measured result."""
+
+    def _lock(self, seconds=SETTLE_SECONDS):
+        # Host.notify takes the default lease. Admission still passes an
+        # explicit short timeout. Only lock acquisition waits, never replay.
+        return super()._lock(seconds=seconds)
+
+
 MAX_BLOB = 16 << 20
 MAX_TOTAL = 256 << 20
 MAX_ARCHIVE = 320 << 20
@@ -400,7 +412,7 @@ def status(root, ticket):
 
 def recover(host, ticket):
     """Look up only a notification the operator already durably admitted."""
-    with host._lock(seconds=1):
+    with host._lock(seconds=SETTLE_SECONDS):
         require_installation(host)
         result = read_result(host.db, ticket)
         if result["status"] != "unknown":
@@ -441,7 +453,7 @@ def run(host, repo, head, ticket, expected):
         _require(source == scope["source"], "changed_source")
         receipt = canonical(dict(scope=scope, request=request, artifactSha256=digest, artifactBytes=pin.st_size))
         payload = f"{ticket} pass {_sha(receipt)}"
-        with host._lock(seconds=1), host.db:
+        with host._lock(seconds=SETTLE_SECONDS), host.db:
             host.db.execute("BEGIN IMMEDIATE")
             _require(dict(gate(host, ticket), source=source, recipe=RECIPE) == scope, "changed_gate")
             saved = host.db.execute("""UPDATE whitewh_archives SET receipt=?,payload=?
@@ -476,7 +488,7 @@ def main(argv=None):
             result = status(root, args.ticket)
         else:
             # No CLI operation is needed for either notify or outcome.
-            with closing(session_host.Host(root, cli="/usr/bin/false")) as host:
+            with closing(ToolHost(root, cli="/usr/bin/false")) as host:
                 if args.action == "recover":
                     result = recover(host, args.ticket)
                 else:

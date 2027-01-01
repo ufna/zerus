@@ -24,6 +24,43 @@ class LostReply(Exception):
     pass
 
 
+@contextmanager
+def concurrent_pump(host, reserved, *, writes=(1,)):
+    """A separate process owns the real operator lock after admission and at notify."""
+    hold = """import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+print('ready', flush=True)
+time.sleep(1.25)
+"""
+    acquire, delayed = host._lock, set()
+    count = 0
+
+    @contextmanager
+    def contended(*args, **kwargs):
+        nonlocal count
+        admitted = host._has(reserved) and host.db.execute(f"SELECT 1 FROM {reserved} LIMIT 1").fetchone()
+        if admitted and (args or kwargs):
+            count += 1
+            stage = count
+        else:
+            stage = "notify"
+        if admitted and stage not in delayed and (stage == "notify" or stage in writes):
+            delayed.add(stage)
+            with subprocess.Popen([sys.executable, "-ISB", "-c", hold, str(host.root)],
+                                  stdout=subprocess.PIPE) as pump:
+                if pump.stdout.readline() != b"ready\n":
+                    raise AssertionError("parallel pump could not take the lease")
+                with acquire(*args, **kwargs):
+                    yield
+        else:
+            with acquire(*args, **kwargs):
+                yield
+
+    with patch.object(host, "_lock", contended):
+        yield delayed
+
+
 @unittest.skipUnless(sys.platform == "linux" and Path("/usr/bin/git").is_file(), "Linux Git companion")
 class SourceArchive(unittest.TestCase):
     pipeline = "release"
@@ -41,7 +78,7 @@ class SourceArchive(unittest.TestCase):
         targets = [dict(machine=machine, slots=[dict(agent="codex", folder="/fixture")]) for _ in range(4)]
         approval = dict(package="whitewh.teams", project=self.project, targets=targets,
                         sha256=check._sha(check.PROGRAM.read_bytes()), expires=int(time.time()) + 600, limit=128)
-        self.host = check.session_host.Host.prepare(self.root, check.PROGRAM, approval, cli="/usr/bin/false")
+        self.host = check.ToolHost.prepare(self.root, check.PROGRAM, approval, cli="/usr/bin/false")
         self.addCleanup(self.host.close)
         # Activate only this test's synthetic database. No enrollment or grants.
         with self.host.db:
@@ -210,6 +247,16 @@ class SourceArchive(unittest.TestCase):
         with patch.object(check, "verify", change), self.assertRaisesRegex(check.ReviewError, "changed_head"):
             self.build()
         self.assertFalse(self.invocations)
+        self.assertEqual(self.status()["status"], "unconfirmed")
+        for key in ("workflow", "waiting", "hold-build"):
+            action = dict(PAGE, id=key, revision=whitewh.view(self.path, PAGE)["revision"], request=uuid.uuid4().hex)
+            if key == "hold-build":
+                action["value"] = "hold"
+            self.assertEqual(whitewh.command(self.path, action), {"status": "applied"})
+        self.assertEqual(self.advance("blocked")["held"], [1])
+        late = dict(request=uuid.uuid4().hex, value=f"{self.ticket} pass " + "a" * 64)
+        self.assertEqual(whitewh.notify(self.path, late), {"status": "stale"})
+        self.assertEqual(self.advance("blocked")["completed"], 0)
 
     def test_revocation_during_build_fences_notification(self):
         verifier = check.verify

@@ -28,11 +28,7 @@ _ERRORS = (ReviewError, control.Refused, source.channel.ProtocolError, OSError, 
            EOFError, ValueError, RuntimeError, TypeError, KeyError, IndexError, AttributeError, OverflowError)
 
 
-class _Worker(source.session_host.Host):
-    """Wait through a short display read, including between receipt and notify."""
-
-    def _lock(self, seconds=3):
-        return super()._lock(seconds=seconds)
+_Worker = source.ToolHost
 
 
 class _Reader(tools._GateReader):
