@@ -5,7 +5,7 @@ import { machineCards } from "./machines";
 import { archiveEvidence } from "./taskArchives";
 import { continuity } from "../ui/screens/task-continuity";
 import { catalog, sessionTargets, orderedRows, computerFresh, computerOffline } from "./catalog";
-import { createMembershipReader, fallbackGroup, groupOf, grouping, INBOX } from "./organization";
+import { archivedGroups, createMembershipReader, groupOf, grouping, INBOX } from "./organization";
 import { selected } from "./ui";
 import { tasks } from "./tasks";
 import { pageHidden } from "./visibility";
@@ -22,31 +22,39 @@ export const taskProject = () => {
 // replaced or deleted as a whole. Preserve the archive/default fallback
 // for unassigned keys and keep the live proxies for task consumers.
 const readMembership = createMembershipReader();
-let archiveSeen = 0, usedFallback = false;
+let archiveSeen = 0;
+let fallbackPage: ReturnType<typeof archivedGroups> | undefined;
 const targetsByProject = createMemo<Map<string, Session[]>>(previous => {
-  const { order, assigned, from, affected, fallback } = readMembership();
+  const { order, assigned, from, single, affected, fallback } = readMembership();
   const archive = sessionTargets.archiveRevision();
-  // An unassigned row has reactive archive placement. Re-read all such
-  // rows together to keep those dependencies when a new page arrives.
-  const stable = !usedFallback && archive === archiveSeen;
-  const append = from && stable;
-  const changed = stable ? affected : undefined;
+  // An unassigned row can use a loaded archive placement. Keep that
+  // subscription across appends without revisiting earlier rows.
+  const stable = archive === archiveSeen && (!fallbackPage || fallbackPage === archivedGroups());
+  let start = stable ? from : 0;
+  // A late rank cannot change arrival order. Only reuse the prefix if
+  // the same live row was already in the destination project.
+  if (stable && single) {
+    const placement = assigned[single.id];
+    if (placement && previous.get(placement.group)?.includes(catalog.rows[single.id])) start = single.from;
+  }
+  // A move may leave a project known only to the archive, outside affected.
+  const changed = stable && !fallbackPage ? affected : undefined;
   archiveSeen = archive;
-  usedFallback = false;
-  const targets = append || changed ? new Map(previous) : new Map<string, Session[]>();
+  if (!start) fallbackPage = undefined;
+  const targets = start || changed ? new Map(previous) : new Map<string, Session[]>();
   if (changed) for (const id of changed) targets.delete(id);
   const rows = orderedRows();
-  for (let i = append ? from : 0; i < rows.length; i++) {
+  for (let i = start; i < rows.length; i++) {
     if (changed && !changed.has(assigned[order[i]]?.group ?? fallback)) continue;
     const row = rows[i];
     const { key, state } = unwrap(row);
     if (state === "archived") continue;
     const placement = assigned[key];
-    if (!placement) usedFallback = true;
-    const id = placement?.group ?? fallbackGroup(key);
+    if (!placement) fallbackPage ??= archivedGroups();
+    const id = placement?.group ?? fallbackPage?.get(key)?.group ?? fallback;
     const list = targets.get(id);
     if (!list) targets.set(id, [row]);
-    else if (append && list === previous.get(id)) targets.set(id, list.concat(row));
+    else if (start && list === previous.get(id)) targets.set(id, list.concat(row));
     else list.push(row);
   }
   return targets;

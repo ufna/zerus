@@ -184,11 +184,14 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
 
 export type Organization = ReturnType<typeof createOrganization>;
 
-let archivedGroup: (key: string) => string | undefined = () => undefined;
-/** Loaded archive rows own their bounded placement assignments. */
-export function bindArchivedGroups(lookup: (key: string) => string | undefined) { archivedGroup = lookup; }
+type ArchivePage = ReadonlyMap<string, { readonly group: string }>;
+const emptyArchive: ArchivePage = new Map();
+let readArchive = () => emptyArchive;
+/** Each loaded archive page owns an immutable snapshot of its placements. */
+export function bindArchivedGroups(read: () => ArchivePage) { readArchive = read; }
+export function archivedGroups() { return readArchive(); }
 
-const app = createOrganization(notify, clearNotice, (key) => archivedGroup(key));
+const app = createOrganization(notify, clearNotice, (key) => archivedGroups().get(key)?.group);
 export const applyGrouping = (b: Batch) => app.applyGrouping(b, unwrap(catalog).rows);
 export const { grouping, groups, defaultProject, groupOf, fallbackGroup, headerOf, moveToProject, createProject,
                renameProject, setProjectColor, deleteProject, moveProject, sortProject, setProjectCollapsed, setDefaultProject, changeProjectFolder } = app;

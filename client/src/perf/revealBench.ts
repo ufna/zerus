@@ -11,6 +11,7 @@ export async function revealBench(apply: (part: Partial<Batch>) => void) {
   const mode = new URL(location.href).searchParams.get("label");
   if (mode !== "early" && mode !== "late") throw new Error("Use --label early or --label late");
   const size = 50_000, step = 256, after = 41 * step;
+  const delayed = import.meta.env.VITE_BENCH_DELAY_PLACEMENT === "1";
   const { initial, rows } = projectListFixture(size + 1, 2);
   // Only the launch is in the second project.
   for (let i = 2; i <= size; i++) {
@@ -23,8 +24,15 @@ export async function revealBench(apply: (part: Partial<Batch>) => void) {
   });
   setStateFilter("all");
   const first = page(2, step + 1);
+  // Keep one session waiting for its rank outside the reveal neighbours.
+  if (delayed) {
+    const { headers, default_project } = initial.grouping;
+    headers.unshift(headers.pop()!);
+    initial.groups[0].group = rows[0].row.project = default_project;
+  }
   apply({ ...initial, replaces: [{ computer: "", rows: [rows[0], ...first.upserts] }],
-    groups: [initial.groups[0], ...first.groups], computers: [{ ...initial.computers[0], catalog_pending: true }] });
+    groups: delayed ? first.groups : [initial.groups[0], ...first.groups],
+    computers: [{ ...initial.computers[0], catalog_pending: true }] });
   await frame();
   await frame();
   const panel = document.querySelector<HTMLElement>(".sp-scroll")!;
@@ -60,7 +68,7 @@ export async function revealBench(apply: (part: Partial<Batch>) => void) {
     if (mode === "early" && start > after) verify();
   }
   if (mode === "late") await reveal();
-  apply({ computers: initial.computers });
+  apply({ computers: initial.computers, groups: delayed ? [initial.groups[0]] : [] });
   await frame();
   await frame();
   verify();
@@ -70,5 +78,5 @@ export async function revealBench(apply: (part: Partial<Batch>) => void) {
       cards.slice(0, size).some((card, i) => card.id !== (i ? "\nrun:" + (i + 1) : "\nrun:0")) ||
       heldNeighbours() || (mode === "early" && held !== hits - 1)) throw new Error("Unexpected final order or temporary neighbours");
   return { harness: "Session launch during catalog loading", platform: {}, samples: { append: samples },
-    result: { mode, hits, held, elapsed, apply: samples.reduce((a, b) => a + b, 0), max: Math.max(...samples) } };
+    result: { mode, delayed, hits, held, elapsed, apply: samples.reduce((a, b) => a + b, 0), max: Math.max(...samples) } };
 }
