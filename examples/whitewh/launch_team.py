@@ -14,6 +14,7 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
+    import configure
     import control
     from control import Refused, require
 finally:
@@ -60,13 +61,18 @@ def _trusted_cli(cli):
     control.outside_checkout(cli)
 
 
-def _paths(parent, folder, cli, program):
-    for path in (folder, cli, program):
+def _local_paths(parent, folder, cli):
+    for path in (folder, cli):
         control.canonical(str(path))
     require(folder.is_dir() and folder != parent and folder not in parent.parents
-            and parent not in folder.parents and folder not in cli.parents
-            and folder not in program.parents, "unsafe_folder")
+            and parent not in folder.parents and folder not in cli.parents, "unsafe_folder")
     _trusted_cli(cli)
+
+
+def _paths(parent, folder, cli, program):
+    _local_paths(parent, folder, cli)
+    control.canonical(str(program))
+    require(folder not in program.parents, "unsafe_folder")
     if program != control.BASE:
         control.private(program.parent)
         control.outside_checkout(program)
@@ -75,6 +81,36 @@ def _paths(parent, folder, cli, program):
     pin = control.source_pin(code)
     require(pin is None or pin.startswith("plan/"), "fresh_team_required")
     return code
+
+
+def _plan(source, findings, *, private=False, operations=configure.DEFAULT_OPERATIONS):
+    """Only parse JSON and render the trusted kit. A downloaded plan is never a module."""
+    require(type(findings) is bool, "invalid_settings")
+    try:
+        control.canonical(str(source))
+        raw = control.read(source, configure.PLAN_LIMIT, public=not private)
+    except (OSError, Refused, ValueError):
+        raise Refused("unreadable_plan") from None
+    try:
+        draft, code = configure.plan_bytes(raw, findings=findings, operations=operations)
+    except (ValueError, RecursionError) as error:
+        field = re.fullmatch(r"Invalid team plan field ([a-z0-9 .+]{1,32})", str(error))
+        if field:
+            raise Refused("invalid_plan_field " + field[1]) from None
+        raise Refused("invalid_plan_json") from None
+    message, result = control.session_host.Host.message_limits(code)
+    draft.update(source=str(source), fileSha256=control.digest(raw), maxTextBytes=message, resultTextBytes=result)
+    return draft, raw, code
+
+
+@_private_errors
+def preview_plan(source: Path, *, findings=False) -> dict:
+    """Preview a new team without creating any files, invoking a CLI or contacting an owner."""
+    return _plan(source, findings)[0]
+
+
+def _empty_program(findings, operations):
+    return configure.render(configure.whitewh.TARGET_COUNT, findings=findings, operations=operations)
 
 
 def _owner(cli, count, text_bytes):
@@ -105,11 +141,13 @@ def _owner(cli, count, text_bytes):
     return machine, cli_sha
 
 
-def _settings(data, plan):
+def _settings(data, plan, plan_sha=None):
     # Additional settings are opt-in. An edited quick-setup config cannot silently
     # turn into an advanced or remote proposal on reopening.
-    return control.encode(dict(format="whitewh.setup/1", configSha256=control.digest(data),
-                               scopeSha256=plan["scopeSha256"]))
+    pins = dict(format="whitewh.setup/1", configSha256=control.digest(data), scopeSha256=plan["scopeSha256"])
+    if plan_sha is not None:
+        pins["planSha256"] = plan_sha
+    return control.encode(pins)
 
 
 def _advanced_paths(parent, scope):
@@ -123,7 +161,7 @@ def _advanced_paths(parent, scope):
             require(parent not in folder.parents and parent != folder, "unsafe_folder")
 
 
-def _save(parent, home, data, cli_sha, program_sha, *, mixed=False, imported=None):
+def _save(parent, home, data, cli_sha, program_sha, *, mixed=False, imported=None, seed=None):
     """Create exclusively and roll back only our own entries on preparation failure."""
     require(len(data) <= control.LIMIT, "oversize_scope")
     directory = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -143,7 +181,15 @@ def _save(parent, home, data, cli_sha, program_sha, *, mixed=False, imported=Non
         os.mkdir("panel", mode=0o700, dir_fd=directory)
         created.append(("panel", os.stat("panel", dir_fd=directory, follow_symlinks=False), os.rmdir))
         save("config.json", data)
-        if mixed or imported is not None:
+        if seed is not None:
+            raw, code = seed
+            if raw is not None:
+                save("plan.json", raw)
+            save("team.py", code)
+            result = control.execute(_args(parent, "plan"))
+            save("setup.json", _settings(data, result, control.digest(raw) if raw is not None else None))
+            _check_setup(parent, result)
+        elif mixed or imported is not None:
             result = control.execute(_args(parent, "plan"))
             require(imported is None or result == imported, "different_proposal")
             _advanced_paths(parent, result["scope"])
@@ -168,7 +214,7 @@ def _save(parent, home, data, cli_sha, program_sha, *, mixed=False, imported=Non
 
 @_private_errors
 def prepare(parent: Path, folder: Path, cli: Path, agent: str | tuple[str, ...], minutes: int, limit: int,
-            *, program: Path | None = None) -> dict:
+            *, program: Path | None = None, draft: dict | None = None, findings=False) -> dict:
     """Discover the selected local owner and save an unapproved, recoverable plan."""
     home = _home(parent)
     _empty(parent)
@@ -176,9 +222,30 @@ def prepare(parent: Path, folder: Path, cli: Path, agent: str | tuple[str, ...],
     choices = agent if mixed else (agent,)
     require(1 <= len(choices) <= 16 and all(value in ("codex", "claude") for value in choices), "invalid_agent")
     require(type(minutes) is int and 1 <= minutes <= 1440, "invalid_minutes")
-    require(type(limit) is int and 1 <= limit <= 128, "invalid_budget")
-    program = control.BASE if program is None else program
-    code = _paths(parent, folder, cli, program)
+    require(type(limit) is int and 1 <= limit <= control.MAX_OPERATIONS, "invalid_budget")
+    operations = max(control.DEFAULT_OPERATIONS, limit)
+    require(type(findings) is bool and (not findings or (program is None and draft is None)), "invalid_settings")
+    seed = None
+    if findings or (program is None and draft is None and limit > control.DEFAULT_OPERATIONS):
+        _local_paths(parent, folder, cli)
+        program, code = parent / "team.py", _empty_program(findings, operations)
+        seed = None, code
+    elif draft is None:
+        program = control.BASE if program is None else program
+        code = _paths(parent, folder, cli, program)
+        require(control.operation_limit(code) == operations, "different_operation_limit")
+    else:
+        require(program is None, "one_source_required")
+        _local_paths(parent, folder, cli)
+        checked, raw, code = _plan(Path(draft["source"]), bool(draft["resultTextBytes"]))
+        require(checked == draft, "changed_plan")
+        require(checked["onePass"]["operations"] <= operations, "plan_over_budget")
+        if operations > control.DEFAULT_OPERATIONS:
+            # Only the operator's explicit choice can raise the limit. The
+            # approval below covers the resulting program and owner grant.
+            _, code = configure.plan_bytes(raw, findings=bool(draft["resultTextBytes"]), operations=operations)
+        program = parent / "team.py"
+        seed = raw, code
     count = int(re.search(rb'"targets":"([0-9]+)"', code[:256])[1])
     require(not mixed or len(choices) == count, "wrong_target_count")
     info = folder.stat()
@@ -188,7 +255,7 @@ def prepare(parent: Path, folder: Path, cli: Path, agent: str | tuple[str, ...],
     config = dict(program=str(program), cli=str(cli), project=str(uuid.uuid4()),
                   expires=int(time.time()) + minutes * 60, limit=limit,
                   targets=[dict(machine=machine, slots=[slot]) for slot in slots])
-    return _save(parent, home, control.encode(config), cli_sha, control.digest(code), mixed=mixed)
+    return _save(parent, home, control.encode(config), cli_sha, control.digest(code), mixed=mixed, seed=seed)
 
 
 @_private_errors
@@ -230,22 +297,46 @@ def _review(parent, *, state=None):
         require(result["scopeSha256"] == saved["scopeSha256"], "different_proposal")
     else:
         result = control.execute(_args(parent, "plan"))
+    _check_setup(parent, result)
+    return result, generation
+
+
+def _check_setup(parent, result):
     scope = result["scope"]
     settings = parent / "setup.json"
-    if os.path.lexists(settings):
+    generated = Path(scope["program"]) == parent / "team.py"
+    if generated or os.path.lexists(settings):
         data = control.read(parent / "config.json", control.LIMIT)
-        require(control.read(settings, 512) == _settings(data, result), "different_proposal")
-        _advanced_paths(parent, scope)
-        return result, generation
+        plan_sha = None
+        operations = max(control.DEFAULT_OPERATIONS, scope["review"]["limit"])
+        findings = bool(scope.get("resultTextBytes"))
+        if generated and os.path.lexists(parent / "plan.json"):
+            draft, _, _ = _plan(parent / "plan.json", findings, private=True, operations=operations)
+            require(not draft["overBudget"] and draft["sha256"] == scope["review"]["sha256"], "different_proposal")
+            plan_sha = draft["fileSha256"]
+            # Keep task text local. Only the original program digest goes into the owner's approval.
+            result["draft"] = draft
+        elif generated:
+            require(scope["review"]["sha256"] == control.digest(_empty_program(findings, operations)),
+                    "different_proposal")
+        require(control.read(settings, 512) == _settings(data, result, plan_sha), "different_proposal")
+        if not generated:
+            _advanced_paths(parent, scope)
+            return
     targets = scope["review"]["targets"]
     target = targets[0]
     slot = target["slots"][0]
-    require(set(target) == {"machine", "slots"} and all(other == target for other in targets)
+
+    # Generated plans allow mixed agents, still in one shared local folder with default settings.
+    def matches(other):
+        agent = other["slots"][0]["agent"] if generated else slot["agent"]
+        return other == dict(machine=target["machine"], slots=[dict(slot, agent=agent)])
+
+    require(all(matches(other) for other in targets)
             and set(slot) == {"agent", "folder", "expected_directory"}
             and "per_hour" not in scope["review"], "local_defaults_required")
     code = _paths(parent, Path(slot["folder"]), Path(scope["cli"]), Path(scope["program"]))
     require(control.digest(code) == scope["review"]["sha256"], "different_proposal")
-    return result, generation
 
 
 @_private_errors

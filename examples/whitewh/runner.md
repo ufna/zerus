@@ -245,7 +245,8 @@ deterministic work. Full runs always rebuild and run every suite.
 | Recipe fields | What an affected run can reuse | What runs on a hit |
 |---|---|---|
 | `cacheSeconds: 0` with no other cache | Nothing | Build and selected suites |
-| `cacheSeconds: 0`, `build.units.cacheSeconds: 900` | Objects for individual unchanged C files | Compile changed units, link and run selected suites |
+| `cacheSeconds: 0`, `build.units.cacheSeconds: 900` | Objects for unchanged C or C++ files | Compile changed units, link and run selected suites |
+| Same units with [`backend: "ccache"`](#use-ccache-for-header-changes) | Compiler results that still match after preprocessing | Preprocess each unit, compile misses, link and run selected suites |
 | `cacheSeconds: 0`, `buildCacheSeconds: 1800` | The single pinned artifact | Every selected suite |
 | `cacheSeconds: 1800` with no `buildCacheSeconds` | A passing verdict for the same ordered steps | No project command |
 
@@ -272,12 +273,18 @@ Keep the top-level `cacheSeconds` at zero and omit `buildCacheSeconds`.
 }
 ```
 
-List 2–8 C sources in link order and up to 64 common headers, at most
-16 MiB together. Use relative ASCII paths. Components start with a
-letter, digit or underscore and may also contain dots and hyphens.
+List 2–8 sources in link order and up to 64 common headers, at most
+16 MiB together. Choose one language per build.
+
+| Language | Driver | Sources | Headers |
+|---|---|---|---|
+| C | `/usr/bin/cc` or `/usr/bin/gcc` | `.c` | `.h` |
+| C++ | `/usr/bin/c++` or `/usr/bin/g++` | `.cc`, `.cpp`, `.cxx` | `.h`, `.hh`, `.hpp`, `.hxx` |
+
+Use relative ASCII paths. Each component starts with a letter, digit
+or underscore and may also contain dots and hyphens.
 Every compiler call sees the selected source and **all** listed headers
-in a private read-only tree. Only `/usr/bin/cc` or `/usr/bin/gcc` is
-supported. For the first source the fixed command uses
+in a private read-only tree. For the first source the fixed command uses
 `-I/src -c /src/src/main.c -o /tmp/unit0.o`. The linker sees a fresh
 tree containing just the numbered objects. One deadline covers all
 compilation and linking. There are no extra flags. Working files, assets
@@ -303,7 +310,7 @@ The key binds the installation, project, generation, program, private
 store, common repository, runner, system tools, input names, modes and
 Git blob IDs. All parsed recipe fields except the expected final binary
 digest must match. A separate clone misses. Each approval still covers
-the complete source and exact recipe. No cache directory enters a build.
+the complete source and exact recipe. No host cache directory enters a build.
 The operator retains at most 16 objects of 2 MiB each in private SQLite.
 Only a passing, applied run compiled entirely from source can supply a
 future hit. A mixed run never refreshes that evidence.
@@ -315,6 +322,41 @@ ticket first. Expiry alone cannot repair missing evidence. Use a fresh
 build on a new ticket or clear the operator cache. Never rerun an
 uncertain ticket. [Tests](test_object_cache.py) compare compiler calls,
 final outputs, expiry, corrupt entries and receipt checks after eviction.
+
+### Use ccache for header changes
+
+Add `"backend": "ccache"` inside `build.units` in the example above.
+Keep the compiler in `argv`. The [prerequisite check](tools.md) includes
+`/usr/bin/ccache`. The runner fingerprints that executable alongside the
+compiler and refuses a missing or untrusted tool. This mode uses ccache's
+local result format and per-call statistics. The [linked worktree
+tests](test_ccache.py) cover C++ with and without the wrapper. Versions
+4.12.2 and 4.14.1 have been tested on Linux.
+
+1. Start with `--fresh` or `--full`. Each compilation starts with a new
+   private cache in sandbox memory. The operator keeps one embedded result
+   per eligible unit in the same 16-slot store. Each entry and each
+   compiled object must fit in 2 MiB. Units that print diagnostics do
+   not seed entries.
+2. Plan an affected build in another linked worktree. The complete input
+   hashes remain in `scope.objectInputs`. For this backend,
+   `scope.objectReuse` lists **candidates**. Each requires the same source
+   blob, paths, modes, tools and recipe settings except the final digest.
+   Header bytes may differ. The runner verifies the original applied
+   receipt and the entry digest
+   before copying a single candidate into the new sandbox.
+3. Check `receipt.ccacheHits` in source order for actual reuse. For
+   example, if only `value.c` uses a changed definition, the runner can
+   reuse `unit0.o` and recompile `value.c`. It invokes ccache in preprocessor
+   mode and checks every hit against the original object digest before
+   linking. The final pin and all selected tests still apply. Use a
+   fresh build to replace the stored entries after changing headers.
+
+The wrapper receives fixed arguments and a private environment. It uses
+no user or system ccache configuration, persistent cache directory,
+daemon or network. Only a fixed result key and its bytes can be retained.
+The linker and tests receive neither the wrapper nor the cache. Recipes
+cannot invoke ccache as a command or choose its location or settings.
 
 ### Share a built artifact
 
@@ -385,8 +427,8 @@ recipe again. The same storage limits and clearing command apply.
    For one delegated attempt see [automatic measurement](auto.md).
 
 Keep the updated kit to read these receipts. An older reader can refuse a
-recorded hit on working files. The C object cache requires committed inputs.
-It does not guarantee secure erasure. If the cache changes or expires
+recorded hit on working files. Both unit cache modes require committed inputs.
+Clearing a cache does not guarantee secure erasure. If the cache changes or expires
 during an admitted run, inspect its status before taking further action.
 
 ### Reuse a verdict
@@ -410,7 +452,7 @@ fixed environment, private temporary filesystem, selected executables
 and read-only OS library and compiler directories. No user home, original
 checkout, operator state, credential environment or network is shared.
 The runner discards both raw streams and temporary sources. Only the
-explicit artifact cache retains build output. Test sandboxes receive
+selected artifact or unit cache retains build output. Test sandboxes receive
 one verified copy at `/artifact` and cannot see the cache.
 Receipts keep approved labels, digests, limits, outcomes and timings.
 
@@ -426,8 +468,11 @@ Only one attempt may reserve it. The operator writes an immutable approval
 record before project execution and a separate receipt before notification.
 `missing` means this runner has no reservation. `unconfirmed` needs manual
 inspection. `unknown` allows only lookup of the admitted notification's
-original outcome. `stale` and `refused` are terminal. Recovery never builds,
-retests or initiates a fresh delivery.
+original outcome. `stale` and `refused` are terminal for that request.
+The source command never initiates a delivery, builds or retests.
+[Installed tool recovery](console.md#recover-a-tool-result) can request
+separate approval to deliver a saved measurement without a prior admission
+or after a proven refusal.
 
 Trusted callers holding the operator lock can call
 `runner.verified(host, ticket)` to read an applied pass after journal,

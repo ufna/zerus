@@ -1,10 +1,12 @@
 import { createEffect, createSignal, onCleanup } from "solid-js";
 import type { Session } from "../ui/sessions/types";
 import type { SessionGroupMember } from "../ui/sessions/session-groups";
+import { validProviderId } from "../ui/providers/provider";
+import { consoleKeys, consoleLabel, consolePage, consolePanel, readConsoleGroups, type ConsolePage } from "./providerConsole";
 import { trackProviderGroups, type ProviderGroupMember, type ProviderGroups } from "./providerGroups";
 
 type Snapshots = ReadonlyMap<string, ProviderGroups>;
-type Claim = { provider: string; member: ProviderGroupMember; display: Display };
+type Claim = { provider: string; page?: ConsolePage; member: ProviderGroupMember; display: Display };
 type Focus = {
   key: string;
   computer: Session["computer"];
@@ -31,8 +33,11 @@ export function providerNotices(id: string): readonly string[] | undefined {
 
 export function mountProviderGroups(ids: () => readonly string[], installation?: (id: string) => string | undefined) {
   const groups = trackProviderGroups(ids, installation);
+  // Independent bounded reads keep a slow console from delaying installed
+  // providers. Combine before the join so conflicting claims still cancel.
+  const connected = trackProviderGroups(consoleKeys, undefined, readConsoleGroups);
   createEffect(() => {
-    const current = groups();
+    const current = new Map([...groups(), ...connected()]);
     const membership = new Map<string, ProviderGroups>();
     for (const [id, entry] of current) {
       if (entry.groups.length) membership.set(id, { generation: entry.generation, groups: entry.groups });
@@ -81,13 +86,16 @@ export function addProviderGroups(index: Map<string, SessionGroupMember>, rows: 
                                   lookup?: (key: string) => Display | undefined) {
   const claims = new Map<string, Claim | null>();
   for (const [provider, snapshot] of sources) {
+    const installed = validProviderId(provider);
+    const page = installed ? undefined : consolePage(provider);
+    if (!installed && !page) continue;
     for (const group of snapshot.groups) {
       const id = JSON.stringify([provider, snapshot.generation, group.id]);
       group.members.forEach((member, order) => {
         const key = member.machine + "\n" + member.launch;
-        const claim: Claim = { provider, member, display: {
+        const claim: Claim = { provider, page, member, display: {
           group: id, order, primary: member.primary, label: member.label, placement: "local",
-          strip: open => strip(provider, group.label, member.label, open),
+          strip: open => strip(page ? consoleLabel(page) : provider, group.label, member.label, open),
         } };
         claims.set(key, claims.has(key) ? null : claim);
       });
@@ -101,7 +109,7 @@ export function addProviderGroups(index: Map<string, SessionGroupMember>, rows: 
     if (!claim || row.archiveId || row.state === "archived") continue;
     matches.set(claim, matches.has(claim) ? null : row);
   }
-  for (const [{ member, display, provider }, row] of matches) {
+  for (const [{ member, display, provider, page }, row] of matches) {
     if (row && !index.has(row.key) && row.runId === member.run && row.conversationId === member.conversation) {
       const { key, computer } = row;
       // Recheck the live join in O(1), including conflicting claims, native
@@ -112,6 +120,12 @@ export function addProviderGroups(index: Map<string, SessionGroupMember>, rows: 
       const current = () => lookup?.(key)?.[target] === identity;
       display.destination = () => {
         if (snapshots() !== sources || !current()) return;
+        // A console can describe a session, but cannot open a member tab or
+        // pass its asserted selection to an installed provider.
+        if (page) {
+          consolePanel()?.open(page);
+          return;
+        }
         setFocus({ key, computer, provider, member, current });
         return "providers";
       };

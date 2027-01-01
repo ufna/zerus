@@ -95,7 +95,9 @@ export function ProviderSurface(props: {
       <p class="provider-read" role="status">{busy() ? tr("Loading…") : !warning() && tr("Could not load this provider view.")}</p>
     }>{item =>
       <ProviderView tr={tr} view={item.view} article={element => { article = element; }}
-        documentRecipient={binding.surface === "page" ? binding.provider : undefined}
+        documentRecipient={binding.surface === "page"
+          ? props.pageChannel ? tr("Console / %1", binding.provider) : binding.provider
+          : undefined}
         current={() => current() && snapshot() === item}
         initialNode={inspected?.id} onInspect={id => {
           if (current() && snapshot() === item && item.view.graphEdit)

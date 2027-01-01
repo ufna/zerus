@@ -40,8 +40,10 @@ work you want to run.
 
 This action needs `input.document/1` and an empty, unmodified team.
 The module accepts one UTF-8 JSON document up to 64 KiB. It refuses
-duplicate keys, invalid dependencies, more than 128 first-pass
-operations or a different number of slots. A plan with a Build or
+duplicate keys, invalid dependencies, first-pass costs above the
+installation limit or a different number of slots. The desktop limit
+is 128. For a [larger plan](quota.md), save the JSON and open it in
+the Linux launcher. A plan with a Build or
 Land stage needs the [Linux source operator](control.md). For manual
 build review use the `desktop` pipeline.
 
@@ -153,8 +155,8 @@ Review the whole message in **Preview workflow** before release.
 
 ## Optional review notes
 
-Checks return numeric codes by default. On **Review**, select **Allow
-review notes** to let a reviewer, tester, Lead or self-checking worker
+The wizard starts with **Allow review notes** selected on **Review**.
+Keep this choice to let a reviewer, tester, Lead or self-checking worker
 add one line of up to 384 UTF-8 bytes to a check result. The extension
 keeps the note with the attempt. When a check returns work for correction,
 the next worker can receive the note as untrusted evidence. Treat it as
@@ -171,8 +173,9 @@ The choice applies to the downloaded **whitewh-team-findings.py** for a
 new installation. It changes the SHA-256 and enables longer messages.
 Use compatible versions of Zerus on every computer. A `release` task
 still requires the Linux source operator. The JSON file and requests to
-a Lead contain only plan data and your planning instructions. Returning
-to Review or opening another proposal starts with numeric replies again.
+a Lead contain only plan data and your planning instructions. Clear the
+checkbox to use numeric results only. Your choice survives going back,
+editing the plan or opening a new proposal in the same wizard.
 
 ## Review and install
 
@@ -225,7 +228,7 @@ criteria, proposed workers, checks and dependencies. Read every page with
 Compare the one-pass estimate against the installation's remaining budget
 and deadline. Allow room for retries. The final page offers **Approve and
 run all** only if every phase is eligible and the plan fits the provider's
-128-operation limit. The installation can have a smaller allowance.
+[operation limit](quota.md). The installation can have a smaller allowance.
 The next scheduler step may start sessions. Independent phases can overlap.
 Barriers, prerequisites, file reservations, build evidence and individual
 decisions still apply. The approval covers only the reviewed drafts.

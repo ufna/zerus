@@ -86,7 +86,7 @@
 
   let selected = "feature", data = template(selected);
   let step = 0, group = 0, current = 0, dirty = false, pristine = true, reviewed = null;
-  let findings = false, desktopKey = "";
+  let findings = true, desktopKey = "";
   const tasks = plan => plan.phases.flatMap(p => p.tasks);
   const all = () => tasks(data);
   const names = () => t(["Team", "Members", "Tasks", "Review"], ["Команда", "Участники", "Задачи", "Проверка"]);
@@ -636,8 +636,8 @@
     el(side, "p", t("One pass takes ", "На один проход нужно ") + cost.operations +
       t(" operations out of 128. Reserve extra for retries.", " из 128 операций. Оставьте запас на повторные попытки."));
     if (cost.operations > 128) {
-      el(side, "p", t("Split this plan into smaller teams before installing.",
-        "План превышает лимит. Разделите его между несколькими командами."), "warn");
+      el(side, "p", t("For a larger limit, save the JSON and open it in the Linux launcher. For desktop installation, split the plan into smaller teams.",
+        "Чтобы увеличить лимит, сохраните JSON и откройте его в программе запуска для Linux. Для установки в приложении разделите план между несколькими командами."), "warn");
     } else {
       programOptions(side, reviewed);
       const list = el(side, "ol", undefined, "instructions");
@@ -773,9 +773,8 @@
     }
   }
   function go(target) {
-    // A language redraw can keep the choice. Navigation, including opening
-    // a proposal directly in Review, always starts with numeric replies.
-    findings = false;
+    // Keep an explicit opt-out across back/next, edits and imported plans.
+    // Only the person can change it, never the contents of a proposal.
     desktopKey = "";
     const issue = issues(data).find(item => item.section < target);
     if (issue) {

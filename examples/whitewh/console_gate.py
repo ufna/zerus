@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 import fcntl
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
@@ -12,11 +13,13 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import attention
+    import command_stage
     import control
     import integration
     import runner
     import tools
     from runner import ReviewError, _digest, _require, source
+    from scripts.extensions.provider_lab import session_desktop
 finally:
     sys.path.pop(0)
 
@@ -216,6 +219,7 @@ class Gate:
             proposal = runner.plan(host, job)
             proof = proposal["scope"]
             reuse = ("Measured result" if proof["reuse"] else "Build artifact" if proof["buildReuse"]
+                     else "ccache candidates" if "ccacheInputs" in proof and any(proof.get("objectReuse", ()))
                      else "Compiled objects" if any(proof.get("objectReuse", ())) else "None")
             scope.update(base=proof["base"], full=proof["full"], fresh=proof["fresh"],
                          steps=proof["steps"], reuse=reuse, changed=proof["changed"],
@@ -305,3 +309,176 @@ class Gate:
         reply = integration.deliver(host, ticket)
         _require(reply["scopeSha256"] == expected and reply["decision"] == row["status"], "changed_outcome")
         return reply["status"], row["status"]
+
+
+def _installed_receipt(args, host, pin, binding, program):
+    """Resolve the original ticket even after a guest commit consumed the gate."""
+    action, stage = args.action, args.stage
+    control.require(stage and args.task and args.attempt and 1 <= args.task <= 64
+                    and 1 <= args.attempt <= 10 and not any((args.repo, args.head, args.recipe,
+                                                             args.policy, args.branch)), "need_attempt")
+    key = "command" if stage == "command" else "build"
+    with attention.snapshot(host.state_dir / "checkpoint") as db:
+        control.require(source.checked_team(db, program).get("local_tools") == binding,
+                        "wrong_attachment")
+        rows = db.execute("""SELECT ticket FROM stage_run WHERE id=? AND task=? AND ordinal=? AND kind=?""",
+                          (f"{key}-{args.task}-{args.attempt}", args.task, args.attempt, key)).fetchall()
+        control.require(len(rows) == 1, "no_attempt")
+        ticket = rows[0][0]
+        source.validate_ticket(ticket)
+    if stage == "land":
+        saved = integration.find(host.db, ticket)
+    elif stage == "command":
+        saved = command_stage._result(host.db, ticket)
+    else:
+        saved = runner._read_result(host.db, ticket)
+    state = saved["status"]
+    summary = dict(pin, action=action, stage=stage, task=args.task, attempt=args.attempt, outcome=state,
+                   actionSha256=saved.get("scopeSha256"), evidenceSha256=saved.get("evidenceSha256"))
+    if stage == "build" and "receipt" in saved:
+        summary.update(notificationAttempt=saved.get("notificationAttempt", 1),
+                       verdict=saved["receipt"]["verdict"], commit=saved["scope"]["source"]["head"])
+    if stage == "land" and "scope" in saved:
+        summary.update(branch=saved["scope"].get("branch"), head=saved["scope"].get("head"))
+    if action == "cancel" and stage == "land" and state == "absent":
+        # A moved branch can invalidate the destination before a queue entry
+        # exists. Bind the refusal to the cleared build and its live Land gate.
+        proof = integration._cleared(host, ticket)
+        control.require("landing" in proof and (proof["task"], proof["attempt"]) == (args.task, args.attempt),
+                        "no_landing_gate")
+        expected = integration.approval(dict(build=proof))["scopeSha256"]
+        summary.update(actionSha256=expected, evidenceSha256=proof["evidenceSha256"],
+                       repository=proof["repository"], head=proof["head"])
+
+        def decline():
+            with host._lock(seconds=1):
+                control.require(integration.find(host.db, ticket)["status"] == "absent"
+                                and integration._cleared(host, ticket) == proof, "changed_proposal")
+            # decline checks absence again in its writer transaction. Never
+            # interpret a racing enqueue as authority to cancel that queue.
+            row = integration.decline(host, ticket)
+            control.require(row["status"] == "cancelled" and row["scopeSha256"] == expected, "changed_outcome")
+            return integration.deliver(host, ticket)
+        return summary, decline
+    if action == "status":
+        control.require(args.expect is None, "status_only")
+        return summary, None
+    if action == "cancel":
+        control.require(stage == "land" and state in ("checking", "held", "queued"), "not_cancellable")
+        def finish():
+            integration.cancel(host, ticket, saved["scopeSha256"])
+            return integration.deliver(host, ticket)
+    elif stage == "land":
+        control.require(state in ("confirmed", "cancelled"), "no_landing_outcome")
+        def finish():
+            return integration.deliver(host, ticket)
+    else:
+        control.require(state == "unknown" or (state in ("unconfirmed", "measured") and "receipt" in saved)
+                        or (stage == "build" and state == "refused" and saved.get("notificationAttempt", 1) < 4),
+                        "no_saved_result")
+        def finish():
+            if stage == "build":
+                return runner.recover(host, ticket, reviewed=saved)
+            return command_stage.recover(host, ticket)
+    return summary, finish
+
+
+def _attach(host, binding):
+    # A worker can die before saving the decision. Only the operator's
+    # terminal refusal permits a different request for this same binding.
+    for i in range(4):
+        request = (binding if i == 0 else _digest([binding, i]))[:32]
+        reply = host.notify(request, "tools " + binding)
+        if reply["status"] != "refused":
+            return reply
+    return reply
+
+
+def _installed_review(args, host):
+    """The CLI never asks the user to copy a raw result ticket."""
+    action = args.action
+    with host._lock(seconds=1):
+        program, expires = host.db.execute("SELECT program,expires FROM installation").fetchone()
+        control.require(control.recognized(program) and control.digest(program) == args.program,
+                        "wrong_kit_or_program")
+        pin = dict(format="whitewh.installed/1", program=args.program, generation=host.generation,
+                   installation=host.record["installation"], expires=expires)
+        binding = _digest(pin)
+        if action in ("status", "recover", "cancel"):
+            return _installed_receipt(args, host, pin, binding, program)
+        control.require(args.stage is None and args.task is None and args.attempt is None, "unexpected_attempt")
+        if action == "attach":
+            control.require(not any((args.repo, args.head, args.recipe, args.policy, args.branch)),
+                            "unexpected_inputs")
+            return dict(pin, action=action), lambda: _attach(host, binding)
+        gate, _ = _pending(host)
+        control.require(gate["kind"] == action, "different_gate")
+        with attention.snapshot(host.state_dir / "checkpoint") as db:
+            control.require(source.checked_team(db, program).get("local_tools") == binding,
+                            "attach_to_this_team_first")
+            ticket = gate["ticket"]
+            if action == "land":
+                row = db.execute("""SELECT ticket FROM stage_run WHERE task=? AND ordinal=?
+                                    AND kind='build' AND state='passed'""",
+                                 (gate["task"], gate["ordinal"])).fetchall()
+                control.require(len(row) == 1, "missing_measured_build")
+                ticket = row[0][0]
+        source.validate_ticket(ticket)
+    control.require(args.repo and args.head and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", args.head), "missing_head")
+    for path in (args.repo, args.recipe, args.policy):
+        if path is not None:
+            control.canonical(str(path))
+    control.require(host.root.parent not in (args.repo, *args.repo.parents)
+                    and args.repo not in host.root.parents, "external_storage_required")
+    summary = dict(pin, action=action, task=gate["task"], attempt=gate["ordinal"],
+                   repository=str(args.repo), commit=args.head)
+    if action == "build":
+        control.require(args.recipe and not args.policy and not args.branch, "need_recipe")
+        job = runner.Job(ticket, args.repo, args.head, args.recipe, full=True, fresh=True)
+        proposal = runner.plan(host, job)
+        steps = proposal["scope"]["steps"]
+        summary.update(recipeSha256=proposal["scope"]["recipeSha256"], full=True, fresh=True,
+                       suites=len(steps)-1, seconds=sum(s["seconds"] for s in steps))
+        def execute():
+            return runner.run(host, job, proposal["scopeSha256"])
+    elif action == "command":
+        control.require(args.policy and not args.recipe and not args.branch, "need_policy")
+        proposal = command_stage.plan(host, ticket, args.repo, args.head, args.policy)
+        summary.update(policySha256=proposal["scope"]["check"]["policySha256"],
+                       seconds=proposal["scope"]["check"]["seconds"])
+        def execute():
+            return command_stage.run(host, ticket, args.repo, args.head, args.policy, proposal["scopeSha256"])
+    else:
+        control.require(action == "land" and args.branch and not args.recipe, "need_local_branch")
+        proposal = integration.plan(host, args.repo, ticket, args.branch, land_check=args.policy)
+        scope = proposal["scope"]
+        control.require(scope["head"] == args.head and "landing" in scope["build"], "different_commit")
+        summary.update(branch=args.branch, old=scope["old"], evidenceSha256=scope["build"]["evidenceSha256"],
+                       extraCheck="landCheck" in scope, seconds=scope.get("landCheck", {}).get("seconds", 0),
+                       policySha256=scope.get("landCheck", {}).get("policySha256"))
+        def execute():
+            result = Gate(host.root, args.repo, args.head, expires, None, branch=args.branch, land_check=args.policy)
+            status, decision = result._land(host, ticket, proposal["scopeSha256"])
+            return dict(status=status, decision=decision)
+    return dict(summary, actionSha256=proposal["scopeSha256"]), execute
+
+
+def installed(args):
+    """The desktop remains the only scheduler. Review an attachment or one exact gate."""
+    control.require(sys.platform == "linux", "linux_required")
+    with session_desktop.local_tool(args.registry, control.PAGE["provider"], args.program) as host:
+        summary, execute = _installed_review(args, host)
+        digest = _digest(summary)
+        if args.action == "status":
+            return dict(status=summary["outcome"], scope=summary)
+        if args.expect is None:
+            return dict(status="review", scope=summary, scopeSha256=digest)
+        control.require(args.expect == digest, "changed_proposal")
+        host.settle_timeout = 100
+        result = execute()
+        answer = dict(action=args.action, scopeSha256=digest, status=result["status"])
+        if "decision" in result:
+            answer["decision"] = result["decision"]
+        if args.action == "build" and result.get("receipt"):
+            answer["verdict"] = result["receipt"]["verdict"]
+        return answer

@@ -75,13 +75,17 @@ disposable Git checkout. It makes no claim about the worker's project.
 
 ## Which fork features carry over?
 
-Use the [scenario matrix](../examples/whitewh/compatibility.md) for
+Use the [20 feature checks](../examples/whitewh/compatibility.md#feature-scorecard) for
 source references and the outstanding differences. Test the programmable
 part of each scenario alongside its operator steps. The
 [JSON control commands](../examples/whitewh/control.md) run a separate
 private installation without desktop registry access. Run the
 [five guide exercises](../examples/whitewh/guide.md) first to check the
 scripted session responses, isolated compiler and Git state changes.
+For a single installed team, use the [installed tool acceptance
+test](../examples/whitewh/compatibility.md#installed-team-acceptance).
+Record the program and CLI digests, exact attempts, input blobs and final
+ref. Label scripted, manager-driven and graphical checks separately.
 
 * Prepare linked [work areas](../examples/whitewh/operator.md#separate-work-areas)
   in a private repository. Keep staged and untracked data in the

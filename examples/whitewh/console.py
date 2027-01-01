@@ -448,10 +448,30 @@ def execute(args, *, window=None):
                 gateway.respond(connection, console)
 
 
+def installed(argv):
+    parser = argparse.ArgumentParser(description="Review one tool action for a desktop team.", allow_abbrev=False)
+    parser.add_argument("action", choices=("attach", "build", "command", "land", "status", "recover", "cancel"))
+    parser.add_argument("--registry", required=True, type=Path)
+    parser.add_argument("--program", required=True, help="Reviewed provider SHA-256 from Settings")
+    parser.add_argument("--expect", help="Apply the proposal with this exact scope SHA-256")
+    for field in ("repo", "recipe", "policy"):
+        parser.add_argument("--" + field, type=Path)
+    parser.add_argument("--head")
+    parser.add_argument("--branch")
+    parser.add_argument("--stage", choices=("build", "command", "land"))
+    parser.add_argument("--task", type=int)
+    parser.add_argument("--attempt", type=int)
+    return console_gate.installed(parser.parse_args(argv))
+
+
 def main(argv=None):
     os.umask(0o077)
     try:
-        execute(parse(argv))
+        args = sys.argv[1:] if argv is None else argv
+        if args[:1] == ["installed"]:
+            print(json.dumps(installed(args[1:]), sort_keys=True))
+        else:
+            execute(parse(args))
     except KeyboardInterrupt:
         return 0
     except Exception as error:

@@ -35,6 +35,8 @@ def parse(argv):
             command.add_argument("--scope", required=True)
         if name == "confirm":
             command.add_argument("--effect", required=True)
+        if name == "status":
+            command.add_argument("--after", type=int, default=0, help="Continue from nextAfter")
     return parser.parse_args(argv)
 
 
@@ -109,6 +111,7 @@ def enable(host, plan, expected):
         host.db.execute("""CREATE TABLE whitewh_switch(
             seq INTEGER PRIMARY KEY, effect TEXT UNIQUE, seat TEXT, task INTEGER,
             previous TEXT, previous_head TEXT, branch TEXT, head TEXT, stamp INTEGER, confirmed INTEGER)""")
+        host.db.execute("CREATE INDEX whitewh_pending ON whitewh_switch(seq) WHERE confirmed IS NULL")
         if plan["scope"].get("pinReviews"):
             host.db.execute("""CREATE TABLE whitewh_commits(
                 work TEXT PRIMARY KEY, slot INTEGER NOT NULL, task INTEGER NOT NULL, attempt INTEGER NOT NULL,
@@ -128,20 +131,29 @@ def policy(host):
     return value
 
 
-def history(host):
+def history(host, *, after=0):
     if not host._has("whitewh_branches"):
         return dict(status="off")
     raw = host.db.execute("SELECT policy FROM whitewh_branches").fetchone()[0]
-    # The session approval permits at most 128 operations in total.
-    rows = host.db.execute("SELECT * FROM whitewh_switch ORDER BY seq LIMIT 129").fetchall()
-    require(len(rows) <= 128, "invalid_history")
-    result = dict(status="unknown" if any(r["confirmed"] is None for r in rows) else host._status(),
+    require(type(after) is int and 0 <= after <= control.MAX_OPERATIONS, "invalid_cursor")
+    # Both journals append on consecutive integer keys and never remove rows.
+    # A pending switch on any page blocks further sends.
+    end = after + 128
+    pending = host.db.execute("SELECT 1 FROM whitewh_switch WHERE confirmed IS NULL LIMIT 1").fetchone()
+    rows = host.db.execute("SELECT * FROM whitewh_switch WHERE seq>? AND seq<=? ORDER BY seq LIMIT 128",
+                           (after, end)).fetchall()
+    last = host.db.execute("SELECT coalesce(max(seq),0) FROM whitewh_switch").fetchone()[0]
+    result = dict(status="unknown" if pending else host._status(),
                   scopeSha256=digest(raw), switches=[dict(row) for row in rows])
     if json.loads(raw).get("pinReviews"):
         commits = host.db.execute("""SELECT work,slot,task,attempt,base,head,applied
-                                     FROM whitewh_commits ORDER BY rowid LIMIT 129""").fetchall()
-        require(len(commits) <= 128, "invalid_history")
+                                     FROM whitewh_commits WHERE rowid>? AND rowid<=?
+                                     ORDER BY rowid LIMIT 128""", (after, end)).fetchall()
+        last = max(last, host.db.execute("SELECT coalesce(max(rowid),0) FROM whitewh_commits").fetchone()[0])
         result["commits"] = [dict(row) for row in commits]
+    require(last <= control.MAX_OPERATIONS, "invalid_history")
+    if last > end:
+        result["nextAfter"] = end
     return result
 
 
@@ -167,7 +179,8 @@ def execute(args):
     database = control.operator_database(root)
     with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
         if args.action == "status":
-            return history(host)
+            host.db.execute("BEGIN")
+            return history(host, after=args.after)
         with control.coordinator(database), host._lock(seconds=1):
             if args.action == "confirm":
                 return confirm(host, args)
@@ -239,8 +252,7 @@ def _work(host, row, seat, *, review_base=None):
                                              result_text_bytes=host.message_limits(program)[1]):
                 # No Git, expect, send or first-turn admission has occurred.
                 # Refuse just this request so unrelated work can still run.
-                require(row["state"] == "reserved" and row["wire"] is None, "changed_reservation")
-                host._record(row, "refused", problem="branch_commit_text_limit")
+                host._refuse_request(row, problem="branch_commit_text_limit")
                 return False
         return task
 
@@ -333,11 +345,11 @@ def prepare(host, row, machine, slot):
         if grant.get("pinReviews") and match:
             ordered = list(host.targets)
             pinned = {ordered[int(i) - 1] for i in grant["slots"]}
-            prior = host.db.execute("SELECT target FROM effects WHERE id GLOB ? AND op='send' LIMIT 128",
-                                    (f"work-{match[1]}-*",))
-            if any(target in pinned for (target,) in prior):
-                require(row["state"] == "reserved" and row["wire"] is None, "changed_reservation")
-                host._record(row, "refused", problem="branch_pin_required")
+            marks = ",".join("?" for _ in pinned)
+            prior = host.db.execute(f"""SELECT 1 FROM effects WHERE id GLOB ? AND op='send'
+                                        AND target IN ({marks}) LIMIT 1""", (f"work-{match[1]}-*", *pinned))
+            if prior.fetchone():
+                host._refuse_request(row, problem="branch_pin_required")
                 return False
         return True
     task = _work(host, row, seat, review_base=grant["head"] if grant.get("pinReviews") else None)

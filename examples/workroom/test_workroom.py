@@ -457,6 +457,56 @@ class TestWorkroom(unittest.TestCase):
         self.assertEqual(self.drive()["status"], "done")
         self.assertEqual(len(self.owner.requests), 5)
 
+    def test_activity_stays_with_each_pending_send_and_never_completes_it(self):
+        self.assertEqual(w.API["session.activity"], 1)
+        self.owner.delayed.update(["work-1-1", "work-2-1", "review-1-1"])
+        self.start("Write notes", "Collect links")
+        self.step()
+        waiting = self.step()
+        self.assertEqual(waiting["pending"], ["work-1-1", "work-2-1"])
+        original = self.view()
+        first, second = (self.owner.replies[key] for key in waiting["pending"])
+        sample = dict(state="exited", since=1, sampled=1000)
+        with patch.object(w.time, "time", return_value=1120) as clock:
+            first["activity"] = sample
+            second["activity"] = dict(sample, state="needs_attention")
+            self.assertEqual(self.step(), waiting)
+            self.assertEqual((self.owner.cost, self.owner.effect_count), (2, 0))
+            seen = self.view()
+            self.assertIn("Session exited", seen["rows"][-2]["label"])
+            self.assertIn("Session needs attention", seen["rows"][-1]["label"])
+            self.assertEqual(seen["graph"], original["graph"])
+            self.assertEqual(seen["actions"], original["actions"])
+            self.assertEqual(w.groups(self.path, {}), {"groups": []})
+            clock.return_value = 1121
+            self.assertEqual(self.view(), original)
+            clock.return_value = 1120
+            del second["activity"]
+            for invalid in (None, {}, "idle", dict(sample, state=[]), dict(sample, state="done"),
+                            dict(sample, since=True), dict(sample, sampled=1000.0), dict(sample, since=1001),
+                            dict(sample, sampled=999), dict(sample, sampled=1121), dict(sample, message="private")):
+                first["activity"] = invalid
+                self.assertEqual(self.step(), waiting)
+                self.assertEqual(self.view(), original)
+            first["activity"] = dict(sample, state="working")
+            self.assertEqual(self.step(), waiting)
+            self.assertIn("Session working", str(self.view()))
+            first["result"] = 1
+            self.assertEqual(self.step()["pending"], ["work-2-1", "review-1-1"])
+            self.assertNotIn("Session working", str(self.view()))
+            check = self.owner.replies["review-1-1"]
+            check["activity"] = dict(sample, state="idle")
+            second["activity"] = dict(sample, state="unreadable")
+            self.step()
+            self.assertIn("Reviewer idle", self.view()["rows"][-2]["label"])
+            self.assertIn("Session activity unavailable", self.view()["rows"][-1]["label"])
+            check["result"] = 1
+            second["status"] = "refused"
+            stopped = self.step()
+            self.assertEqual((stopped["status"], stopped["completed"], stopped["pending"]), ("blocked", 1, []))
+            self.assertNotIn("Reviewer idle", str(self.view()))
+            self.assertNotIn("Session activity unavailable", str(self.view()))
+
     def test_crash_before_send_no_new_or_replacement_request(self):
         self.start("Use existing report", "Compile findings")
         self.owner.fail_before = "work-1-1"

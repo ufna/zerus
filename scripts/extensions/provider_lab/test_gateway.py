@@ -56,6 +56,10 @@ class GatewayTests(unittest.TestCase):
         with closing(sqlite3.connect(self.state / "preview.db")) as db:
             return db.execute("SELECT activation FROM provider_heads").fetchone()[0]
 
+    def test_oversized_frame_never_connects_even_to_a_missing_socket(self):
+        with self.assertRaises(gateway.channel.ProtocolError):
+            gateway.connect(self.path, {"op": "list", "value": "a" * gateway.channel.MAX_BYTES})
+
     def test_only_the_document_crosses_the_large_command_socket_and_worker(self):
         self.program.write_text(r'''
 API = {"view": 1, "command": 1, "input.document": 1}

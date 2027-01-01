@@ -995,6 +995,237 @@ class Operator(unittest.TestCase):
                              ["expect", "receipt", "abandon", "receipt"])
             self.assertEqual(self.port(dict(item, id="replacement")), {"status": "unknown"})
 
+    def test_activity_is_a_private_bounded_projection_of_one_pending_delivery(self):
+        origin = self.existing()
+        h = self.install()
+        self.start(0)
+        row = h.db.execute("SELECT * FROM effects").fetchone()
+        h._record(row, "confirmed", origin=host._bytes(origin))
+        send = dict(op="send", id="job", session=row["handle"], text="hello")
+        query = dict(op="receipt", request=send, activity=1)
+        for invalid in [dict(query, activity=True), dict(query, activity=2),
+                        dict(query, request=json.loads(row["body"])), dict(send, activity=1)]:
+            self.assertEqual(self.port(invalid), host.lab.refused("invalid"))
+        self.assertEqual(self.port(query), {"status": "absent"})
+        self.assertEqual(self.port(send), {"status": "unknown"})
+        self.assertEqual(self.port(query), {"status": "unknown"})
+        h._record(h.db.execute("SELECT * FROM effects WHERE id='job'").fetchone(),
+                  "confirmed", delivery="submitted", origin=host._bytes(origin))
+        self.assertEqual(self.port(dict(query, request=dict(send, text="changed"))),
+                         host.lab.refused("conflict"))
+        bare = {"status": "confirmed"}
+        self.assertFalse(h._has("observation"))
+        now = int(time.time())
+        snap = dict(origin, schema=1, process_state="running", runtime_state="live",
+                    activity="attention", agent="codex", prompt="private", account_id="hidden")
+        with patch.object(h, "_provider", return_value=dict(status="waiting", active=True)) as owner, \
+                patch.object(h, "_call", return_value=snap) as inspect, \
+                patch.object(host.time, "time", return_value=now) as clock:
+            h.pump()
+            self.assertEqual(self.port(query), bare)
+            inspect.assert_not_called()
+            h.pump()
+            h.pump()
+            inspect.assert_called_once_with(self.machine, ["inspect", origin["name"], "--summary"])
+            self.assertEqual(self.port(query), dict(bare, activity=dict(
+                state="needs_attention", since=now, sampled=now)))
+            self.assertEqual(self.port(dict(op="receipt", request=send)), bare)
+            self.assertEqual(self.port(send), bare)
+            clock.return_value += 11
+            h.pump()
+            self.assertEqual(self.port(query)["activity"], dict(state="needs_attention", since=now, sampled=now+11))
+            for new, state in [({"activity": "busy"}, "working"),
+                               ({"activity": "idle", "process_work": {"count": 0}}, "idle"),
+                               ({"activity": "idle", "process_work": {"count": 2}}, "working"),
+                               ({"process_work": {"count": 2}}, "needs_attention"),
+                               ({"process_state": "exited"}, "exited"),
+                               ({"run_id": "other"}, "unreadable"), ({"conversation_id": "other"}, "unreadable"),
+                               ({"name": "other"}, "unreadable"), ({"agent": "other"}, "unreadable")]:
+                clock.return_value += 11
+                inspect.return_value = dict(snap, **new)
+                h.pump()
+                self.assertEqual(self.port(query)["activity"]["state"], state)
+            for work in [{}, *[{"process_work": {"count": n}} for n in (None, -1, True, 1.0, "0", 2**64)]]:
+                clock.return_value += 11
+                inspect.return_value = dict(snap, activity="idle", **work)
+                h.pump()
+                self.assertEqual(self.port(query), bare)
+            clock.return_value += 121
+            self.assertEqual(self.port(query), bare)
+            inspect.side_effect = TimeoutError()
+            h.pump()
+            self.assertEqual(self.port(query)["activity"], dict(state="unreadable", since=clock.return_value,
+                                                               sampled=clock.return_value))
+            owner.return_value = dict(status="confirmed", active=True, value=9)
+            h.pump()
+            self.assertEqual(self.port(query), dict(bare, result=9))
+        h.revoke()
+        self.assertEqual(self.port(query), host.lab.refused("inactive"))
+
+    def watching(self, count=1):
+        self.review["targets"] = [dict(machine=self.machine, slots=[dict(agent="codex", folder="/tmp")])
+                                  for _ in range(count)]
+        self.review["limit"] = 2 * count + 1
+        h = self.install()
+        queries = []
+        for i in range(count):
+            self.start(i)
+            row = h.db.execute("SELECT * FROM effects WHERE id=?", (str(i),)).fetchone()
+            origin = host._bytes(dict(machine_id=self.machine, name=f"codex/demo/worker{i}",
+                                      session_id=host._uuid(), run_id=host._uuid(), conversation_id=host._uuid()))
+            h._record(row, "confirmed", origin=origin)
+            send = dict(op="send", id=f"job{i}", session=row["handle"], text="hello")
+            self.assertEqual(self.port(send), {"status": "unknown"})
+            h._record(h.db.execute("SELECT * FROM effects WHERE id=?", (send["id"],)).fetchone(),
+                      "confirmed", delivery="submitted", origin=origin)
+            queries.append(dict(op="receipt", request=send, activity=1))
+            self.assertEqual(self.port(queries[-1]), {"status": "confirmed"})
+        return h, queries
+
+    def test_activity_timeout_does_not_replace_or_refresh_good_evidence(self):
+        h, (query,) = self.watching()
+        now = int(time.time())
+        with patch.object(h, "_provider", return_value=dict(status="waiting", active=True)), \
+                patch.object(h, "_activity", side_effect=["working", TimeoutError(), TimeoutError()]), \
+                patch.object(host.time, "time", return_value=now) as clock:
+            h.pump()
+            clock.return_value += 11
+            h.pump()
+            self.assertEqual(self.port(query)["activity"], dict(state="working", since=now, sampled=now))
+            clock.return_value = now + 121
+            self.assertEqual(self.port(query), dict(status="confirmed"))
+            h.pump()
+            self.assertEqual(self.port(query)["activity"]["state"], "unreadable")
+
+    def test_activity_shares_remaining_budget_and_rotates_past_slow_reads(self):
+        h, queries = self.watching(6)
+        seen = []
+        audit = h.audit()
+        with patch.object(h, "_provider", return_value=dict(status="waiting", active=True)) as owner, \
+                patch.object(host.time, "monotonic", return_value=time.monotonic()) as tick, \
+                patch.object(host.time, "time", return_value=int(time.time())) as clock:
+            def read(row):
+                seen.append(row["id"])
+                self.assertEqual(owner.call_count % len(queries), 0)
+                self.assertFalse(h.db.in_transaction)
+                if len(seen) == 1:
+                    self.assertAlmostEqual(h._read_deadline - tick.return_value, 3)
+                    tick.return_value += 3
+                    raise TimeoutError("offline")
+                return "working"
+
+            with patch.object(h, "_activity", side_effect=read):
+                h.pump(read_timeout=10, read_budget=0)
+                self.assertFalse(seen)
+                h.pump(read_timeout=10, read_budget=6)
+                self.assertEqual(seen, ["job0"])
+                self.assertIsNone(h._read_deadline)
+                clock.return_value += 11
+                h.pump()
+                self.assertEqual(seen, [f"job{i}" for i in range(5)])
+                h.pump()
+                self.assertEqual(seen[-2:], ["job5", "job0"])
+                h.pump()
+                self.assertEqual(len(seen), 7)
+            self.assertTrue(all(call.args[1] == "receipt" for call in owner.call_args_list))
+            self.assertEqual(h.audit(), audit)
+            self.assertTrue(all(self.port(q)["activity"]["state"] == "working" for q in queries))
+
+    def test_activity_yields_the_lease_and_discards_an_inspection_after_the_result_or_revoke(self):
+        for change in ("result", "replacement", "retired", "revoke", "generation"):
+            with self.subTest(change=change):
+                self.root = self.root.with_name(change)
+                h, (query,) = self.watching()
+                with closing(host.Host(self.root, cli=self.cli)) as other:
+                    def inspect(machine, args):
+                        self.assertFalse(h.db.in_transaction)
+                        with other._lock():
+                            row = other.db.execute("SELECT * FROM effects WHERE op='send'").fetchone()
+                            if change in ("result", "replacement"):
+                                other._record(row, "confirmed", result=0)
+                            if change == "replacement":
+                                port = other.connect(other.generation)
+                                send = dict(query["request"], id="next")
+                                self.assertEqual(port(send), {"status": "unknown"})
+                                next_row = other.db.execute("SELECT * FROM effects WHERE id='next'").fetchone()
+                                other._record(next_row, "confirmed", delivery="submitted", origin=row["origin"])
+                                self.assertEqual(port(dict(query, request=send)), {"status": "confirmed"})
+                            if change == "retired":
+                                other._record(row, "refused", problem="result_abandoned")
+                            if change == "generation":
+                                with other.db:
+                                    other.db.execute("UPDATE installation SET generation=?", (host._uuid(),))
+                        if change == "revoke":
+                            other.revoke()
+                        return dict(json.loads(row["origin"]), schema=1, activity="busy", agent="codex",
+                                    runtime_state="live", process_state="running")
+
+                    with patch.object(h, "_provider", return_value=dict(status="waiting", active=True)), \
+                            patch.object(h, "_call", side_effect=inspect) as read:
+                        h.pump()
+                        read.assert_called_once()
+                    self.assertIsNone(h.db.execute("SELECT state FROM observation").fetchone()[0])
+                    self.assertNotIn("activity", self.port(query))
+
+    def test_activity_does_not_publish_over_a_newer_poll_of_the_same_send(self):
+        h, (query,) = self.watching()
+        waiting = dict(status="waiting", active=True)
+        with closing(host.Host(self.root, cli=self.cli)) as other, \
+                patch.object(host.time, "time", return_value=int(time.time())) as clock, \
+                patch.object(h, "_provider", return_value=waiting), \
+                patch.object(other, "_provider", return_value=waiting), \
+                patch.object(other, "_activity", return_value="needs_attention"):
+            def delayed(row):
+                clock.return_value += 11
+                other.pump()
+                return "working"
+
+            with patch.object(h, "_activity", side_effect=delayed):
+                h.pump()
+            self.assertEqual(self.port(query)["activity"]["state"], "needs_attention")
+
+    def test_only_a_fresh_operator_precondition_can_refuse_just_the_request(self):
+        origin = self.existing()
+        h = self.install()
+        self.start(0)
+        start = h.db.execute("SELECT * FROM effects").fetchone()
+        with self.assertRaisesRegex(ValueError, "changed reservation"):
+            h._refuse_request(start, problem="private_check")
+        h._record(start, "confirmed", origin=host._bytes(origin))
+
+        def reserve(key):
+            send = dict(op="send", id=key, session=start["handle"], text="hello")
+            self.assertEqual(self.port(send), {"status": "unknown"})
+            return send, h.db.execute("SELECT * FROM effects WHERE id=?", (key,)).fetchone()
+
+        request, row = reserve("first")
+        h._refuse_request(row, problem="private_check")
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            port = reopened.connect(reopened.generation)
+            self.assertEqual(port(request), host.lab.refused("precondition"))
+            self.assertEqual(port(dict(op="receipt", request=request)), host.lab.refused("precondition"))
+            self.assertEqual(port(dict(request, text="changed")), host.lab.refused("conflict"))
+            self.assertEqual(reopened.audit()[-1]["problem"], "private_check")
+
+        # A run mismatch also has no wire. It must still be a stale receipt.
+        request, row = reserve("second")
+        with patch.object(h, "_call", return_value=dict(origin, run_id=host._uuid(), activity="idle")), \
+                patch.object(h, "_provider", return_value=dict(status="absent", active=True)):
+            h.pump()
+        self.assertEqual(self.port(dict(op="receipt", request=request)), host.lab.refused("stale"))
+        with self.assertRaisesRegex(ValueError, "changed reservation"):
+            h._refuse_request(row, problem="private_check")
+
+        # A deferred send returns to reserved with an already registered ticket.
+        request, row = reserve("third")
+        h._record(row, "unknown", wire=b"registered")
+        h._record(dict(row, state="unknown"), "reserved", problem="owner_busy")
+        current = h.db.execute("SELECT * FROM effects WHERE seq=?", (row["seq"],)).fetchone()
+        for unsafe in (row, current):
+            with self.assertRaisesRegex(ValueError, "changed reservation"):
+                h._refuse_request(unsafe, problem="private_check")
+        self.assertEqual(self.port(dict(op="receipt", request=request)), {"status": "unknown"})
+
     def test_terminal_commands_refused_before_reservation(self):
         h = self.install()
         self.start(0)

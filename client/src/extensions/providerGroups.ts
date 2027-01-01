@@ -81,9 +81,12 @@ export function parseProviderGroups(value: unknown): ProviderGroups | undefined 
   return projection;
 }
 
-// Discovery bounds the list to four providers. A slot belongs to one visible,
+const readLocalGroups = (provider: string) => invoke("provider_views", { request: { op: "groups", provider } });
+
+// Each discovery bounds its list to four providers. A slot belongs to one visible,
 // uninterrupted activation, even if a provider is removed and re-added mid-read.
-export function trackProviderGroups(ids: () => readonly string[], installation?: (id: string) => string | undefined) {
+export function trackProviderGroups(ids: () => readonly string[], installation?: (id: string) => string | undefined,
+                                    read: (id: string) => Promise<unknown> = readLocalGroups) {
   const [groups, setGroups] = createSignal<ReadonlyMap<string, ProviderGroups>>(new Map());
   const active = new Map<string, { pending: boolean; deferred: boolean; pin?: string }>();
   let reading = false;
@@ -100,7 +103,7 @@ export function trackProviderGroups(ids: () => readonly string[], installation?:
       let next: ProviderGroups | undefined;
       let busy: string | undefined;
       try {
-        const value = await invoke("provider_views", { request: { op: "groups", provider } });
+        const value = await read(provider);
         if (exact(value, "status", "generation") && value.status === "busy" && uuid(value.generation))
           busy = value.generation;
         else next = parseProviderGroups(value);

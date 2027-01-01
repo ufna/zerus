@@ -1,36 +1,37 @@
 import { invoke } from "@tauri-apps/api/core";
 import { For, Show, createSignal, onCleanup } from "solid-js";
+import {
+  attachConsole, consolePanel, disconnectConsole, releaseConsole, type ConsolePanel,
+} from "../../extensions/providerConsole";
+import { setPage } from "../../store/ui";
 import { ProviderSurface } from "./ProviderSurface";
 import type { Translate } from "./ProviderView";
-import { createProviderChannel, opaque, providerNames, type ProviderChannel } from "./provider";
+import { opaque, providerNames } from "./provider";
 
-type ConsolePage = { id: string; channel: ProviderChannel };
-type Panel = { connection: string; pages: ConsolePage[] };
+const showProviders = () => setPage("providers");
 
-// Neither the installed provider inventory nor the session tabs change when
-// an operator connects. Its page names may even match installed providers.
-async function release(connection: string) {
-  try { await invoke("provider_console_disconnect", { connection }); }
-  catch { /* The handle dies on replacement or desktop exit. */ }
+export function ConsoleHeader(props: { active: ConsolePanel; tr: Translate }) {
+  const { active, tr } = props;
+  return <>
+    <div class="provider-connect">
+      <strong>{tr("Connected to a local console")}</strong>
+      <button type="button" class="btn small" onClick={() => disconnectConsole(active)}
+        disabled={active.pages.some(item => item.channel.busy())}>{tr("Disconnect")}</button>
+    </div>
+    <p>{tr("Actions and submitted files go to this console. Its groups and notices stay visible until you disconnect or quit Zerus.")}</p>
+  </>;
 }
 
 export function ProviderConsole(props: { tr: Translate }) {
   const tr = props.tr;
-  const [panel, setPanel] = createSignal<Panel>();
   const [pending, setPending] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   let mounted = true;
-  function disconnect() {
-    const active = panel();
-    setPanel(undefined);
-    if (active) void release(active.connection);
-  }
-  onCleanup(() => {
-    mounted = false;
-    disconnect();
-  });
+  // The workspace owns an accepted connection. An outstanding folder picker
+  // still belongs to this visit and cannot attach after the user leaves.
+  onCleanup(() => { mounted = false; });
   async function connect() {
-    if (!mounted || pending() || panel()) return;
+    if (!mounted || pending() || consolePanel()) return;
     setPending(true);
     setFailed(false);
     try {
@@ -44,16 +45,16 @@ export function ProviderConsole(props: { tr: Translate }) {
       const names = Object.keys(reply).length === 2 && "providers" in reply
         ? providerNames({ providers: reply.providers }) : [];
       if (!mounted || !names.length) {
-        void release(connection);
+        void releaseConsole(connection);
         if (mounted) setFailed(true);
         return;
       }
-      setPanel({ connection, pages: names.map(id => ({ id, channel: createProviderChannel(connection) })) });
+      attachConsole(connection, names, showProviders);
     } catch { if (mounted) setFailed(true); }
     finally { if (mounted) setPending(false); }
   }
   return <section class="provider-console">
-    <Show when={panel()} keyed fallback={
+    <Show when={consolePanel()} keyed fallback={
       <div class="provider-connect">
         <span>{tr("Choose the folder of a running console to open it here.")}</span>
         <button type="button" class="btn small" disabled={pending()} onClick={connect}>
@@ -63,30 +64,22 @@ export function ProviderConsole(props: { tr: Translate }) {
           {tr("Could not connect. Check that the console is running and its folder is private.")}
         </p></Show>
       </div>
-    }>{active => {
-      const [page, choose] = createSignal(active.pages[0]);
-      return <div class="provider-panel">
-        <header>
-          <div class="provider-connect">
-            <strong>{tr("Connected to a local console")}</strong>
-            <button type="button" class="btn small" onClick={disconnect}
-              disabled={active.pages.some(item => item.channel.busy())}>{tr("Disconnect")}</button>
-          </div>
-          <p>{tr("Actions and submitted files go to this console. Closing this panel leaves its work running.")}</p>
-        </header>
+    }>{active =>
+      <div class="provider-panel">
+        <header><ConsoleHeader active={active} tr={tr} /></header>
         <div class="provider-picker" role="group" aria-label={tr("Console pages")}>
           <For each={active.pages}>{item =>
-            <button type="button" class="btn" aria-pressed={page() === item} onClick={() => choose(item)}>
+            <button type="button" class="btn" aria-pressed={active.page() === item} onClick={() => active.choose(item)}>
               <bdi dir="ltr">{item.id}</bdi>
             </button>
           }</For>
         </div>
-        <Show when={page()} keyed>{item =>
+        <Show when={active.page()} keyed>{item =>
           <ProviderSurface binding={{ provider: item.id, surface: "page", selection: null }}
-            pageChannel={item.channel} current={() => mounted && active === panel() && item === page()}
+            pageChannel={item.channel} current={() => mounted && active === consolePanel() && item === active.page()}
             tr={tr} />
         }</Show>
-      </div>;
-    }}</Show>
+      </div>
+    }</Show>
   </section>;
 }

@@ -37,7 +37,7 @@ running to receive alerts during work.
 * Multiple due slots take turns in slot order. Each request uses one of
   32 inbox entries, one send and, if needed, a Lead start. WhiteWh keeps
   room for one pass through the selected draft and unfinished releases
-  within 128 operations. Retries and future additions may need more.
+  within the [operation limit](quota.md). Retries and future additions may need more.
   A full inbox, unavailable Lead or insufficient capacity can leave a
   limit marked **Reached** without a request. A smaller operator grant
   can also refuse the request.

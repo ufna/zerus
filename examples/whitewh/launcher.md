@@ -22,7 +22,38 @@ itself or copy the team into the Zerus registry.
   after verification. A terminal alternative from the kit root is
   `/usr/bin/python3 -IB examples/whitewh/launcher.py`.
 
-## Set up a local team
+## Start from a team plan
+
+1. In **new-team.html** at the top of the kit, choose a template, edit
+   the work and select **Download JSON** on Review. You can also use a
+   [Lead's proposal](planner.md) in the same [team format](new-team.md).
+   Keep the file private. The launcher builds the program for you.
+2. In the launcher, choose **Open team plan…** and select the JSON.
+   The preview reads a regular UTF-8 file up to 64 KiB, checks the plan
+   and shows each task, its acceptance criteria, dependencies and checks.
+   Scroll through the plan to see every slot and the file and program
+   digests. Nothing is written or sent during preview.
+3. Check how many starts and sends one pass needs. The count excludes
+   retries. For a plan above 128 operations, choose a [larger limit](quota.md)
+   during setup. This changes the program digest shown at approval. A task with
+   the `none` pipeline can pass on its worker's word alone.
+4. Choose whether to **Allow review notes**. New local drafts start with
+   this selected. It allows 1,024-byte messages and up to 384 bytes of
+   [written feedback](findings.md) per check. Workers can receive notes
+   on a retry. Keep secrets out of them. Clear the box for numeric replies.
+   Long tasks can still require 1,024-byte messages.
+5. Choose **Set up this team**. Select the shared project folder, new private
+   folder and installed `hgs` as described below. The slot count comes
+   from the plan. **Choose by slot** shows each member's name. Check
+   the operation limit against the estimate and allow enough time.
+6. Choose **Review access** and confirm the executable for discovery.
+   The launcher rechecks the exact plan bytes and saves private copies as
+   `plan.json` and `team.py`. Later edits to the selected file have no
+   effect. Continue to [Authorize and connect](#authorize-and-connect).
+   When the panel opens, the phases are already drafts. Review them in
+   **Plan** before approving work and choosing **Run approved work**.
+
+## Set up an empty team or use a reviewed program
 
 1. Choose **Set up a team**. Select the existing project folder for all
    sessions. Keep the proposed new private folder or enter a short new
@@ -30,7 +61,10 @@ itself or copy the team into the Zerus registry.
    the final `/panel/views.sock` and is 107 bytes.
 2. Select your installed `hgs` executable. Keep the default four slots,
    or choose a reviewed, private [generated team program](new-team.md)
-   for 3–16 slots. Pick **Codex** or **Claude** to use that agent throughout.
+   for 3–16 slots. For an empty team, **Allow review notes** starts
+   selected. Clear it to keep 256-byte messages and numeric replies.
+   A selected program keeps its own message and reply limits.
+   Pick **Codex** or **Claude** to use that agent throughout.
    To mix them, select **Choose by slot**, set the count to the program's
    exact size and choose each agent in program order. For example, the
    default team can start Codex, Claude, Claude and Codex. All new slots
@@ -72,8 +106,9 @@ review. Never import an old configuration to retry an uncertain grant.
    and CLI digests, computer IDs, folders, directory identities, agent
    settings, any existing sessions, result sharing, deadline and limits.
    `originSha256` covers the original session identity including the private
-   fingerprint. The grant lasts at most 24 hours and covers up to 128 starts,
-   attachments and sends combined. A configured hourly cap applies per owner.
+   fingerprint. The grant lasts at most 24 hours and covers the selected
+   total of starts, attachments and sends. The initial setting is 32,
+   with a maximum of 1,024. A configured hourly cap applies per owner.
 2. **Allow and install** contacts the owners and records the grant. It starts
    no sessions, runs no queue and answers no prompts. Each agent keeps its
    own file access. Cancel leaves the private review available for later.
@@ -81,8 +116,8 @@ review. Never import an old configuration to retry an uncertain grant.
    Zerus desktop, go to **Settings → Extensions → Local providers →
    Connect local console…**. Select the displayed **panel** directory.
    Verify the path in the native dialog. Leave the kit window open.
-   In **whitewh.teams**, review the plan or open **Designer** to
-   [import a draft](new-team.md#open-a-json-plan-in-zerus). Approve
+   In **whitewh.teams**, review the plan. For an empty team you can
+   also open **Designer** to [import a draft](new-team.md#open-a-json-plan-in-zerus). Approve
    only the work you intend to run.
 
 ## Run and measure
@@ -137,9 +172,9 @@ scheduling and the panel to close before exiting.
 
 After cancellation or interruption, use **Open private folder** on the
 *same* folder containing `config.json`, `panel` and, after installation,
-`operator`. For imported configurations and **Choose by slot**, keep
-`setup.json` alongside them. It binds the exact configuration bytes and
-reviewed scope. The configuration can contain private session fingerprints.
+`operator`. Keep any `setup.json`, `team.py` and `plan.json` alongside
+them. The launcher checks the exact configuration, saved plan and reviewed
+scope. The configuration can contain private session fingerprints.
 A partial enrollment must match the saved review. Resume it
 with its original key. Never create a second grant to recover a missing
 reply. After reopening a panel, explicitly reconnect from Zerus.

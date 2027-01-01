@@ -198,7 +198,7 @@ class Batch:
         config = dict(self.settings, targets=targets)
         grant = {k: v for k, v in config.items() if k not in ("program", "cli")}
         control.session_host._scope(dict(grant, package=control.PAGE["provider"], sha256=digest(code)))
-        require(grant.get("per_hour", 1) <= grant["limit"] <= 128, "invalid_budget")
+        control.check_budget(grant, code)
         approval = integration.approval(dict(api=1, repo=str(repo), root=str(root), parent=parent,
             admin=admin, base=self.base, source=info, specSha256=self.spec_sha, storage=self.storage,
             operator=str(self.operator), config=str(self.config), areas=areas, settings=config,

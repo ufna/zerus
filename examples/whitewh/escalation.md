@@ -1,4 +1,4 @@
-# Let the Lead request one correction
+# Choose what the Lead can decide
 
 By default, reaching the automatic attempt limit holds the task for you.
 To delegate one decision, open a **draft** task and choose **Task settings →
@@ -10,6 +10,19 @@ approving the phase.
 This choice applies to that task only. The catalog default, templates, Free
 intake and other tasks receive no new authority. The ordinary **Ask about a
 task** inbox action still needs your approval.
+
+On the built-in **docs** and **code** routes, **2 decide** also lets the
+Lead accept the specific returned agent check. This sends the findings to
+slot 1, including quoted reviewer notes when enabled. The Lead can answer
+**8** to accept that stage. Its failed verdict stays in history. All
+remaining checks still run, including Test and Lead on a returned code
+review. If the full request does not fit, the task stays held.
+
+Only choose this when you accept an override. A commit pin, file baseline,
+shared answer, sub-team, altered route or non-independent check rules it
+out. No measured build, Command, Land or personal decision can be waived.
+Turning this on requires checkpoint 2201/2202 or newer. A reply received
+after a pause cannot revive an earlier delegation.
 
 ## What happens at the limit
 
@@ -36,7 +49,7 @@ authored the task or issued any of these returns.
 
 The request consumes one of the 32 inbox entries, one send and, if needed,
 one session start. WhiteWh also checks that a full correction fits the
-remaining 128-operation installation budget with the other releases.
+remaining [installation budget](quota.md) with the other releases.
 Insufficient capacity leaves the task held. The task retains its output lock.
 
 While the decision is pending, the task shows **Awaiting Lead**. Pause

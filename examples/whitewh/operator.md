@@ -77,7 +77,7 @@ sending an automatic proposal and again on the reply. It counts starts once
 per missing slot, the Lead consultation, all remaining sends and any work
 already reserved. A changed or blocked proposal stays for review. Stale
 requests do not become automatic later. Dependency, barrier, output, review
-and build gates still apply. The plan's 128-operation ceiling and any
+and build gates still apply. The plan's [operation ceiling](quota.md) and any
 tighter owner limits continue to apply.
 
 Use **Phases → Turn off auto-accept** to stop future automatic decisions.
@@ -110,7 +110,7 @@ or close it. Closing intake leaves all approved work in place. A later
 phase with a barrier waits for the urgent phase too.
 
 Every urgent phase consumes one of the eight phase slots. The limits of
-64 tasks and 128 operations still cover the whole team. Once a separate
+64 tasks and the [approved operations](quota.md) still cover the whole team. Once a separate
 phase is approved, the checkpoint uses level 301 or 302 to prevent an
 older scheduler from treating that phase as the open queue. Keep a
 compatible kit when rotating the provider.

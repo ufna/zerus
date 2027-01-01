@@ -32,6 +32,13 @@ pub(crate) fn project(inspection: &Value) -> Value {
             summary[key] = value.clone();
         }
     }
+    // Some live inspections already verified owned work. A compact read
+    // never scans processes, and missing evidence is different from zero.
+    if inspection["runtime_state"] == "live" && inspection["process_state"] == "running" {
+        if let Some(count) = inspection["process_work"]["count"].as_u64() {
+            summary["process_work"] = json!({"count": count});
+        }
+    }
     for (field, keys) in [
         ("coordination_wait", &["count", "status"][..]),
         ("schedules", &["count", "next_at"][..]),
@@ -82,6 +89,30 @@ pub(crate) fn project(inspection: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_projects_only_an_available_live_work_count() {
+        let live = json!({"activity":"idle","runtime_state":"live","process_state":"running"});
+        assert!(project(&live).get("process_work").is_none());
+        for count in [json!(null), json!(-1), json!(true), json!("1"), json!(1.5)] {
+            let mut item = live.clone();
+            item["process_work"] = json!({"count":count});
+            assert!(project(&item).get("process_work").is_none());
+        }
+        for count in [0, 3] {
+            let mut item = live.clone();
+            item["process_work"] = json!({"count":count,"command":"private","sampled_at":42});
+            let summary = project(&item);
+            assert_eq!(summary["schema"], 1);
+            assert_eq!(summary["process_work"], json!({"count":count}));
+            assert_eq!(summary["activity"], "idle");
+            for (key, value) in [("runtime_state", "stopped"), ("process_state", "exited")] {
+                let mut stopped = item.clone();
+                stopped[key] = json!(value);
+                assert!(project(&stopped).get("process_work").is_none());
+            }
+        }
+    }
 
     #[test]
     fn summary_keeps_identity_and_counts_without_bodies() {

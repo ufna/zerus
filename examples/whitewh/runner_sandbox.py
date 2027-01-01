@@ -14,6 +14,10 @@ import time
 
 COMPILERS = {"cc", "gcc", "c++", "g++", "clang", "clang++"}
 TOOLS = COMPILERS | {"python3", "rustc", "node"}
+CCACHE = "/usr/bin/ccache"  # Only an internal wrapper for fixed unit commands.
+UNIT_CXX = ("/usr/bin/c++", "/usr/bin/g++")
+UNIT_COMPILERS = ("/usr/bin/cc", "/usr/bin/gcc", *UNIT_CXX)
+MAX_OBJECT = 2 << 20
 MAX_ARTIFACT = 16 << 20
 MAX_STDOUT = 1 << 20
 LIBRARIES = Path("/usr/lib")
@@ -61,6 +65,8 @@ def _requirements(steps):
             continue
         name = Path(command).name
         names.setdefault(name, []).append(index)
+        if step.get("units", {}).get("backend") == "ccache":
+            names.setdefault("ccache", []).append(index)
         if name in COMPILERS or name == "rustc":
             compiling.append(index)
     roots = {LIBRARIES: every}
@@ -90,7 +96,7 @@ def toolchain(steps):
                 kernel=os.uname().release, missing=missing)
 
 
-def _command(platform, source, artifact, assets=None):
+def _command(platform, source, artifact, assets=None, *, ccache=False):
     multiarch = "usr/lib/x86_64-linux-gnu"
     lib64 = multiarch if Path("/" + multiarch, "ld-linux-x86-64.so.2").is_file() else "usr/lib"
     cmd = ["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
@@ -101,7 +107,7 @@ def _command(platform, source, artifact, assets=None):
     for root in platform["runtime"]:
         cmd += ["--ro-bind", root, root]
     for name in platform["tools"]:
-        if name != "bwrap":
+        if name != "bwrap" and (name != "ccache" or ccache):
             tool = "/usr/bin/" + name
             cmd += ["--ro-bind", tool, tool]
     if source is not None:
@@ -135,11 +141,93 @@ def _output(process):
     return out, err, False
 
 
+def _artifact(name, limit):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit:
+            raise ValueError()
+        data = stream.read(info.st_size + 1)
+        if len(data) != info.st_size or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
+            raise ValueError()
+    return data
+
+
+# The only transferable data is one embedded ccache result from a new,
+# empty cache. Both supported key formats have exactly two shard characters.
+_RESULT_KEY = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{2}[0-9a-v]{31}R")
+
+
+def _entry(raw):
+    key, _, content = raw.partition(b"\n")
+    if not content or len(raw) > MAX_OBJECT or not _RESULT_KEY.fullmatch(key):
+        raise ValueError("invalid_ccache_entry")
+    return key.decode("ascii"), content
+
+
+def _seed_ccache(environment):
+    """Runs inside the guardian. Never read a user or system ccache configuration."""
+    root = Path("/tmp/ccache")
+    root.mkdir()
+    environment.update(CCACHE_DIR=str(root), CCACHE_CONFIGPATH="/dev/null",
+                       CCACHE_NODIRECT="1", CCACHE_COMPILERCHECK="content",
+                       CCACHE_STATSLOG="/tmp/ccache-stats")
+    seed = sys.stdin.buffer.read(MAX_OBJECT + 1)
+    if seed:
+        key, content = _entry(seed)
+        folder = root / key[0] / key[1]
+        folder.mkdir(parents=True)
+        with (folder / key[2:]).open("xb") as stream:
+            stream.write(content)
+        environment["CCACHE_READONLY"] = "1"
+    return bool(seed)
+
+
+def _new_entry(root):
+    # Inspect at most three levels and a bounded number of names. Never
+    # export manifests, side files, configuration, statistics or a directory.
+    remaining = 64
+    found = None
+
+    def visit(folder, prefix):
+        nonlocal remaining, found
+        with os.scandir(folder) as files:
+            for item in files:
+                remaining -= 1
+                if remaining < 0:
+                    raise ValueError()
+                if len(prefix) < 2:
+                    if re.fullmatch("[0-9a-f]", item.name) and item.is_dir(follow_symlinks=False):
+                        visit(item.path, prefix + item.name)
+                    continue
+                key = os.fsencode(prefix + item.name)
+                if _RESULT_KEY.fullmatch(key):
+                    if found is not None:
+                        raise ValueError()
+                    found = key + b"\n" + _artifact(item.path, MAX_OBJECT - len(key) - 1)
+
+    visit(root, "")
+    return found or b""
+
+
+def _ccache_result(summary, seeded):
+    flags = _artifact("/tmp/ccache-stats", 4096).splitlines()
+    hit = b"preprocessed_cache_hit" in flags
+    if hit and (not seeded or b"local_storage_hit" not in flags or b"cache_miss" in flags):
+        raise ValueError()
+    if seeded and not hit and b"cache_miss" not in flags:
+        raise ValueError()
+    entry = b""
+    if not seeded and b"local_storage_write" in flags and not (summary["stderrBytes"] or summary["stdoutBytes"]):
+        entry = _new_entry("/tmp/ccache")
+    return hit, entry
+
+
 def _inside():
     """Invoked only by the fixed isolated interpreter. The project has no receipt channel."""
     import resource
 
-    request = json.load(sys.stdin)
+    request = json.loads(sys.stdin.buffer.readline())
     if not request:
         sys.stdout.buffer.write(b"ready")
         return
@@ -153,11 +241,24 @@ def _inside():
     environment = dict(PATH="/usr/bin:/bin", HOME="/tmp/home", TMPDIR="/tmp", LC_ALL="C",
                        TZ="UTC", SOURCE_DATE_EPOCH="1", PYTHONHASHSEED="0",
                        PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    ccache = request["argv"][0] == CCACHE
+    if ccache:
+        seeded = _seed_ccache(environment)
     with subprocess.Popen(request["argv"], env=environment, stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True) as process:
         output, error, overflow = _output(process)
         code = process.wait()
     summary, artifact = outcome(request, output, error, overflow, code, Path("/tmp"))
+    if ccache and summary["state"] == "passed":
+        try:
+            if len(artifact) > MAX_OBJECT:
+                raise ValueError()
+            hit, entry = _ccache_result(summary, seeded)
+            summary.update(ccacheHit=hit, entryBytes=len(entry))
+            artifact += entry
+        except (ValueError, OSError):
+            summary["state"] = "invalid_artifact"
+            artifact = b""
     sys.stdout.buffer.write(json.dumps(summary).encode() + b"\n" + artifact)
 
 
@@ -175,15 +276,7 @@ def outcome(request, output, error, overflow, code, scratch):
     artifact = b""
     if state == "passed" and "output" in request:
         try:
-            name = str(scratch) + "/" + request["output"]
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= MAX_ARTIFACT:
-                    raise ValueError()
-                artifact = stream.read(info.st_size + 1)
-                if len(artifact) != info.st_size or os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
-                    raise ValueError()
+            artifact = _artifact(str(scratch) + "/" + request["output"], MAX_ARTIFACT)
         except (ValueError, OSError):
             artifact = b""
             state = "invalid_artifact"
@@ -238,9 +331,27 @@ def execute(platform, source=None, step=None, artifact=None, *, deadline=None, a
         timeout = min(timeout, deadline - started)
         if timeout <= 0:
             return dict(state="timeout", durationMs=0), b""
+    ccache = bool(step and step["argv"][0] == CCACHE)
+    if ccache:
+        step = dict(step)
+        seed = step.pop("ccache", None)
+        argv = step["argv"]
+        if (type(seed) is not bytes or len(seed) > MAX_OBJECT or "ccache" not in platform["tools"]
+                or source is None or artifact is not None or assets
+                or len(argv) != 7 or argv[1] not in UNIT_COMPILERS or Path(argv[1]).name not in platform["tools"]
+                or argv[2:4] != ["-I/src", "-c"] or not argv[4].startswith("/src/")
+                or not re.fullmatch(r"unit[0-7]\.o", step.get("output", ""))
+                or argv[5:] != ["-o", "/tmp/" + step["output"]]):
+            raise ReviewError("invalid_ccache_request")
+        if seed:
+            _entry(seed)
     try:
-        command = _command(platform, source, artifact, assets)
-        data, limit = json.dumps(step).encode(), MAX_ARTIFACT + 512
+        command = _command(platform, source, artifact, assets, ccache=ccache)
+        data = json.dumps(step).encode()
+        limit = MAX_ARTIFACT + 512
+        if ccache:
+            data += b"\n" + seed
+            limit = 2 * MAX_OBJECT + 512
         if assets:
             response = _with_assets(command, data, assets, limit, timeout)
         else:
@@ -257,6 +368,15 @@ def execute(platform, source=None, step=None, artifact=None, *, deadline=None, a
     if not separator or len(header) > 512 or len(data) > MAX_ARTIFACT:
         raise ReviewError("invalid_sandbox_reply")
     row = json.loads(header)
+    if ccache and isinstance(row, dict) and row.get("state") == "passed":
+        size = row.pop("entryBytes", None)
+        hit = row.pop("ccacheHit", None)
+        if (type(size) is not int or not 0 <= size <= MAX_OBJECT or not 0 < len(data) - size <= MAX_OBJECT
+                or type(hit) is not bool or (hit and not seed) or (seed and size)):
+            raise ReviewError("invalid_sandbox_reply")
+        data, entry = data[:len(data) - size], data[len(data) - size:]
+        if entry:
+            _entry(entry)
     if (not isinstance(row, dict) or set(row) != {"state", "exit", "stdoutSha256", "stderrSha256",
                                                   "stdoutBytes", "stderrBytes"}
             or type(row["exit"]) is not int
@@ -268,4 +388,6 @@ def execute(platform, source=None, step=None, artifact=None, *, deadline=None, a
             or (row["state"] == "passed" and (row["exit"] != 0 or bool(data) != ("output" in step)))):
         raise ReviewError("invalid_sandbox_reply")
     row["durationMs"] = int(1000 * (time.monotonic() - started))
+    if ccache and row["state"] == "passed":
+        row.update(ccacheHit=hit, ccacheEntry=entry)
     return row, data

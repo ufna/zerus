@@ -31,6 +31,7 @@ _MISSING = {
     "python3": "Ask for the system Python 3 runtime.",
     "as": "Ask for the system assembler.",
     "ld": "Ask for the system linker.",
+    "ccache": "Ask for the approved system ccache compiler cache.",
     "node": "Ask for the approved Node.js runtime.",
     "rustc": "Ask for the approved system Rust compiler.",
     "lib": "Ask for a review of the system library directory.",
@@ -110,6 +111,8 @@ def prepare_recheck(recipe, report, *, root):
     spec, identity = _recipe(recipe, report["recipeSha256"], root)
     _require(identity == report["recipeFile"], "changed_recipe")
     steps = [{"argv": [step["argv"][0]]} for step in (spec["build"], *spec["suites"])]
+    if spec["build"].get("units", {}).get("backend") == "ccache":
+        steps[0]["units"] = {"backend": "ccache"}
     return lambda: _inspect(steps)
 
 

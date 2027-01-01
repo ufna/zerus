@@ -152,10 +152,12 @@ def connect(path, request):
     member = (isinstance(request, dict) and request.get("op") == "command"
               and str(request.get("selection")).startswith(views.MEMBER_PREFIX))
     timeout = (4 if member else 2) * channel.SECONDS + 2
+    # Refuse oversized frames before using a slot in the listener backlog.
+    frame = channel._frame(request, channel.display_limit(request))
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(timeout)
         client.connect(str(path))
-        channel._send(client, request, channel.display_limit(request))
+        client.sendall(frame)
         return channel._receive(client, time.monotonic() + timeout, channel.VIEW_BYTES)
 
 

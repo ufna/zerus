@@ -1,4 +1,4 @@
-"""Follow one team and measure one named attempt with a reviewed local recipe."""
+"""Follow one team or measure a pending Build under a bounded standing approval."""
 
 from contextlib import closing
 from dataclasses import replace
@@ -41,6 +41,17 @@ def parse(argv):
         cmd.add_argument("--wait", type=int, default=0)
         if name == "watch":
             cmd.add_argument("--scope", required=True)
+    for name in ("policy-plan", "policy-enable", "policy-run", "policy-status", "policy-revoke"):
+        cmd = actions.add_parser(name, allow_abbrev=False)
+        cmd.add_argument("--operator", required=True)
+        if name in ("policy-plan", "policy-enable"):
+            for key in ("repo", "head", "recipe"):
+                cmd.add_argument("--" + key, required=True)
+            cmd.add_argument("--full", required=True, action="store_true")
+            cmd.add_argument("--until", type=int, required=True)
+            cmd.add_argument("--pair", metavar="TASK:ATTEMPT", action="append", required=True)
+        if name != "policy-plan":
+            cmd.add_argument("--scope", required=True)
     return parser.parse_args(argv)
 
 
@@ -52,33 +63,46 @@ def fixed_checkout(host, args):
                 "shared_baseline_requires_fixed_branch")
 
 
+def snapshot(host, numbers):
+    """Read the selected assignments from one checkpoint under the operator lease."""
+    active = host.active(host.generation)
+    require(active and not host.unsettled() and not control.session_update.pending(host), "inactive")
+    program = host.db.execute("SELECT program FROM installation").fetchone()[0]
+    require(control.digest(program) == active["digest"] and control.recognized(program), "wrong_program")
+    path = host.state_dir / "checkpoint"
+    require(not path.is_symlink() and path.is_file()
+            and path.with_name("checkpoint.initialized").is_file(), "missing_plan")
+    tasks = {}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        team = runner.source.checked_team(db, program)
+        for n in numbers:
+            row = db.execute("SELECT data FROM task WHERE number=?", (n,)).fetchone()
+            require(row, "missing_task")
+            tasks[n] = json.loads(row[0])
+    return team, tasks, program
+
+
+def build_stages(team, task, number, ordinal):
+    stages = whitewh.pipeline_stages(team, task)
+    require(task["n"] == number and task["ordinal"] == ordinal
+            and task["state"] in ("queued", "running", "starting", "gate")
+            and team["phases"][task["phase"] - 1]["released"]
+            and not team["paused"] and not team["error"], "inactive_attempt")
+    require(stages.count("build") == 1 and task["index"] <= 1 + stages.index("build"),
+            "no_pending_build")
+    return stages
+
+
 def attempt(host, args):
     """Pin the approved task until the gate, allowing only execution progress."""
     with host._lock(seconds=1):
-        active = host.active(host.generation)
-        require(active and not host.unsettled()
-                and not control.session_update.pending(host), "inactive")
-        program = host.db.execute("SELECT program FROM installation").fetchone()[0]
-        require(control.digest(program) == active["digest"] and control.recognized(program), "wrong_program")
-        path = host.state_dir / "checkpoint"
-        require(not path.is_symlink() and path.is_file()
-                and path.with_name("checkpoint.initialized").is_file(), "missing_plan")
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("BEGIN")
-            row = db.execute("SELECT data FROM task WHERE number=?", (args.task,)).fetchone()
-            require(row, "missing_task")
-            task = json.loads(row[0])
-            team = runner.source.checked_team(db, program)
-        stages = whitewh.pipeline_stages(team, task)
+        team, tasks, program = snapshot(host, [args.task])
+        task = tasks[args.task]
+        stages = build_stages(team, task, args.task, args.attempt)
         if task["pipeline"] == whitewh.FREE_BUILD:
             require(not args.prior, "phase_build_has_no_writer")
-        require(task["n"] == args.task and task["ordinal"] == args.attempt
-                and task["state"] in ("queued", "running", "starting", "gate")
-                and team["phases"][task["phase"] - 1]["released"]
-                and not team["paused"] and not team["error"], "inactive_attempt")
-        require(stages.count("build") == 1 and task["index"] <= 1 + stages.index("build"),
-                "no_pending_build")
         require("land" not in stages or args.full, "full_run_required")
         gate = team["gate"]
         if gate:
@@ -233,7 +257,168 @@ def watch(args, scope, end):
         "--seconds", str(remaining), "--until-done"]), before_pump=check if args.prior else None)
 
 
+def policy_assignment(team, task, number, ordinal):
+    stages = build_stages(team, task, number, ordinal)
+    require(not {"land", "command"}.intersection(stages)
+            and not {"baseline", "renew_baseline"}.intersection(task), "unsupported_policy_task")
+    require(task["state"] != "gate" or task["index"] == 1 + stages.index("build"), "wrong_stage")
+    # Retain exact assignment, routing and attempt identity without publishing
+    # private findings or answers in the planning response.
+    fixed = {k: v for k, v in task.items() if k not in ("state", "index", "run")}
+    return dict(task=number, attempt=ordinal, phase=task["phase"], title=task["text"],
+                pipeline=task["pipeline"], stages=stages, assignmentSha256=runner._digest(fixed))
+
+
+def plan_policy(host, args):
+    require(args.full and 1 <= len(args.pair) <= 16, "invalid_policy_size")
+    pairs = {}
+    for pair in args.pair:
+        require(re.fullmatch(r"[1-9][0-9]?:(?:[1-9]|10)", pair), "invalid_pair")
+        n, ordinal = map(int, pair.split(":"))
+        require(n <= whitewh.TASKS and n not in pairs, "invalid_pair")
+        pairs[n] = ordinal
+    job = runner.Job("", control.canonical(args.repo), args.head, control.canonical(args.recipe),
+                     full=True, fresh=True)
+    inputs, data = runner._inputs(job, host.root)
+    require(not data[-1]["missing"], "missing_tools")
+    with host._lock(seconds=1), host.db:
+        saved = control.operator(host)
+        team, tasks, _ = snapshot(host, pairs)
+        attempts = [policy_assignment(team, tasks[n], n, ordinal) for n, ordinal in sorted(pairs.items())]
+        require(not runner._suite_state(host.db, inputs)[0], "suite_quarantined")
+        require(time.time() < args.until <= control.status(host)["expires"], "invalid_deadline")
+        scope = dict(api=1, operator=args.operator, generation=host.generation, binding=saved["binding"],
+                     sessionScope=saved["scope_sha"], until=args.until, attempts=attempts,
+                     repo=args.repo, head=args.head, recipe=args.recipe, inputs=inputs)
+        pin = runner._digest(scope)
+        require(len(control.encode(scope)) <= control.LIMIT - 128, "oversize_scope")
+        if args.action == "policy-plan":
+            return dict(scope=scope, scopeSha256=pin)
+        require(args.scope == pin, "different_proposal")
+        host.db.execute("BEGIN IMMEDIATE")
+        # A missing use journal must never turn a consumed pair back into
+        # an unused one on a repeated enable.
+        require(host._has("whitewh_build_policies") == host._has("whitewh_build_uses"),
+                "incomplete_policy_journal")
+        host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_build_policies(
+            id TEXT PRIMARY KEY, policy BLOB NOT NULL, revoked INTEGER NOT NULL)""")
+        host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_build_uses(
+            generation TEXT, task INTEGER, attempt INTEGER, policy TEXT NOT NULL,
+            ticket TEXT UNIQUE NOT NULL, proposal TEXT NOT NULL, PRIMARY KEY(generation,task,attempt))""")
+        host.db.execute("INSERT OR IGNORE INTO whitewh_build_policies VALUES(?,?,0)", (pin, control.encode(scope)))
+        require(read_policy(host, pin)[1] == "active", "policy_inactive")
+        return dict(status="active", scopeSha256=pin)
+
+
+def read_policy(host, pin):
+    require(re.fullmatch("[0-9a-f]{64}", pin) and host._has("whitewh_build_policies"), "unknown_policy")
+    row = host.db.execute("SELECT policy,revoked FROM whitewh_build_policies WHERE id=? AND length(policy)<=?",
+                          (pin, control.LIMIT)).fetchone()
+    require(row, "unknown_policy")
+    scope = json.loads(row[0])
+    require(control.encode(scope) == row[0] and runner._digest(scope) == pin and scope["api"] == 1
+            and scope["operator"] == str(host.root) and scope["generation"] == host.generation,
+            "changed_policy")
+    state = "revoked" if row[1] else "expired" if time.time() >= scope["until"] else "active"
+    if state == "active" and not host.active(host.generation):
+        state = "inactive"
+    return scope, state
+
+
+def policy_use(host, item):
+    return host.db.execute("""SELECT policy,ticket,proposal FROM whitewh_build_uses
+                            WHERE generation=? AND task=? AND attempt=?""",
+                           (host.generation, item["task"], item["attempt"])).fetchone()
+
+
+def policy_status(host, scope, state, pin):
+    results = []
+    for item in scope["attempts"]:
+        entry = dict(task=item["task"], attempt=item["attempt"], status="unused")
+        if row := policy_use(host, item):
+            entry["status"] = "reserved_elsewhere"
+            if row["policy"] == pin:
+                # A crash between policy admission and runner reservation
+                # still consumes the pair permanently.
+                measured = runner._read_result(host.db, row["ticket"])
+                entry["status"] = "reserved"
+                if measured["status"] != "missing":
+                    require(measured["scopeSha256"] == row["proposal"], "changed_reservation")
+                    entry.update(status=measured["status"], evidenceSha256=measured.get("evidenceSha256"),
+                                 verdict=measured.get("receipt", {}).get("verdict"))
+        results.append(entry)
+    return dict(status=state, scopeSha256=pin, until=scope["until"], attempts=results)
+
+
+def policy_gate(host, scope):
+    saved = control.operator(host)
+    require(scope["binding"] == saved["binding"], "changed_installation")
+    items = {a["task"]: a for a in scope["attempts"]}
+    team, tasks, _ = snapshot(host, items)
+    current = team["gate"]
+    if not current:
+        return None
+    n = current["task"]
+    require(current["kind"] == "build" and n in items and current["ordinal"] == items[n]["attempt"],
+            "unapproved_gate")
+    require(policy_assignment(team, tasks[n], n, current["ordinal"]) == items[n], "changed_attempt")
+    gate = runner.source.gate(host, current["ticket"], measured=True)
+    require(not policy_use(host, items[n]) and not runner._row(host.db, gate["ticket"])
+            and not runner.source._row(host.db, gate["ticket"]), "already_reserved")
+    return gate
+
+
+def run_policy(host, scope, pin, gate):
+    """Measure just the current gate. Only the existing coordinator may progress the team."""
+    end = time.monotonic() + scope["until"] - time.time()
+    job = runner.Job(gate["ticket"], control.canonical(scope["repo"]), scope["head"],
+                     control.canonical(scope["recipe"]), full=True, fresh=True)
+    proposal = runner.plan(host, job)
+    actual = proposal["scope"]
+    require(all(actual[k] == v for k, v in gate.items())
+            and all(actual[k] == v for k, v in scope["inputs"].items())
+            and not actual["reuse"] and not actual["buildReuse"] and not any(actual.get("objectReuse", [])),
+            "changed_inputs")
+
+    def admit():
+        # The runner has rechecked the source, platform and recipe. Serialize
+        # the final grant check and irreversible use with revoke.
+        with host._lock(seconds=1), host.db:
+            host.db.execute("BEGIN IMMEDIATE")
+            require(read_policy(host, pin) == (scope, "active"), "policy_inactive")
+            require(policy_gate(host, scope) == gate, "changed_gate")
+            require(time.monotonic() < end and time.time() < scope["until"], "deadline")
+            host.db.execute("INSERT INTO whitewh_build_uses VALUES(?,?,?,?,?,?)",
+                            (host.generation, gate["task"], gate["attempt"], pin, gate["ticket"],
+                             proposal["scopeSha256"]))
+
+    result = runner.run(host, job, proposal["scopeSha256"], authorize=admit, deadline=(scope["until"], end))
+    return dict(status=result["status"], task=gate["task"], attempt=gate["attempt"],
+                verdict=result.get("receipt", {}).get("verdict"), evidenceSha256=result.get("evidenceSha256"))
+
+
+def policy(args):
+    root = control.canonical(args.operator)
+    control.private(root.parent)
+    control.operator_database(root)
+    with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
+        if args.action in ("policy-plan", "policy-enable"):
+            return plan_policy(host, args)
+        with host._lock(seconds=1), host.db:
+            scope, state = read_policy(host, args.scope)
+            if args.action == "policy-revoke":
+                host.db.execute("UPDATE whitewh_build_policies SET revoked=1 WHERE id=?", (args.scope,))
+                return dict(status="revoked", scopeSha256=args.scope)
+            if args.action == "policy-status":
+                return policy_status(host, scope, state, args.scope)
+            require(args.action == "policy-run" and state == "active", "policy_inactive")
+            gate = policy_gate(host, scope)
+        return run_policy(host, scope, args.scope, gate) if gate else dict(status="waiting")
+
+
 def execute(args):
+    if args.action.startswith("policy-"):
+        return policy(args)
     if args.action == "watch" and args.prior:
         attach(args)
     plan, job, _ = review(args)

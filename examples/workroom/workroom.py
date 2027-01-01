@@ -5,10 +5,11 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "groups": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "session.activity": 1}
 ROLES = ("Worker A", "Worker B", "Reviewer")
 PAGE = 8
 CHOICES = 4  # Leave four buttons for paging, save and cancel.
@@ -69,8 +70,9 @@ def _load(db):
     return board
 
 
-def _save(db, board):
-    board["revision"] += 1
+def _save(db, board, *, advance=True):
+    if advance:
+        board["revision"] += 1
     db.execute("UPDATE board SET state=?", (_encode(board),))
 
 
@@ -140,7 +142,15 @@ def _next(board):
     return None
 
 
-def _settle(board, effect, reply):
+def _activity(sample):
+    if (type(sample) is dict and set(sample) == {"state", "since", "sampled"}
+            and type(sample["state"]) is str and type(sample["since"]) is int and type(sample["sampled"]) is int
+            and 0 < sample["since"] <= sample["sampled"] <= time.time() <= sample["sampled"] + 120):
+        return {"working": "working", "idle": "idle", "needs_attention": "needs attention",
+                "exited": "exited", "unreadable": "activity unavailable"}.get(sample["state"])
+
+
+def _settle(board, effect, reply, samples):
     request = effect["request"]
     status = reply["status"]
     if status in ("unknown", "absent"):
@@ -169,6 +179,8 @@ def _settle(board, effect, reply):
         return
     if "result" not in reply:
         effect["delivered"] = True
+        if request["op"] == "send" and _activity(reply.get("activity")):
+            samples[request["id"]] = reply["activity"]
         return
     vote = reply["result"]
     task = board["tasks"][effect["task"] - 1]
@@ -231,12 +243,16 @@ def native_step(path, call):
     """Poll up to three receipts. Reserve one new action only when two calls remain."""
     with _store(path) as db:
         board = _load(db)
+        # Rebuild a bounded set only from the sends still awaiting results.
+        # Sampling alone must not advance the board revision.
+        previous = board.pop("activity", {})
+        samples = {}
         before = _encode(board)
         available = 4
         for effect in _pending(board):
             reply = call(dict(op="receipt", request=effect["request"].copy()))
             available -= 1
-            _settle(board, effect, reply)
+            _settle(board, effect, reply, samples)
         if board["running"] and not _reason(board) and available >= 2:
             if not board["targets"]:
                 targets = call({"op": "targets"}).get("targets")
@@ -263,9 +279,12 @@ def native_step(path, call):
                 reply = call(dict(op="receipt", request=request.copy()))
                 if reply["status"] == "absent":
                     reply = call(request.copy())
-                _settle(board, effect, reply)
-        if _encode(board) != before:
-            _save(db, board)
+                _settle(board, effect, reply, samples)
+        changed = _encode(board) != before
+        if samples:
+            board["activity"] = samples
+        if changed or previous != samples:
+            _save(db, board, advance=changed)
         return _summary(board)
 
 
@@ -489,10 +508,19 @@ def view(path, event):
         for key, task in offers.items():
             result["actions"].append(dict(id=key, label=f"Give #{task['number']} to {ROLES[1 - role]}"))
     visible = {t["number"] for t in tasks}
+    hints = {}
+    samples = board.get("activity")
+    for effect in _pending(board):
+        request = effect["request"]
+        if type(samples) is dict and request["op"] == "send" and effect.get("delivered"):
+            hint = _activity(samples.get(request["id"]))
+            if hint:
+                agent = "Reviewer" if effect["role"] == 2 else "Session"
+                hints[effect["task"]] = f"  /  {agent} {hint}"
     graph = []
     for task in tasks:
         n = task["number"]
-        label = f"#{n}  {ROLES[task['worker']]}  {_label(board, task)}"
+        label = f"#{n}  {ROLES[task['worker']]}  {_label(board, task)}" + hints.get(n, "")
         prefix = ("After " + ", ".join(f"#{d}" for d in task["needs"]) + "  ") if task["needs"] else ""
         rows.append(dict(label=label, value=prefix + task["text"]))
         graph.append(dict(id=f"task-{n}", label=f"#{n}  {_label(board, task)}",

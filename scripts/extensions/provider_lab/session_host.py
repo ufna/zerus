@@ -89,6 +89,12 @@ def _session_request(q):
         return False
     lookup = q.get("op") == "receipt"
     effect = q.get("request") if lookup else q
+    if "activity" in q:
+        if not (lookup and isinstance(effect, dict) and effect.get("op") == "send"
+                and type(q["activity"]) is int and q["activity"] == 1):
+            return False
+        q = q.copy()
+        del q["activity"]
     if isinstance(effect, dict) and "resultTextBytes" in effect:
         clean = effect.copy()
         limit = clean.pop("resultTextBytes")
@@ -834,6 +840,8 @@ class Host(_OwnerCLI):
                     if prior["state"] == "refused":
                         if prior["problem"] == "result_abandoned":
                             return lab.refused("abandoned")
+                        if prior["op"] == "send" and prior["delivery"] == "preflight":
+                            return lab.refused("precondition")
                         return lab.refused("stale")
                     if prior["state"] != "confirmed":
                         return {"status": "unknown"}
@@ -846,6 +854,11 @@ class Host(_OwnerCLI):
                             if "resultTextBytes" not in effect or not _result_text(prior["result_text"]):
                                 return {"status": "unknown"}
                             reply["resultText"] = prior["result_text"]
+                    elif ("activity" in q and prior["delivery"] == "submitted"
+                          and prior["generation"] == generation):
+                        hint = self._observe(prior)
+                        if hint:
+                            reply["activity"] = hint
                     return reply
                 if effect["op"] == "send" and (len(effect["text"].encode()) > 256 or "resultTextBytes" in effect):
                     row = self.db.execute("SELECT digest,program FROM installation").fetchone()
@@ -894,6 +907,21 @@ class Host(_OwnerCLI):
                         (effect["id"], effect["op"], _bytes(effect), _uuid(), target, slot, handle,
                          int(time.time())))
         return {"status": "unknown"}
+
+    def _refuse_request(self, row, *, problem):
+        """A trusted operator rejected this input before contacting the owner."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._require()
+            # Only an explicit preflight decision can distinguish this case.
+            # A stale session can also leave a refusal without a wire.
+            fresh = self.db.execute("""SELECT * FROM effects WHERE seq=? AND generation=?
+                AND op='send' AND state='reserved' AND delivery IS NULL AND result IS NULL
+                AND name IS NULL AND origin IS NULL AND wire IS NULL AND wire_digest IS NULL
+                AND problem IS NULL""", (row["seq"], self.generation)).fetchone()
+            _check(fresh == row, "changed reservation")
+            self.db.execute("UPDATE effects SET state='refused', delivery='preflight', problem=? WHERE seq=?",
+                            (problem, row["seq"]))
 
     def _record(self, row, state, *, promote=None, **values):
         with self.db:
@@ -1229,10 +1257,113 @@ class Host(_OwnerCLI):
                      promote=proof.get("origin"), result_text=note)
         return "confirmed"
 
+    def _observe(self, row):
+        """One subscription per granted handle. Never invoke a CLI on the guest's clock."""
+        self.db.execute("""CREATE TABLE IF NOT EXISTS observation(
+            handle TEXT PRIMARY KEY, seq INTEGER, state TEXT, since INTEGER, sampled INTEGER)""")
+        self.db.execute("""INSERT INTO observation VALUES(?,?,NULL,0,0)
+            ON CONFLICT(handle) DO UPDATE SET seq=excluded.seq,state=NULL,since=0,sampled=0
+            WHERE seq!=excluded.seq""", (row["handle"], row["seq"]))
+        hint = self.db.execute("SELECT state,since,sampled FROM observation WHERE handle=?",
+                               (row["handle"],)).fetchone()
+        if (hint["state"] in ("working", "idle", "needs_attention", "exited", "unreadable")
+                and type(hint["since"]) is int and type(hint["sampled"]) is int
+                and 0 < hint["since"] <= hint["sampled"] <= time.time() <= hint["sampled"] + 120):
+            return dict(hint)
+
+    def _activity(self, row):
+        target = self.targets[row["target"]]
+        slot = target["slots"][row["slot"]]
+        origin = json.loads(row["origin"])
+        if not origin.get("conversation_id") or origin.get("machine_id") != target["machine"]:
+            return "unreadable"
+        # _call pins the owning computer. Inspect only the bounded projection
+        # and do not follow a renamed, replaced or retuned session.
+        snap = self._call(target["machine"], ["inspect", origin["name"], "--summary"])
+        if (not isinstance(snap, dict) or type(snap.get("schema")) is not int
+                or snap["schema"] != 1 or snap.get("agent") != slot["agent"]
+                or any(snap.get(k) != origin[k] for k in ("name", "session_id", "run_id", "conversation_id"))
+                or any(snap.get(field) != slot[k] for k, field in
+                       (("account", "account_id"), ("model", "model"), ("effort", "effort")) if k in slot)):
+            return "unreadable"
+        if snap.get("process_state") == "exited":
+            return "exited"
+        if snap.get("runtime_state") != "live" or snap.get("process_state") != "running":
+            return "unreadable"
+        if snap.get("activity") == "idle":
+            # A native turn can end while owned jobs are still running.
+            # Older and compact inspections may have no process sample.
+            work = snap.get("process_work")
+            count = work.get("count") if isinstance(work, dict) else None
+            if type(count) is int and 0 <= count < 2**64:
+                return "working" if count else "idle"
+            return None
+        return {"busy": "working", "attention": "needs_attention"}.get(snap.get("activity"), "unreadable")
+
+    def _sample(self, waiting, deadline):
+        def pending(row):
+            return self.db.execute("""SELECT * FROM effects WHERE seq=? AND generation=?
+                AND op='send' AND state='confirmed' AND delivery='submitted' AND result IS NULL""",
+                                   (row["seq"], self.generation)).fetchone() == row
+
+        # A failed poll consumes its turn without extending the freshness
+        # of an earlier observation. Keep one attempt per granted handle.
+        for _ in range(4):
+            if not waiting or time.monotonic() >= deadline:
+                return
+            with self._lock(), self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if not self.active(self.generation) or session_update.pending(self):
+                    return
+                self.db.execute("""CREATE TABLE IF NOT EXISTS observation_poll(
+                    handle TEXT PRIMARY KEY, seq INTEGER, attempted INTEGER, token TEXT)""")
+                now = int(time.time())
+                sample = self.db.execute(f"""SELECT o.*,coalesce(p.attempted,o.sampled) AS checked
+                    FROM observation o LEFT JOIN observation_poll p ON p.handle=o.handle AND p.seq=o.seq
+                    WHERE o.seq IN ({','.join('?' for _ in waiting)}) AND (checked<=? OR checked>?)
+                    ORDER BY checked,o.seq LIMIT 1""", (*waiting, now-10, now)).fetchone()
+                if sample is None:
+                    return
+                row = waiting.pop(sample["seq"])
+                if row["handle"] != sample["handle"] or not pending(row):
+                    continue
+                token = _uuid()
+                self.db.execute("INSERT OR REPLACE INTO observation_poll VALUES(?,?,?,?)",
+                                (row["handle"], row["seq"], now, token))
+
+            # No directory lease or SQLite transaction during the owner read.
+            self._read_deadline = deadline
+            try:
+                state = self._activity(row)
+            except (RuntimeError, OSError, subprocess.SubprocessError):
+                if (sample["state"] in ("working", "idle", "needs_attention", "exited")
+                        and 0 <= time.time() - sample["sampled"] <= 120):
+                    continue
+                state = "unreadable"
+            except (ValueError, KeyError, TypeError):
+                state = "unreadable"
+            finally:
+                self._read_deadline = None
+            now = int(time.time())
+            since = sample["since"] if (state == sample["state"] and
+                                        0 <= now - sample["sampled"] <= 120) else now
+            with self._lock(), self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                if not self.active(self.generation) or session_update.pending(self):
+                    return
+                if pending(row):
+                    self.db.execute("""UPDATE observation SET state=?,since=?,sampled=?
+                        WHERE handle=? AND seq=? AND EXISTS(SELECT 1 FROM observation_poll p
+                        WHERE p.handle=observation.handle AND p.seq=observation.seq AND p.token=?)""",
+                                    (state, since, now, row["handle"], row["seq"], token))
+
     def pump(self, *, read_timeout=None, read_budget=None):
         """One external effect at most. Keep slow session IO out of the guest step."""
+        budget_end = None if read_budget is None else time.monotonic() + read_budget
+        sample_budget = 3 if read_timeout is None else min(3, read_timeout)
         with self._lock(seconds=1):
             self._require()
+            observing = self._has("observation")
             rows = self.db.execute("""SELECT * FROM effects WHERE op='start' AND state IN ('launched','reserved','unknown')
                                       UNION ALL SELECT * FROM effects WHERE op='send' AND result IS NULL
                                       AND state!='refused' ORDER BY seq LIMIT 64""").fetchall()
@@ -1241,6 +1372,7 @@ class Host(_OwnerCLI):
             read_timeout = share if read_timeout is None else min(read_timeout, share)
         # Yield to the display between owner calls. Another pump may have
         # consumed the row while the lease was released.
+        waiting = {}
         for row in rows:
             with self._lock(seconds=1):
                 self._require()
@@ -1268,8 +1400,8 @@ class Host(_OwnerCLI):
                         self._decline(row, machine)
                     elif row["state"] == "unknown":
                         self._recover(row, machine, slot)
-                    else:
-                        self._collect(row, machine)
+                    elif self._collect(row, machine) == "waiting" and observing:
+                        waiting[row["seq"]] = row
                 except (RuntimeError, OSError, subprocess.SubprocessError, json.JSONDecodeError):
                     with self.db:
                         self.db.execute("UPDATE effects SET problem='unavailable' WHERE seq=?", (row["seq"],))
@@ -1279,6 +1411,14 @@ class Host(_OwnerCLI):
                     state = self.db.execute("SELECT state FROM effects WHERE seq=?", (row["seq"],)).fetchone()
                     if state[0] != "reserved" and (state[0] != "refused" or read_timeout is not None):
                         break
+
+        if waiting:
+            # Spend only the remaining read budget after receipts and dispatch.
+            deadline = time.monotonic() + sample_budget
+            try:
+                self._sample(waiting, deadline if budget_end is None else min(deadline, budget_end))
+            except BlockingIOError:
+                pass  # Give a concurrent view, update or revocation priority.
 
     def audit(self, after=0, limit=100):
         """Privileged, bounded operator history. Never expose result tickets or account details."""

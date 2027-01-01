@@ -333,7 +333,7 @@ class LocalTeam(unittest.TestCase):
 
     def test_settings_and_unreviewed_program_are_refused_locally(self):
         for change in (dict(minutes=0), dict(minutes=1441), dict(minutes=True), dict(limit=0),
-                       dict(limit=129), dict(limit=False), dict(agent="kimi")):
+                       dict(limit=1025), dict(limit=False), dict(agent="kimi")):
             self.assertRaises(team.Refused, self.prepare, **change)
         program = self.program()
         program.chmod(0o644)

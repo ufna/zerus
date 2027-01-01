@@ -4,7 +4,8 @@ This compares the [five scenarios in the WhiteWh guide][guide] at
 `cefaef467a2131980cadfed8ef52fb7985e4953a` with the code in this kit.
 Rust references below are relative to [the fork's Teams directory][teams]
 at that commit. This is a source comparison. The linked tests exercise
-specific behaviors in isolated fixtures. [Run all five examples](guide.md) on Linux.
+specific behaviors in isolated fixtures. [Run all five examples](guide.md)
+on Linux as smoke tests. They do not prove complete coverage.
 
 The desktop installs one reviewed [provider](whitewh.py). It schedules
 sessions, records their numeric verdicts and owns the plan. The **Test**
@@ -32,6 +33,55 @@ has its own installation, program digest and session assignments. The
 offline editor exchanges definitions with the provider. The provider
 uses the same engine for previews and real runs. It cannot reset a chat
 or execute commands from an imported graph.
+
+## Feature scorecard
+
+The rows follow [the fork's feature list](https://github.com/WhiteWh/zerus/blob/cefaef467a2131980cadfed8ef52fb7985e4953a/docs/teams-guide.md#L174-L193), lines 174–193.
+**Covered** means the named outcome has an executable path in the kit.
+**Partial** names a limitation that affects the workflow. **Different**
+marks a decision that would change the scope or trust model. A fixture
+can establish an invariant without demonstrating a real deployment.
+
+| Fork capability | Coverage | What to verify |
+| --- | --- | --- |
+| Pipelines and stages | Covered | [Plan](test_whitewh.py) and run code, docs, check and none. A positive Test answer is an agent verdict. Only Build can require a measured run. |
+| Stage verdicts | Covered | Check [review notes](findings.md), a correction and the [Lead decision](escalation.md) at the round limit. The task must explicitly allow that decision. |
+| Command and land | Partial | [Installed tools](console.md#use-tools-with-an-installed-team) can check a committed command or move an exact local ref after a full build. Linux only, with a restricted command format and separate Git review. |
+| Add-to-phase and proposals | Partial | [Roster changes](roster.md) and [intake](intake.py) operate within approved slots. A proposal cannot enroll another account. |
+| Plan modes | Covered | [Standard](standard-auto.md) and [Free](operator.md) support drafts and ongoing intake. Use [the quota test](test_quota.py) to exercise more than 31 Code tasks. |
+| Concurrent phases | Partial | [Outputs](outputs.md) and barriers constrain ready work. Auto can release eligible submitted drafts. A pending operator gate can still block unrelated work. |
+| Rebalancing | Partial | [Standby](test_standby.py) and [model checks](models.md) stay inside the approved routes. No arbitrary roster substitution. |
+| Stuck or crashed members | Different | [Activity checks](test_member_status.py) detect a changed member without spending the queue. An ambiguous delivery cannot authorize a writer restart. |
+| Stalled lead | Partial | [Notices](attention.md) cover waiting requests and current member activity. Request age includes pauses. The [phone view](phone-status.md) is a snapshot. |
+| Inbox reminder | Partial | Inspect waiting work and reminder timing in [team operations](roster.md). No guarantee of the fork's automatic backoff during downtime. |
+| Owner questions | Different | [Written questions](findings.md#ask-the-owner) return through the assigned task. Native approval prompts stay with the owner. |
+| Budgets | Covered | [Set a slot budget](budget.md) with one automatic Lead notification and verify the second poll sends no duplicate. |
+| Sub-teams | Partial | [A child plan](subteams.md) has its own Lead and report within the existing roster and budget. |
+| Model servers | Partial | [Reuse an existing session](models.md) with a pinned original identity. The desktop preview owns the endpoint. The team cannot launch a new server-backed session itself. |
+| Test discipline | Partial | Check [selection](selection.md), [isolation and reuse](runner.md), [offload](offload.md) and [policy](auto.md). A standing policy covers explicit attempts on one revision. |
+| Build cache | Partial | [C and C++ units](runner.md#use-ccache-for-header-changes) support ccache with fresh verification. No distributed sccache service. |
+| Build broker | Partial | [Shared inputs](workspace.md) and [per-task branches](branches.md) use reviewed snapshots. Agents do not automatically receive a new worktree per task. |
+| Test isolation | Partial | [Isolation](runner.md#isolation) covers the selected inputs and a bounded runtime. It does not record every user path the fork can monitor. |
+| Missing tools | Partial | [Offer a missing prerequisite](tools.md) for a selected recipe. The operator checks it again after installation. No team-wide automatic installer. |
+| Estimates | Covered | [Compare estimates](designer.md) with elapsed attempts in Profile and history. |
+
+### Installed team acceptance
+
+On Linux, use the [installed path](console.md#use-tools-with-an-installed-team).
+Use four ordinary sessions, two clean linked worktrees and a disposable
+repository with a separate local result ref. Have the authors commit two
+independent changes. Seed an incorrect result in the first. Require a
+specific return, a correction and a fresh review. For a dependent task,
+[share both accepted answers](predecessors.md). Verify the objects in
+Git independently. Text from another agent never authorizes a Git write.
+Assemble a direct child containing both accepted blobs, run a measured
+full build, and approve Land for that one head and expected old ID.
+Compare the final ref, attempts and delivery receipts, then disable.
+
+[The installation tests](test_installed_tools.py) use scripted terminals,
+the real desktop registry and provider process, a compiler and local Git.
+They inject missing replies and contention. They do not launch real
+accounts or drive the graphical interface.
 
 ## Five scenarios
 

@@ -194,13 +194,16 @@ async fn page_commands_and_receipts_are_bound_to_the_attached_operator() {
     let (dir, listener, pin) = endpoint();
     let first = attach(&listener, pin).await;
     let page = json!({"op":"view","provider":"org.one","surface":"page","selection":null});
+    let groups = json!({"op":"groups","provider":"org.one"});
     let token = "1".repeat(32);
     let mut command = json!({"op":"command","provider":"org.one","surface":"page","selection":null,
                             "id":"import","token":token,"value":"notes\n","documentMax":128});
     let outcome = json!({"op":"outcome","provider":"org.one","surface":"page","selection":null,"token":token});
     for invalid in [
         json!({"op":"list"}),
-        json!({"op":"groups","provider":"org.one"}),
+        json!({"op":"groups","provider":"org.other"}),
+        json!({"op":"groups","provider":"org.one","selection":token}),
+        json!({"op":"groups","provider":"org.one","surface":"page"}),
         json!({"op":"view","provider":"org.other","surface":"page","selection":null}),
         json!({"op":"view","provider":"org.one","surface":"tab","selection":token}),
         json!({"op":"view","provider":"org.one","surface":"page","selection":null,"path":"other"}),
@@ -225,6 +228,7 @@ async fn page_commands_and_receipts_are_bound_to_the_attached_operator() {
     let second = attach(&listener, Endpoint::pin(dir.path()).unwrap()).await;
     assert_ne!(first, second);
     assert_eq!(disconnect(&first).await, Err(FAILED));
+    assert_eq!(views(&first, groups.clone()).await, Err(FAILED));
     assert_eq!(views(&first, command.clone()).await, Err(FAILED));
     assert_eq!(views(&second, command.clone()).await, Err(FAILED));
     serve(
@@ -235,6 +239,19 @@ async fn page_commands_and_receipts_are_bound_to_the_attached_operator() {
     )
     .await
     .unwrap();
+    // Polling an attached page must preserve its current command offer.
+    let projection =
+        json!({"generation":uuid::Uuid::new_v4().to_string(),"groups":[],"notices":["Pending"]});
+    let bytes = serde_json::to_vec(&projection).unwrap();
+    let poll = || {
+        serve(
+            &listener,
+            views(&second, groups.clone()),
+            groups.clone(),
+            &bytes,
+        )
+    };
+    assert_eq!(poll().await.unwrap(), projection);
     let expected = json!({"op":"command","provider":"org.one","surface":"page","selection":null,
                           "id":"import","token":token,"document":"notes\n"});
     // A reply lost after a document was sent can only be checked.
@@ -243,6 +260,7 @@ async fn page_commands_and_receipts_are_bound_to_the_attached_operator() {
         Err(FAILED)
     );
     assert_eq!(views(&second, command.clone()).await, Err(FAILED));
+    assert_eq!(poll().await.unwrap(), projection);
     // Another client can finish the original command and leave a newer
     // unresolved request. A refresh must not replace our own receipt.
     let newer = json!({"token":"4".repeat(32),"view":{},
@@ -267,6 +285,7 @@ async fn page_commands_and_receipts_are_bound_to_the_attached_operator() {
     .unwrap();
     assert_eq!(reply, json!({"status":"applied"}));
     disconnect(&second).await.unwrap();
+    assert_eq!(views(&second, groups.clone()).await, Err(FAILED));
     assert_eq!(views(&second, page.clone()).await, Err(FAILED));
     let third = attach(&listener, Endpoint::pin(dir.path()).unwrap()).await;
     assert_eq!(views(&third, outcome.clone()).await, Err(FAILED));

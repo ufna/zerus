@@ -127,6 +127,25 @@ class WorkerTests(unittest.TestCase):
             with self.assertRaises(channel.ProtocolError):
                 self.worker(self.gen, self.fixture, isolate=True)
 
+    def test_activity_is_negotiated_only_for_native_send_receipts(self):
+        body = dict(op="send", id="job", session="a"*32, text="hello")
+        query = dict(op="receipt", request=body)
+        program = self.root / "sample.py"
+        for i, version in enumerate((None, True, 2, 1)):
+            program.write_text(f"""
+API = {{"session.activity": {version!r}}}
+def step(path, call):
+    return call({query!r})
+native_step = step
+""")
+            generation = self.trust(f"demo.sample{i}", program)
+            worker = self.worker(generation, program)
+            with patch.object(self.host, "connect", return_value=lambda request: request):
+                self.assertEqual(worker.step(self.host, []), query)
+                expected = dict(query, activity=1) if type(version) is int and version == 1 else query
+                self.assertEqual(worker.step(self.host, [], native=True), expected)
+            worker.close()
+
     def test_document_event_never_reaches_a_legacy_command_or_a_tab(self):
         program = self.root / "legacy.py"
         program.write_text("""

@@ -71,7 +71,9 @@ outside the worktree root. Keep the spec unchanged, including whitespace.
   both set, a slot can also pin [effort](control.md). A worker in a
   new worktree can name one distinct `task` number (1–64) to label its branch.
 * Set a future Unix expiry within 24 hours and a limit of 1–128 starts
-  and sends combined. Optional `per_hour` may further restrict that limit.
+  and sends combined for the stock program. A [matching generated
+  program](quota.md) supports 129–1,024. Optional `per_hour` may further
+  restrict that limit.
 
 ## Choose placement
 

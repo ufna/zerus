@@ -101,7 +101,8 @@ def _item(db, ticket):
     if references:
         item["objectCount"] = len(references)
         if receipt and receipt.get("objects"):
-            item["reusedObjects"] = sum(ref is not None for ref in references)
+            item["reusedObjects"] = (sum(receipt["ccacheHits"]) if "ccacheHits" in receipt else
+                                     sum(ref is not None for ref in references))
     if receipt is not None:
         item.update(verdict=receipt["verdict"], measuredAt=_integer(receipt["measuredAt"], 1, 253402300799))
         timing = receipt.get("offload", receipt)

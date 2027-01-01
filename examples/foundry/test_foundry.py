@@ -316,6 +316,49 @@ class FoundryTests(unittest.TestCase):
         receipt["result"] = result
         self.assertEqual(self.step()["total"], 24)
 
+    def test_activity_is_a_fresh_pending_send_hint_only(self):
+        self.assertEqual(foundry.API["session.activity"], 1)
+        self.start_crew()
+        receipt = self.port.receipts["seed"]
+        result = receipt.pop("result")
+        waiting = self.step()
+        original = foundry.view(self.path, PAGE)
+        sample = dict(state="idle", since=1, sampled=1000)
+        with patch.object(foundry.time, "time", return_value=1120) as clock:
+            for state, hint in (("idle", "Session idle"), ("working", "Session working"),
+                                ("needs_attention", "Needs attention"), ("unreadable", "Activity unavailable"),
+                                ("exited", "Session exited")):
+                receipt["activity"] = dict(sample, state=state)
+                self.assertEqual(self.step(), waiting)
+                self.assertEqual(self.port.calls, ["receipt"])
+                view = foundry.view(self.path, PAGE)
+                self.assertEqual(view["rows"][1], {"label": "Pending", "value": "seed  /  " + hint})
+                self.assertEqual(view["actions"], original["actions"])
+                self.assertEqual(len(view["rows"]), 12)
+            # A stopped operator cannot keep the last observation on screen indefinitely.
+            clock.return_value = 1121
+            self.assertEqual(foundry.view(self.path, PAGE), original)
+            clock.return_value = 1120
+            for invalid in (None, {}, "idle", dict(sample, state=[]), dict(sample, state="done"),
+                            dict(sample, since=True), dict(sample, sampled=1000.0), dict(sample, since=1001),
+                            dict(sample, sampled=999), dict(sample, sampled=1121), dict(sample, message="private")):
+                receipt["activity"] = invalid
+                self.assertEqual(self.step(), waiting)
+                self.assertEqual(foundry.view(self.path, PAGE), original)
+            receipt["activity"] = sample
+            self.assertEqual(self.step(), waiting)
+            del receipt["activity"]
+            self.assertEqual(self.step(), waiting)
+            self.assertEqual(foundry.view(self.path, PAGE), original)
+            receipt.update(status="unknown", activity=sample)
+            self.assertEqual(self.step(), waiting)
+            self.assertEqual(foundry.view(self.path, PAGE), original)
+            receipt.update(status="confirmed", result=result)
+            self.assertEqual(self.step()["total"], 24)
+            self.assertNotIn("Session idle", str(foundry.view(self.path, PAGE)))
+            self.assertEqual(self.step()["pending"], "make-1-1")
+            self.assertNotIn("Session idle", str(foundry.view(self.path, PAGE)))
+
     def test_title_upgrade_settles_pending_lead_start(self):
         self.begin()
         self.assertEqual(self.step()["pending"], "start-1")

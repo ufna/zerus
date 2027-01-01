@@ -129,6 +129,11 @@ alone never grants a worker edit. A stale offer requires a fresh view.
 
 ## Recovery
 
+While a delivered message awaits a result, **Pending** can show the
+operator's latest session activity. The hint disappears on refresh once
+the observation is over two minutes old. An idle or exited session leaves
+the request pending until the operator supplies its outcome.
+
 Foundry commits each request to SQLite before submission. For a pending
 result, check the operator audit. A missing reserved receipt, refusal or
 unexpected calculation stops the batch as `blocked` with a reason. No timeout

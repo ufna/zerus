@@ -1,4 +1,96 @@
-# Connect a source team to Zerus
+# Run tools on a WhiteWh team
+
+## Use tools with an installed team
+
+For a Linux team in **Local providers**, keep that installation and the
+matching maintainer kit. This path supports the default `whitewh.teams`
+ID. Named installations and macOS can still use the manual evidence
+pipeline. The kit runs with your own OS rights. Use it only from a trusted
+source outside projects and agent folders. The attachment enables gate
+selection. Each actual build, command or Git change has a separate review.
+The desktop stays in charge of sessions. Do not start a second scheduler.
+
+Run the following from the kit root. Set `PROGRAM` to the reviewed SHA-256
+of the exact installed file. The example uses the standard Linux data
+directory. A different application ID has its own directory.
+
+```bash
+REGISTRY="${XDG_DATA_HOME:-$HOME/.local/share}/dev.zerus.next/local-providers-v1"
+installed_tool() {
+  python3 -IB examples/whitewh/console.py installed "$@" \
+    --registry "$REGISTRY" --program "$PROGRAM"
+}
+installed_tool attach
+```
+
+Check the installation, generation, program and expiry against your team.
+Only after reviewing them, use the outer `scopeSha256` as `APPROVAL` and
+run `installed_tool attach --expect "$APPROVAL"`. This attaches once.
+The team survives a console restart. If the reply is lost, repeat this
+same reviewed attachment. An interrupted attempt is resolved first. Only
+a proven refusal permits another attempt. Reinstallation changes the pin.
+
+Approve the phase in Zerus. In **Workflow → Waiting for you**, find the
+stage, task number and attempt. The tool resolves the private ticket.
+For the current stage only, preview one of the following proposals with
+absolute paths and the full Git commit ID.
+
+```bash
+installed_tool build --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE"
+installed_tool command --repo "$REPO" --head "$HEAD_ID" --policy "$CHECK"
+installed_tool land --repo "$REPO" --head "$HEAD_ID" --branch refs/heads/integration
+```
+
+Read the [recipe](runner.md) or [command policy](command-stage.md) before
+accepting. Check task and attempt, commit, file digests, suites and time
+limit. For [Land](publication.md), check the exact local branch and old
+object ID. Add `--policy "$CHECK"` for a pre-update check. Only a fresh
+full Build can qualify. Repeat that one command with `--expect` and its
+own reviewed `scopeSha256`. A changed proposal needs new review. The
+operator never pushes or approves a different head.
+
+### Recover a tool result
+
+After an interruption, check the exact attempt first. Substitute
+`command` or `land` for `build` as needed.
+
+```bash
+installed_tool status --stage build --task 3 --attempt 1
+installed_tool recover --stage build --task 3 --attempt 1
+```
+
+Status is read only. Recovery previews a decision. Add `--expect` with
+its reviewed digest to apply it. Recovery never re-runs project code and
+never repeats a Git write. It can submit a durable measurement that has
+no earlier notification, look up an admitted notification, or report a
+confirmed or cancelled local update. A Build notification with an
+`unknown` outcome permits only lookup. If the guest proves that it never
+committed the notification, status becomes `refused`. A fresh review
+can send the identical saved measurement under a new ID, up to four
+notification attempts in total. The measurement itself is never repeated.
+
+If there is no measurement, or the result should be discarded, open
+**Workflow → Waiting for you → Hold task and discard build result**.
+Check the task and attempt, then type `hold`. This closes the Build
+without credit. A running process might still finish, but the closed
+attempt cannot accept its late result. Inspect the work before authorizing
+a new attempt. Resolve any unknown notification first.
+
+An unknown Git outcome requires inspecting
+the ref and history. Never retry that update.
+
+For a queued, checking or held update that should not proceed, review
+`installed_tool cancel --stage land --task 3 --attempt 1` and repeat with
+its `--expect` digest. If the branch moved before queueing and Land
+status is `absent`, use the same command to decline the pending
+candidate. Check the commit and Build evidence in the review. If a
+queue entry appears first, check status again and review that entry
+separately. An `unknown` Git outcome cannot be cancelled or retried.
+Cancellation returns the task for correction without changing Git.
+It cannot undo a publication. Disabling the team blocks new decisions and
+can leave local evidence needing manual inspection.
+
+## Use an existing source operator
 
 Open a [Linux source team](control.md) in the running Zerus desktop to
 edit drafts, inspect build history or review an operator decision.
@@ -52,8 +144,10 @@ python3 -IB "$tool" serve "${team[@]}" --panel "$PANEL"
    (`WhiteWh-panel` in the example). Check the folder and confirm the
    connection. Keep the operator directory and the Python file private.
 
-The panel provides two pages. It adds no session tabs, groups or
-background notices. For those features see [Advanced socket mode](#advanced-socket-mode).
+The panel provides two pages, session groups and **Needs attention**
+notices alongside your installed providers. Leaving the page keeps the
+connection open. Choose **Disconnect** to end it. For session tabs from
+this source operator see [Advanced socket mode](#advanced-socket-mode).
 
 * **whitewh.teams** shows the plan, editable drafts and team actions.
   A concurrent page read, including a CLI view, retires an older offer.
@@ -183,8 +277,8 @@ kit commands for working-file overlays, remote builds and checkout batches.
 
 ## Advanced socket mode
 
-Use the startup display socket if you need session groups, member tabs
-or **Needs attention** notices. This mode replaces installed provider
+Use the startup display socket if you need member tabs from this source
+operator. This mode replaces installed provider
 displays for the whole desktop process. Settings still manages the
 separate installations, even when an ID matches. Use one connection
 mode at a time.

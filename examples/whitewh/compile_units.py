@@ -1,4 +1,4 @@
-"""Compile independent C sources under a single reviewed build deadline.
+"""Compile independent C or C++ sources under a single reviewed build deadline.
 
 The runner owns snapshot, gate and cache verification. This module supplies
 only private projections and fixed command arguments to its sandbox callback.
@@ -16,32 +16,34 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import workspace
-    from runner_sandbox import MAX_ARTIFACT
+    from runner_sandbox import CCACHE, MAX_ARTIFACT, MAX_OBJECT, UNIT_COMPILERS, UNIT_CXX
     from source_archive import ReviewError, _read, _require, _sha, canonical
 finally:
     sys.path.pop(0)
 
 
-MAX_OBJECT = 2 << 20
 MAX_INPUT = 16 << 20
 
 
 def validate(step):
     """No flags, response files, generated inputs or arbitrary compiler drivers."""
     _require(type(step) is dict and set(step) - {"sha256"} == {"argv", "output", "seconds", "memoryMiB", "units"}
-             and step["argv"] in (["/usr/bin/cc"], ["/usr/bin/gcc"])
+             and type(step["argv"]) is list and len(step["argv"]) == 1 and step["argv"][0] in UNIT_COMPILERS
              and isinstance(step["output"], str) and re.fullmatch("[a-z][a-z0-9_.-]{0,47}", step["output"])
              and step["output"] != "home" and type(step["seconds"]) is int and 1 <= step["seconds"] <= 300
              and type(step["memoryMiB"]) is int and 64 <= step["memoryMiB"] <= 2048, "invalid_units")
     _require(isinstance(step.get("sha256"), str) and re.fullmatch("[0-9a-f]{64}", step["sha256"]),
              "output_pin_required")
     spec = step["units"]
-    _require(type(spec) is dict and set(spec) == {"sources", "headers", "cacheSeconds"}
+    _require(type(spec) is dict and set(spec) - {"backend"} == {"sources", "headers", "cacheSeconds"}
+             and ("backend" not in spec or spec["backend"] == "ccache")
              and type(spec["cacheSeconds"]) is int and 1 <= spec["cacheSeconds"] <= 86400
              and type(spec["sources"]) is list and 2 <= len(spec["sources"]) <= 8
              and type(spec["headers"]) is list and len(spec["headers"]) <= 64, "invalid_units")
     names = []
-    for key, suffix in (("sources", ".c"), ("headers", ".h")):
+    cxx = step["argv"][0] in UNIT_CXX
+    for key, suffix in (("sources", (".cc", ".cpp", ".cxx") if cxx else ".c"),
+                        ("headers", (".h", ".hh", ".hpp", ".hxx") if cxx else ".h")):
         for name in spec[key]:
             _require(isinstance(name, str) and name.endswith(suffix) and len(name) <= 256
                      and name.count("/") < 32
@@ -55,10 +57,11 @@ def validate(step):
 def _compile(step, index):
     name = step["units"]["sources"][index]
     output = f"unit{index}.o"
-    return [*step["argv"], "-I/src", "-c", "/src/" + name, "-o", "/tmp/" + output], output
+    prefix = [CCACHE] if step["units"].get("backend") == "ccache" else []
+    return [*prefix, *step["argv"], "-I/src", "-c", "/src/" + name, "-o", "/tmp/" + output], output
 
 
-def identifiers(step, entries):
+def identifiers(step, entries, *, candidates=False):
     """Hash the complete visible namespace of each compiler invocation."""
     validate(step)
     spec = step["units"]
@@ -76,6 +79,11 @@ def identifiers(step, entries):
     _require(pins.keys() == names and len({len(v[2]) for v in pins.values()}) == 1, "invalid_unit_entry")
     _require(size <= MAX_INPUT, "unit_input_limit")
     headers = [pins[name] for name in spec["headers"]]
+    if candidates:
+        # Candidates require the same source and header namespace. Only the
+        # live preprocessor can determine if changed headers permit a hit.
+        _require(spec.get("backend") == "ccache", "invalid_units")
+        headers = [pin[:2] for pin in headers]
     return [_sha(canonical(["whitewh.c-unit/1", spec, i, _compile(step, i)[0], pins[name], headers]))
             for i, name in enumerate(spec["sources"])]
 
@@ -116,7 +124,7 @@ def _pin(path):
     return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_ctime_ns
 
 
-def _invoke(step, files, argv, output, deadline, invoke):
+def _invoke(step, files, argv, output, deadline, invoke, seed):
     # Build every view from scratch. Never mount the repository, sibling
     # units, mutable cache or source tree in the linker.
     with tempfile.TemporaryDirectory(prefix="whitewh-unit-", dir="/tmp") as scratch:
@@ -137,6 +145,8 @@ def _invoke(step, files, argv, output, deadline, invoke):
             os.utime(directory, (1, 1))
             pins[directory] = _pin(directory)
         partial = dict(argv=argv, output=output, seconds=step["seconds"], memoryMiB=step["memoryMiB"])
+        if argv[0] == CCACHE:
+            partial["ccache"] = seed
         if time.monotonic() >= deadline:
             return dict(state="timeout"), b""
         result, raw = invoke(folder, partial, deadline)
@@ -159,18 +169,18 @@ def build(step, tree, cached, invoke):
     shared = {name: data[name] for name in headers}
     objects, links = {}, {}
 
-    def run(files, argv, output, limit):
-        result, raw = _invoke(step, files, argv, output, deadline, invoke)
+    def run(files, argv, output, limit, seed=b""):
+        result, raw = _invoke(step, files, argv, output, deadline, invoke, seed)
         if result["state"] == "passed" and not (type(raw) is bytes and 0 < len(raw) <= limit):
             result = dict(result, state="invalid_artifact")
         return dict(result, durationMs=int(1000 * (time.monotonic() - started))), raw
 
     for i, name in enumerate(sources):
         argv, output = _compile(step, i)
-        if i in cached:
+        if i in cached and argv[0] != CCACHE:
             raw = cached[i]
         else:
-            result, raw = run({name: data[name], **shared}, argv, output, MAX_OBJECT)
+            result, raw = run({name: data[name], **shared}, argv, output, MAX_OBJECT, cached.get(i, b""))
             if result["state"] != "passed":
                 return result, b"", {}
         objects[i] = raw

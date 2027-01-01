@@ -96,6 +96,11 @@ The visible board and member tabs follow progress automatically. Finish
 editing and move focus out of the form to resume updates. If a command
 has become stale, save any unsent text before choosing **Refresh**.
 
+While a delivered assignment or review awaits a result, its task row can
+show the operator's last observation of that session. Workroom hides
+observations over two minutes old on refresh. Even if a session is idle
+or has exited, the assignment keeps waiting for its own receipt.
+
 ## Manage work
 
 | Action | Behavior |

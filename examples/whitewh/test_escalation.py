@@ -32,6 +32,47 @@ class Escalation(unittest.TestCase):
     def letters(self):
         return json.loads(self.sql("SELECT data FROM team")[0][0]).get("inbox", [])
 
+    def test_explicit_decision_does_not_replace_later_checks(self):
+        self.plan("code", "1 decide")
+        self.owner.votes["consult-0-1"] = 8
+        self.assertEqual(self.app.state("done")["completed"], 1)
+        self.assertEqual(self.sql("SELECT id,state FROM stage_run WHERE kind NOT IN ('start','work') "
+                                  "ORDER BY rowid"), [("review-1-1", "failed"), ("consult-0-1", "confirmed"),
+                                                      ("test-1-1", "passed"), ("lead-1-1", "passed")])
+        self.assertEqual(self.sql("PRAGMA user_version"), [(2201,)])
+        self.assertEqual(self.letters()[0]["choice"], "Accept returned stage")
+
+    def test_direct_docs_acceptance_requires_explicit_delegation(self):
+        self.plan(limit="1 lead")
+        self.owner.votes["consult-0-1"] = 8
+        self.assertEqual(self.app.state("blocked")["held"], [1])
+        self.new_team()
+        self.plan(limit="1 decide")
+        self.owner.votes["consult-0-1"] = 8
+        self.owner.after = "consult-0-1"
+        with self.assertRaises(base.LostReply):
+            self.app.state("done")
+        self.assertEqual(self.app.state("done")["completed"], 1)
+        self.assertEqual(self.sql("SELECT state FROM attempt"), [("accepted",)])
+        self.assertEqual(len(self.letters()), 1)
+
+    def test_no_decision_permission_for_a_measured_release(self):
+        self.click("add", "Ship it")
+        self.click("open", "1")
+        self.click("pipeline", "release")
+        self.click("settings")
+        self.click("rounds", "1 decide", status="refused")
+
+    def test_pause_fences_even_a_late_accept(self):
+        self.plan(limit="1 decide")
+        self.owner.hold.add("consult-0-1")
+        self.app.until(lambda r: "consult-0-1" in r["pending"])
+        self.click("pause")
+        self.click("resume")
+        self.owner.replies["consult-0-1"]["result"] = 8
+        self.assertEqual(self.app.state("blocked")["held"], [1])
+        self.assertEqual(self.letters()[0]["state"], "deferred")
+
     def test_explicit_option_and_ordinary_limit_restore_owner_hold(self):
         c = self.click
         c("add", "Revise checks")
