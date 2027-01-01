@@ -2,12 +2,13 @@
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { disconnectConsole } from "../../extensions/providerConsole";
 import { ProviderConsole } from "./ProviderConsole";
 import { ProviderSurface } from "./ProviderSurface";
 import { retireProvider } from "./provider";
 
 const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/core", async original => ({ ...await original<object>(), invoke }));
 const connect = "provider_console_connect", display = "provider_console_views", close = "provider_console_disconnect";
 const choose = "Connect local console…";
 const provider = "cedar.notes", second = "maple.forecast";
@@ -50,6 +51,7 @@ function mount(installed = false) {
 beforeEach(() => { invoke.mockResolvedValue(undefined); });
 afterEach(() => {
   for (const stop of cleanup) stop();
+  disconnectConsole();
   retireProvider(provider);
   invoke.mockReset();
 });
@@ -69,6 +71,7 @@ it("keeps installed and console receipts separate even for identical provider ID
   expect(button(root, "Mark")?.disabled).toBe(false);
   expect(button(installed.root, "Mark")?.disabled).toBe(true);
   await click(installed.root, "Check outcome");
+  await click(root, "Disconnect");
   stop();
   expect(invoke.mock.calls).toEqual([
     ["provider_views", { request: read }], ["provider_views", { request: mark }],
@@ -127,6 +130,7 @@ it("does not give a new connection a late receipt from the preceding panel", asy
   await click(prior.root, choose);
   await click(prior.root, "Mark");
   prior.stop();
+  disconnectConsole();
   const { root, stop } = mount();
   await click(root, choose);
   release();

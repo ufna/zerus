@@ -278,7 +278,7 @@ def template(history, pins, owners, order):
     return deepcopy(sheet)
 
 
-def assemble(history, owners, order, choices):
+def assemble(history, owners, order, choices, *, operations=whitewh.EFFECTS):
     """Turn a complete, source-bound decision sheet into a data-only Standard plan."""
     expected = template(history, choices["pins"], owners, order)
     source.exact(choices, " ".join(expected))
@@ -325,7 +325,7 @@ def assemble(history, owners, order, choices):
     plan = dict(format="whitewh.team/1", name=choices["name"], goal=choices["goal"],
                 members=members, phases=list(groups.values()))
     estimate = whitewh.validate_plan(plan)
-    c.require(estimate["operations"] <= estimate["limit"], "over_budget")
+    c.require(estimate["operations"] <= operations, "over_budget")
     for item, row in zip(rows, pending.values()):
         prior = {choices["workers"][name] for name in authors(row["lineage"])}
         for kind in whitewh.CATALOG[item["pipeline"]]:
@@ -335,10 +335,11 @@ def assemble(history, owners, order, choices):
     return plan
 
 
-def validate(history, continuation):
+def validate(history, continuation, *, operations=whitewh.EFFECTS):
     """The source operator reconstructs the plan even for a hand-edited program."""
     source.exact(continuation, "owners order decisions plan")
-    plan = assemble(history, continuation["owners"], continuation["order"], continuation["decisions"])
+    plan = assemble(history, continuation["owners"], continuation["order"], continuation["decisions"],
+                    operations=operations)
     c.require(same(plan, continuation["plan"]), "changed_plan")
 
 
@@ -350,7 +351,7 @@ def capture(before, after, team):
     return snapshot["data"], pins, snapshot["owners"], snapshot["order"]
 
 
-def prepare(captured, choices, *, findings=False):
+def prepare(captured, choices, *, findings=False, operations=whitewh.EFFECTS):
     # configure also uses validate() to recognize an installation without
     # access to the backups. Import it only in the program generator.
     if __package__:
@@ -363,12 +364,13 @@ def prepare(captured, choices, *, findings=False):
             sys.path.pop(0)
     history, pins, owners, order = captured
     c.require(same(choices["pins"], pins), "changed_source")
-    plan = assemble(history, owners, order, choices)
+    c.require(type(operations) is int and whitewh.EFFECTS <= operations <= whitewh.MAX_EFFECTS, "invalid_budget")
+    plan = assemble(history, owners, order, choices, operations=operations)
     transfer = dict(history, continuation=dict(owners=owners, order=order, decisions=choices, plan=plan))
-    program = configure.render(len(plan["members"]), transfer, findings=findings)
+    program = configure.render(len(plan["members"]), transfer, findings=findings, operations=operations)
     c.require(configure.recognized(program), "unrecognized_program")
     return dict(sha256=hashlib.sha256(program).hexdigest(), bytes=len(program),
-                slots=len(plan["members"]), onePass=whitewh.validate_plan(plan), history=transfer,
+                slots=len(plan["members"]), onePass=dict(whitewh.validate_plan(plan), limit=operations), history=transfer,
                 **({"resultTextBytes": 384} if findings else {})), program
 
 
@@ -419,6 +421,8 @@ def main(argv=None):
     parser.add_argument("--expect")
     parser.add_argument("--findings", action="store_true",
                         help="Review and permit short text on new result tickets")
+    parser.add_argument("--operations", type=int, default=whitewh.EFFECTS,
+                        help="Set a source operation limit of 128–1024 for the new installation")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -431,7 +435,7 @@ def main(argv=None):
             c.require(len(c.encode(result)) <= LIMIT, "template_too_large")
         else:
             choices = source.parse(private(args.decisions).decode("utf-8"))
-            result, program = prepare(captured, choices, findings=args.findings)
+            result, program = prepare(captured, choices, findings=args.findings, operations=args.operations)
             if final:
                 c.require(args.expect == result["sha256"], "changed_review")
                 if args.mode == "write":

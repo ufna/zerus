@@ -1,6 +1,6 @@
 import { clearProviderFocus, focusedProvider, mountProviderGroups } from "./providerSessionGroups";
 import { invoke } from "@tauri-apps/api/core";
-import { createEffect, createSignal, lazy, on, onMount } from "solid-js";
+import { createEffect, createSignal, lazy, on, onCleanup, onMount } from "solid-js";
 import { inTauri } from "../bridge";
 import { tr, trNoop } from "../i18n";
 import { detailTab, page, selected, setDetailTab, setPage, subagentOpen } from "../store/ui";
@@ -9,12 +9,13 @@ export { providerNames, validProviderId } from "../ui/providers/provider";
 import type { Session } from "../ui/sessions/types";
 import { extensionsPaused } from "./diagnostics";
 import type { InstalledProvider } from "./localProviders";
+import { consolePanel, disconnectConsole } from "./providerConsole";
 
 const [names, setNames] = createSignal<string[]>([]);
 const [installed, setInstalled] = createSignal<InstalledProvider[]>();
 export const localProviders = () => extensionsPaused() ? [] : installed()?.map(p => p.id) ?? names();
 export const activeProvider = (id: string) => installed()?.find(item => item.id === id);
-const visible = () => localProviders().length > 0;
+const visible = () => localProviders().length > 0 || !!consolePanel();
 let probed = false;
 
 async function discover() {
@@ -66,13 +67,13 @@ export function openInstalledProvider(item: InstalledProvider) {
 export function initialProvider() {
   const wanted = opening;
   opening = undefined;
-  return wanted && activeProvider(wanted.id) === wanted ? wanted.id : localProviders()[0];
+  return wanted && activeProvider(wanted.id) === wanted ? wanted.id : consolePanel()?.page().key ?? localProviders()[0];
 }
 
 // Local comparison only. The IPC selection comes from an exact operator
 // binding or a fresh random handle. Never send these fields to the guest.
 export function providerSelection(row?: Session) {
-  if (visible() && row && !row.archiveId && row.state !== "archived" && row.conversationId && row.runId && !subagentOpen())
+  if (localProviders().length && row && !row.archiveId && row.state !== "archived" && row.conversationId && row.runId && !subagentOpen())
     return JSON.stringify([row.computer, row.key, row.sessionId, row.conversationId, row.runId]);
 }
 
@@ -91,6 +92,8 @@ export const providerWorkspace = {
     screen: lazy(() => import("../ui/providers/ProviderScreen").then(m => ({ default: m.ProviderTab }))),
   }],
   mount() {
+    onCleanup(() => disconnectConsole());
+    createEffect(() => { if (extensionsPaused()) disconnectConsole(); });
     mountProviderGroups(
       () => localProviders().filter(id => !installed() || activeProvider(id)?.session?.phase === "active"),
       id => activeProvider(id)?.generation,
@@ -101,9 +104,8 @@ export const providerWorkspace = {
     }, { defer: true }));
     createEffect(() => {
       if (page() !== route) opening = undefined;
-      if (visible()) return;
-      if (page() === route) setPage("sessions");
-      if (detailTab() === route) setDetailTab("activity");
+      if (!visible() && page() === route) setPage("sessions");
+      if (!localProviders().length && detailTab() === route) setDetailTab("activity");
     });
   },
 } as const;

@@ -24,6 +24,20 @@ else:
     sys.path.pop(0)
 
 PLAN_LIMIT = whitewh.PLAN_BYTES
+DEFAULT_OPERATIONS = whitewh.EFFECTS
+MAX_OPERATIONS = whitewh.MAX_EFFECTS
+
+
+def operation_limit(program):
+    """Read the fixed source ceiling without loading an external Python program."""
+    marker = re.search(rb"^SOURCE_LIMIT = (None|[1-9][0-9]{2,3})$", program, re.M)
+    if not marker:
+        raise ValueError("Missing WhiteWh operation limit")
+    if marker[1] == b"None":
+        return DEFAULT_OPERATIONS
+    limit = int(marker[1])
+    check(DEFAULT_OPERATIONS < limit <= MAX_OPERATIONS, "Invalid WhiteWh operation limit")
+    return limit
 
 
 def check(ok, reason="Invalid installation configuration"):
@@ -31,13 +45,13 @@ def check(ok, reason="Invalid installation configuration"):
         raise ValueError(reason)
 
 
-def validate_transfer(data):
+def validate_transfer(data, *, operations=DEFAULT_OPERATIONS):
     check(type(data) is dict)
     history = dict(data)
     if "continuation" in history:
         continuation = history.pop("continuation")
         validate(history)
-        resume.validate(history, continuation)
+        resume.validate(history, continuation, operations=operations)
         return
     seed = history.pop("cutover", None)
     validate(history)
@@ -91,12 +105,18 @@ def validate_transfer(data):
             remap[key] = len(remap) + 1
 
 
-def render(count, transfer=None, *, plan=None, findings=False):
+def render(count, transfer=None, *, plan=None, findings=False, operations=DEFAULT_OPERATIONS):
     check(type(count) is int and 3 <= count <= 16)
+    check(type(operations) is int and DEFAULT_OPERATIONS <= operations <= MAX_OPERATIONS,
+          "Use a source operation limit from 128 to 1024")
     if plan is not None:
         whitewh.validate_plan(plan)
         check(transfer is None and len(plan["members"]) == count)
     source = BASE.read_bytes()
+    if operations > DEFAULT_OPERATIONS:
+        marker = b"\nSOURCE_LIMIT = None\n"
+        check(source.count(marker) == 1, "Missing source limit support")
+        source = source.replace(marker, f"\nSOURCE_LIMIT = {operations}\n".encode())
     previous = whitewh.resumed_plan(transfer)
     if previous is not None:
         check(len(previous["members"]) == count)
@@ -143,7 +163,8 @@ def checkpoint_team(db, source, *, minimum=1):
           "Different WhiteWh result contract")
     item = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
     count = int(re.search(rb'"targets":"([0-9]+)"', source[:256])[1])
-    check(len(item["roles"]) == count and item.get("previous_team") == source_pin(source),
+    check(item.get("operation_limit", DEFAULT_OPERATIONS) == operation_limit(source)
+          and len(item["roles"]) == count and item.get("previous_team") == source_pin(source),
           "Different WhiteWh installation")
     return item
 
@@ -156,16 +177,18 @@ def recognized(source):
         count = re.search(rb'"targets":"([0-9]{1,2})"', source[:256])
         if not count:
             return False
+        operations = operation_limit(source)
         transfer = _literal(source, b"TRANSFER")
         if transfer is not None:
-            validate_transfer(transfer)
+            validate_transfer(transfer, operations=operations)
         findings = b'"resultTextBytes":"384"' in source.partition(b"\n")[0]
-        return source == render(int(count[1]), transfer, plan=_literal(source, b"PLAN"), findings=findings)
+        return source == render(int(count[1]), transfer, plan=_literal(source, b"PLAN"), findings=findings,
+                                operations=operations)
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return False
 
 
-def prepare(count, path, team, *, before=None, cutover=None, findings=False):
+def prepare(count, path, team, *, before=None, cutover=None, findings=False, operations=DEFAULT_OPERATIONS):
     check((path is None and team is None) or (path and team), "Specify both --snapshot and --team")
     check((before is None and cutover is None) or (before and path and cutover),
           "Use --before and --cutover with --snapshot")
@@ -173,17 +196,20 @@ def prepare(count, path, team, *, before=None, cutover=None, findings=False):
     if before:
         history, scope, commands = continuity.seed(before, path, team, cutover)
         transfer = dict(history, cutover=dict(scope=scope, commands=commands))
-        validate_transfer(transfer)
+        validate_transfer(transfer, operations=operations)
     elif path:
         transfer = read_snapshot(path, team)
-    program = render(count, transfer, findings=findings)
+    program = render(count, transfer, findings=findings, operations=operations)
     review = dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),
                   history=transfer)
+    if operations > DEFAULT_OPERATIONS:
+        review["operationLimit"] = operations
     return review, program
 
 
 def desktop_variant(program, key):
     """Give one generated desktop package its own registry entry. Never accept a key from the plan."""
+    check(operation_limit(program) == DEFAULT_OPERATIONS, "Larger grants require a source operator")
     check(type(key) is str and re.fullmatch(r"[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?", key),
           "Use 1–24 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.")
     header, separator, body = program.partition(b"\n")
@@ -195,7 +221,7 @@ def desktop_variant(program, key):
     return result
 
 
-def prepare_plan(path, *, findings=False, desktop_key=None):
+def prepare_plan(path, *, findings=False, desktop_key=None, operations=DEFAULT_OPERATIONS):
     """Accept inert UTF-8 data from a person or agent. Never execute plan input."""
     with open(path, "rb", opener=lambda name, flags: os.open(
             name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as src:
@@ -206,7 +232,7 @@ def prepare_plan(path, *, findings=False, desktop_key=None):
         after = path.lstat()
         check(len(raw) == before.st_size and os.path.samestat(before, after)
               and before.st_ctime_ns == after.st_ctime_ns, "Plan changed while reading")
-    review, program = plan_bytes(raw, findings=findings)
+    review, program = plan_bytes(raw, findings=findings, operations=operations)
     if desktop_key is not None:
         program = desktop_variant(program, desktop_key)
         review.update(desktopPackage="whitewh.teams-" + desktop_key, bytes=len(program),
@@ -214,11 +240,12 @@ def prepare_plan(path, *, findings=False, desktop_key=None):
     return review, program
 
 
-def plan_bytes(raw, *, findings=False):
+def plan_bytes(raw, *, findings=False, operations=DEFAULT_OPERATIONS):
     """Validate the exact bytes captured by either the CLI or planning operator."""
     plan, estimate = whitewh.parse_plan(raw)
     count = len(plan["members"])
-    program = render(count, plan=plan, findings=findings)
+    program = render(count, plan=plan, findings=findings, operations=operations)
+    estimate["limit"] = operations
     return dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),
                 plan=plan, onePass=estimate, overBudget=estimate["operations"] > estimate["limit"]), program
 
@@ -236,17 +263,20 @@ def main():
     parser.add_argument("--findings", action="store_true",
                         help="Accept up to 384 bytes of check feedback per reply.")
     parser.add_argument("--desktop-key", help="Create a separately installed desktop team from --plan.")
+    parser.add_argument("--operations", type=int, default=DEFAULT_OPERATIONS,
+                        help="Set a source operator ceiling of 128–1024. The owner must grant it separately.")
     parser.add_argument("--expect", help="Reviewed sha256, required when writing a new file")
     args = parser.parse_args()
     try:
         if args.plan is not None:
             check(all(arg is None for arg in (args.snapshot, args.team, args.before, args.cutover)),
                   "A new plan cannot include a transfer")
-            review, program = prepare_plan(args.plan, findings=args.findings, desktop_key=args.desktop_key)
+            review, program = prepare_plan(args.plan, findings=args.findings, desktop_key=args.desktop_key,
+                                           operations=args.operations)
         else:
             check(args.desktop_key is None, "--desktop-key requires --plan")
             review, program = prepare(args.slots, args.snapshot, args.team, before=args.before, cutover=args.cutover,
-                                      findings=args.findings)
+                                      findings=args.findings, operations=args.operations)
         if args.findings:
             review["resultTextBytes"] = 384
         if args.output is None:

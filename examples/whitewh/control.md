@@ -93,7 +93,9 @@ project UUID when applicable. The `0` expiry intentionally refuses installation.
 * For a remote machine add its trusted SSH `alias` beside `machine`.
   Verify the alias, host key, owner ID and installed CLI independently.
   The operator uses the [SDK routes](../../docs/provider-sessions.md#one-operator-decision).
-* Expiry is within 24 hours. `limit` is 1–128 starts and sends combined.
+* Expiry is within 24 hours. `limit` is 1–128 starts and sends combined
+  for the stock program. For 129–1,024 use a [matching generated
+  program](quota.md) and review that exact limit.
   An attachment counts as a start. Optional `per_hour` limits each owner
   to 1 through `limit` operations per rolling hour. Plan for retries and
   checks. The provider's displayed capacity is independent of this grant.

@@ -1,0 +1,340 @@
+"""One desktop schedule, isolated provider and real local gate tools. Synthetic agent inputs."""
+import json
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import console
+import console_gate
+import control
+import integration
+import runner
+import test_guide
+import test_landing_check
+
+from scripts.extensions.provider_lab import channel
+
+manager = console_gate.session_desktop
+
+
+@test_guide.isolated
+class InstalledTools(unittest.TestCase):
+    def setUp(self):
+        suite = self.fixture = test_guide.Builds()
+        self.addCleanup(suite.doCleanups)
+        suite.setUp()
+        case = self.case = suite.case
+        self.repo = suite.area("candidate-release")
+        self.registry = case.root / "private-registry"
+        self.name = control.PAGE["provider"]
+        self.program = control.BASE.read_text()
+        self.install()
+        self.inputs = ["--registry", str(self.registry), "--program", self.row["digest"]]
+
+    def dispatch(self, op, **args):
+        return manager.dispatch(self.registry, dict(op=op, **args), cli=self.case.scope["cli"])
+
+    def install(self):
+        item, = self.dispatch("add", source=self.program)["providers"]
+        info = self.repo.stat()
+        targets = [dict(computer="", folder=str(self.repo), agent="codex", inode=str(info.st_ino),
+                        device=str(info.st_dev), selected={k: origin[k] for k in manager._SESSION_FIELDS})
+                   for origin in self.case.origins.values()]
+        with patch.object(manager, "_local", return_value=self.case.machine), \
+                patch.object(manager._OwnerCLI, "_run", self.case.owner):
+            self.row, = self.dispatch("enable", id=self.name, digest=item["digest"],
+                                      generation=item["generation"], scope=dict(targets=targets))["providers"]
+        self.assertEqual(self.row["session"]["phase"], "active")
+
+    def click(self, key, value=None, *, status="applied"):
+        item = self.dispatch("display", request=dict(control.PAGE, op="view"))
+        cmd = dict(control.PAGE, op="command", token=item["token"], id=key)
+        if value is not None:
+            cmd.update(value=value)
+        reply = self.dispatch("display", request=cmd)
+        self.assertEqual(reply["status"], status, (key, reply, item["view"]["rows"][:2]))
+
+    def tick(self):
+        return self.dispatch("tick", id=self.name, generation=self.row["generation"])
+
+    def run_until(self, kind):
+        for _ in range(32):
+            self.tick()
+            with manager.local_tool(self.registry, self.name, self.row["digest"]) as host:
+                with host._lock(), console_gate.attention.snapshot(host.state_dir / "checkpoint") as db:
+                    team = runner.source.checked_team(db, self.program.encode())
+                    if kind and team["gate"] and team["gate"]["kind"] == kind:
+                        return
+                    if not kind and json.loads(db.execute("SELECT data FROM task").fetchone()[0])["state"] == "accepted":
+                        return
+        self.fail("No transition to " + str(kind))
+
+    def tool(self, action, *options, approve=False):
+        args = [action, *self.inputs, *map(str, options)]
+        review = console.installed(args)
+        self.assertEqual(review["status"], "review")
+        self.assertNotIn("ticket", json.dumps(review).lower())
+        if not approve:
+            return review
+        with self.assertRaisesRegex(control.Refused, "changed_proposal"):
+            console.installed(args + ["--expect", "0"*64])
+        result = console.installed(args + ["--expect", review["scopeSha256"]])
+        self.assertEqual(result["status"], "applied", result)
+        return result
+
+    @staticmethod
+    def attempt(stage):
+        return ["--stage", stage, "--task", "1", "--attempt", "1"]
+
+    def status(self, stage):
+        return console.installed(["status", *self.inputs, *self.attempt(stage)])
+
+    def publish(self):
+        f = self.fixture
+        target = "refs/heads/integration"
+        runner.git(f.repo, "branch", "integration", f.base)
+        self.click("designer")
+        self.click("catalog")
+        self.click("publication", "publish")
+        self.click("home")
+        self.click("add", "Verify the committed release")
+        self.click("open", "1")
+        self.click("pipeline", "publish")
+        self.click("home")
+        self.tool("attach", approve=True)
+        self.click("approve")
+        self.run_until("build")
+        return target, ["--repo", self.repo, "--head", f.head]
+
+    def test_existing_installation_runs_to_a_measured_build_then_confirmed_local_update(self):
+        f = self.fixture
+        target, inputs = self.publish()
+        messages = self.case.messages.copy()
+        with patch.object(manager._ToolJournal, "notify", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.tool("build", *inputs, "--recipe", f.recipe, approve=True)
+        saved = self.status("build")["scope"]
+        self.assertEqual(saved["outcome"], "unconfirmed")
+        self.assertTrue(saved["evidenceSha256"])
+        with patch.object(runner, "_measure", side_effect=AssertionError):
+            self.tool("recover", *self.attempt("build"), approve=True)
+        self.assertEqual(self.status("build")["scope"]["evidenceSha256"], saved["evidenceSha256"])
+        self.assertEqual(self.status("build")["status"], "applied")
+        self.assertEqual(integration.tracked(self.repo, target), f.base)
+        self.assertEqual(self.case.messages, messages)
+        self.run_until("land")
+        with self.assertRaisesRegex(control.Refused, "different_gate"):
+            self.tool("build", *inputs, "--recipe", f.recipe)
+        self.assertEqual(integration.tracked(self.repo, target), f.base)
+        with patch.object(manager._ToolJournal, "notify", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.tool("land", *inputs, "--branch", target, approve=True)
+        self.assertEqual(self.status("land")["status"], "confirmed")
+        self.assertEqual(integration.tracked(self.repo, target), f.head)
+        with patch.object(integration, "advance", side_effect=AssertionError):
+            self.tool("recover", *self.attempt("land"), approve=True)
+        self.assertEqual(integration.tracked(self.repo, target), f.head)
+        self.run_until(None)
+        self.assertEqual(len(self.case.keys), 1)
+        self.assertEqual(len(self.case.messages), len(set(self.case.messages)))
+        self.assertEqual(len(list(self.registry.glob("sessions-*"))), 1)
+
+    def test_aborted_land_needs_exact_cancellation_and_does_not_change_the_ref(self):
+        target, inputs = self.publish()
+        self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.run_until("land")
+        with patch.object(integration, "advance", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.tool("land", *inputs, "--branch", target, approve=True)
+        self.assertEqual(self.status("land")["status"], "queued")
+        self.tool("cancel", *self.attempt("land"), approve=True)
+        self.assertEqual(self.status("land")["status"], "cancelled")
+        self.assertEqual(integration.tracked(self.repo, target), self.fixture.base)
+
+    def test_hold_spends_the_build_ticket_and_refuses_a_late_measurement(self):
+        _, inputs = self.publish()
+        measure = runner._measure
+
+        def late_receipt(*args):
+            proof = measure(*args)
+            self.click("workflow")
+            self.click("waiting")
+            self.click("hold-build", "hold")
+            return proof
+
+        with patch.object(runner, "_measure", late_receipt), self.assertRaisesRegex(runner.ReviewError, "stale_gate"):
+            self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.assertEqual(self.status("build")["status"], "unconfirmed")
+        with self.assertRaisesRegex(control.Refused, "no_saved_result"):
+            self.tool("recover", *self.attempt("build"))
+        with manager.local_tool(self.registry, self.name, self.row["digest"]) as host:
+            with host._lock(), console_gate.attention.snapshot(host.state_dir / "checkpoint") as db:
+                row = db.execute("SELECT state,ticket FROM stage_run WHERE id='build-1-1'").fetchone()
+                self.assertEqual(row[0], "blocked")
+                self.assertEqual(json.loads(db.execute("SELECT data FROM task").fetchone()[0])["state"], "held")
+                self.assertEqual(host.db.execute("SELECT count(*) FROM whitewh_receipts").fetchone()[0], 0)
+            self.assertEqual(host.notify("8" * 32, row[1] + " pass " + "7"*64)["status"], "stale")
+
+    def test_approved_recovery_can_deliver_the_same_measurement_only_after_proven_absence(self):
+        _, inputs = self.publish()
+        with patch.object(manager._ToolJournal, "_worker", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        first = self.status("build")["scope"]
+        self.assertEqual(first["outcome"], "unknown")
+        args = ["recover", *self.inputs, *self.attempt("build")]
+        check = console.installed(args)
+        with patch.object(runner, "_measure", side_effect=AssertionError):
+            reply = console.installed([*args, "--expect", check["scopeSha256"]])
+            self.assertEqual(reply["status"], "refused")
+            with self.assertRaisesRegex(control.Refused, "changed_proposal"):
+                console.installed([*args, "--expect", check["scopeSha256"]])
+            self.tool("recover", *self.attempt("build"), approve=True)
+        saved = self.status("build")["scope"]
+        self.assertEqual(saved["outcome"], "applied")
+        self.assertEqual(saved["notificationAttempt"], 2)
+        self.assertEqual(saved["evidenceSha256"], first["evidenceSha256"])
+        self.run_until("land")
+
+    def test_disabled_during_measurement_does_not_record_an_approval(self):
+        _, inputs = self.publish()
+        measure = runner._measure
+
+        def disable(*args, **kwargs):
+            result = measure(*args, **kwargs)
+            self.dispatch("disable", id=self.name, generation=self.row["generation"])
+            return result
+
+        with patch.object(runner, "_measure", disable), self.assertRaises(manager.Failure):
+            self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.assertEqual(self.dispatch("list")["providers"][0]["session"]["phase"], "ended")
+
+    def test_interrupted_attach_can_only_retry_after_an_absence_proof(self):
+        self.click("designer")
+        with patch.object(manager._ToolJournal, "_worker", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.tool("attach", approve=True)
+        self.tool("attach", approve=True)
+        self.tool("attach", approve=True)
+        with manager.local_tool(self.registry, self.name, self.row["digest"]) as host:
+            self.assertEqual([r[0] for r in host.db.execute("SELECT status FROM notifications ORDER BY rowid")],
+                             ["refused", "applied"])
+
+    def test_receipt_waits_for_a_concurrent_desktop_tick(self):
+        _, inputs = self.publish()
+        measure = runner._measure
+        entered = threading.Event()
+        def busy():
+            with manager.local_tool(self.registry, self.name, self.row["digest"]) as rival:
+                with rival._lock():
+                    entered.set()
+                    time.sleep(1.7)
+        def compete(*args):
+            result = measure(*args)
+            thread = threading.Thread(target=busy)
+            thread.start()
+            self.addCleanup(thread.join)
+            self.assertTrue(entered.wait(3))
+            return result
+        with patch.object(runner, "_measure", compete):
+            self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.assertEqual(self.status("build")["status"], "applied")
+
+    def test_command_on_the_same_desktop_scheduler(self):
+        (self.repo / "src").mkdir(exist_ok=True)
+        (self.repo / "src/input.txt").write_bytes(b"42")
+        (self.repo / "ready.py").write_bytes(test_landing_check.COMMAND)
+        runner.git(self.repo, "add", "ready.py", "src/input.txt")
+        runner.git(self.repo, "commit", "-m", "New check")
+        head = runner.git(self.repo, "rev-parse", "HEAD").strip().decode()
+        policy = self.case.root / "private.json"
+        policy.write_bytes(runner.canonical(test_landing_check.policy()))
+        policy.chmod(0o600)
+        self.tool("attach", approve=True)
+        for key in ("designer", "catalog", "builder"):
+            self.click(key)
+        self.click("append-gate", "command")
+        self.click("save", "preflight")
+        self.click("home")
+        self.click("add", "Run one committed check")
+        self.click("open", "1")
+        self.click("pipeline", "preflight")
+        self.click("home")
+        self.click("approve")
+        self.run_until("command")
+        invoke = channel.Worker.invoke
+        def lost_reply(worker, host, method, event):
+            result = invoke(worker, host, method, event)
+            if method == "notify":
+                raise TimeoutError
+            return result
+        with patch.object(channel.Worker, "invoke", lost_reply), self.assertRaises(TimeoutError):
+            self.tool("command", "--repo", self.repo, "--head", head, "--policy", policy, approve=True)
+        self.assertEqual(self.status("command")["status"], "unknown")
+        with patch.object(channel.Worker, "invoke", lost_reply):
+            self.tool("recover", *self.attempt("command"), approve=True)
+        self.assertEqual(self.status("command")["status"], "applied")
+        self.run_until(None)
+        self.assertEqual(len(self.case.keys), 1)
+
+    def test_old_approval_cannot_attach_to_a_reinstalled_team(self):
+        proposal = self.tool("attach")
+        disabled, = self.dispatch("disable", id=self.name, generation=self.row["generation"])["providers"]
+        with self.assertRaises(manager.Failure):
+            self.tool("attach")
+        self.dispatch("remove", id=self.name, generation=disabled["generation"])
+        self.install()
+        with self.assertRaisesRegex(control.Refused, "changed_proposal"):
+            console.installed(["attach", *self.inputs, "--expect", proposal["scopeSha256"]])
+        self.assertFalse(self.case.messages)
+
+    def test_moved_branch_can_decline_before_land_queue(self):
+        target, inputs = self.publish()
+        build = self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.assertEqual(build["verdict"], "pass")
+        self.run_until("land")
+        self.tool("land", *inputs, "--branch", target)
+        runner.git(self.repo, "update-ref", target, self.fixture.head, self.fixture.base)
+        with self.assertRaisesRegex(runner.ReviewError, "wrong_repository_or_tip"):
+            self.tool("land", *inputs, "--branch", target)
+        review = self.tool("cancel", *self.attempt("land"))
+        proof = review["scope"]
+        self.assertEqual((proof["outcome"], proof["head"]), ("absent", self.fixture.head))
+        self.assertEqual(proof["evidenceSha256"], self.status("build")["scope"]["evidenceSha256"])
+        self.assertEqual(self.status("land")["status"], "absent")
+        with patch.object(integration, "_publish", side_effect=AssertionError):
+            decision = console.installed(["cancel", *self.inputs, *self.attempt("land"),
+                                          "--expect", review["scopeSha256"]])
+        self.assertEqual((decision["status"], decision["decision"]), ("applied", "cancelled"))
+        self.assertEqual(self.status("land")["status"], "cancelled")
+        self.assertEqual(integration.tracked(self.repo, target), self.fixture.head)
+        self.run_until("build")
+
+    def test_decline_cannot_cancel_a_racing_enqueue(self):
+        target, inputs = self.publish()
+        self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.run_until("land")
+        review = self.tool("cancel", *self.attempt("land"))
+        args = ["cancel", *self.inputs, *self.attempt("land"), "--expect", review["scopeSha256"]]
+        decline = integration.decline
+
+        def enqueue_first(host, ticket):
+            plan = integration.plan(host, self.repo, ticket, target)
+            integration.enqueue(host, self.repo, ticket, target, plan["scopeSha256"])
+            return decline(host, ticket)
+
+        with patch.object(integration, "decline", enqueue_first), self.assertRaisesRegex(
+                runner.ReviewError, "already_reserved"):
+            console.installed(args)
+        self.assertEqual(self.status("land")["status"], "queued")
+        with self.assertRaisesRegex(control.Refused, "changed_proposal"):
+            console.installed(args)
+        self.assertEqual(integration.tracked(self.repo, target), self.fixture.base)
+
+    def test_unknown_land_cannot_decline_or_recover(self):
+        target, inputs = self.publish()
+        self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
+        self.run_until("land")
+        with patch.object(integration, "_publish", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.tool("land", *inputs, "--branch", target, approve=True)
+        self.assertEqual(self.status("land")["status"], "unknown")
+        for action in ("cancel", "recover"):
+            with self.assertRaises(control.Refused):
+                self.tool(action, *self.attempt("land"))
+        self.assertEqual(self.status("land")["status"], "unknown")

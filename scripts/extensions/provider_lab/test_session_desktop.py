@@ -117,6 +117,82 @@ class Installed(unittest.TestCase):
         origin = dict(chosen, machine_id=target.get("machine", self.machine), fingerprint="d"*64)
         return dict(target, selected=chosen), origin
 
+    def test_trusted_local_tool_cannot_drive_or_rebind_an_installation(self):
+        row = self.add()
+        def attach(digest=row["digest"]):
+            return manager.local_tool(self.root, row["id"], digest)
+        with self.assertRaises(manager.Failure), attach():
+            self.fail()
+        active = self.configure(row, self.plan)
+        before = self.calls.copy()
+        with self.assertRaises(manager.Failure), attach("c"*64):
+            self.fail()
+        with attach() as tool:
+            with tool._lock():
+                self.assertEqual(tool.active(tool.generation), {"digest": row["digest"]})
+            for fn in (tool.pump, tool.step, tool.revoke, tool.remove, tool.enroll, tool.connect):
+                with self.assertRaises(manager.Failure):
+                    fn()
+            self.assertEqual(self.calls, before)
+            self.change(active, "disable")
+            with self.assertRaises(manager.Failure), tool._lock():
+                self.fail()
+            with self.assertRaises(manager.Failure):
+                tool.notify("e"*32, "example")
+        with self.assertRaises(manager.Failure), attach():
+            self.fail()
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_local_tool_verifies_a_foundry_build_without_contacting_owners(self):
+        example = WORKROOM.parents[1] / "foundry"
+        with patch.object(sys, "path", [str(example), *sys.path]):
+            from test_foundry import Operator
+
+        # The source example needs only a desktop manifest. Use its scripted
+        # workers for the batch, leaving the real gate and checkpoint intact.
+        source = ('# zerus-provider: {"id":"example.foundry","name":"Foundry","api":"provider.session/1","targets":"2"}\n'
+                  + (example / "foundry.py").read_text())
+        ready, = self.request("add", source=source)["providers"]
+        active, = self.change(ready, "enable")
+        name, digest = active["id"], active["digest"]
+        page = dict(provider=name, surface="page", selection=None)
+
+        def view():
+            return self.request("display", request=dict(page, op="view"))
+
+        for action in (dict(id="edit", value="1 7"), dict(id="begin")):
+            command = dict(page, op="command", token=view()["token"], **action)
+            self.assertEqual(self.request("display", request=command), {"status": "applied"})
+        with closing(manager.Host(self.path(name), cli="/unused")) as host:
+            host.desktop_limits = True
+            with host._lock(), host._worker() as worker, patch.object(host, "connect", return_value=Operator()):
+                for _ in range(80):
+                    gate = worker.step(host, [], native=True)
+                    if gate["status"] == "build":
+                        break
+                self.assertEqual((gate["status"], gate["completed"]), ("build", 15))
+
+        request = uuid.uuid4().hex
+        evidence = manager.sha256(b"verified synthetic build").hexdigest()
+        value = gate["ticket"] + " " + evidence
+        with self.assertRaisesRegex(manager.Failure, "stale"), manager.local_tool(self.root, name, "0"*64):
+            self.fail()
+        with patch.object(manager._ToolJournal, "_run", side_effect=AssertionError("owner call")) as owner, \
+                manager.local_tool(self.root, name, digest) as tool:
+            self.assertEqual(tool.notify(uuid.uuid4().hex, uuid.uuid4().hex + " " + evidence), {"status": "stale"})
+            self.assertEqual(view()["view"]["rows"][0]["value"], "build  15/30")
+            self.assertEqual(tool.notify(request, value), {"status": "applied"})
+            self.assertEqual(tool.notify(request, value), {"status": "applied"})
+            self.assertEqual(view()["view"]["rows"][0]["value"], "active  15/30")
+            self.assertEqual(self.calls, ["authorize"])
+            self.change(active, "disable")
+            with self.assertRaises(manager.Failure):
+                tool.notify(request, value)
+            owner.assert_not_called()
+        with self.assertRaises(manager.Failure), manager.local_tool(self.root, name, digest):
+            self.fail()
+        self.assertEqual(self.calls, ["authorize", "revoke"])
+
     def test_existing_kimi_keeps_the_native_conversation_on_remote_approval(self):
         ready = self.add()
         remote, origin = self.selected(dict(self.peer, agent="kimi"))

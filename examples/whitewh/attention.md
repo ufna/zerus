@@ -11,8 +11,8 @@ team's current controls can apply a decision.
 
 When a Lead request has been pending for **20 minutes or more**, **Needs
 attention** shows the count alongside any replies to review. This works
-with installed teams and the Linux console's [advanced socket mode](console.md#advanced-socket-mode).
-The [local console panel](console.md#connect) shows team pages only.
+with installed teams and [connected Linux consoles](console.md#connect).
+Their groups and notices stay separate even when two teams use the same ID.
 Open **Workflow → Team operations → Lead inbox** to see which requests
 are still queued, starting or running. **Waiting for you** shows the count
 as well. The timer starts when the request is created and includes time
@@ -22,7 +22,7 @@ notice sends no message and changes no approvals.
 
 This list refreshes with session groups while the desktop is visible.
 Busy or unavailable providers may have no entries. The extension sees its
-own 128-operation ceiling. A smaller host grant can run out sooner.
+own [operation ceiling](quota.md). A smaller host grant can run out sooner.
 Check the operator's audit before diagnosing a stalled installation.
 Older hosts and programs still show the individual provider pages.
 

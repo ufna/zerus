@@ -4,7 +4,7 @@ The existing display registry owns the four slots. Every session approval has
 a distinct operator journal. Only the native supervisor may advance one.
 """
 
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 import fcntl
 from hashlib import sha256
 import json
@@ -392,6 +392,67 @@ def _records(db):
         result[row["id"]] = row
     _upgrade_registry(db, schema[0])
     return result
+
+
+class _ToolJournal(Host):
+    """Local trusted operator code only. Never hand this object to a module."""
+
+    desktop_limits = True
+
+    def __init__(self, root, record):
+        self.registry = root
+        self.record = record
+        self.settle_timeout = 0
+        super().__init__(_root(root, record), cli="/usr/bin/false")
+
+    def _no_owner(self, *args, **kwargs):
+        raise Failure("unsupported")
+
+    # A companion has no scheduling, session or grant-management role.
+    _run = connect = enroll = step = pump = revoke = remove = recover_start = abandon_result = _no_owner
+
+    @contextmanager
+    def _lock(self, seconds=0):
+        # A reviewed job may need to record its receipt behind a desktop
+        # tick. Only retry lease acquisition, never the action under it.
+        until = time.monotonic() + max(seconds, 1, self.settle_timeout)
+        with ExitStack() as lease:
+            while True:
+                lease.enter_context(super()._lock(seconds=max(0, until-time.monotonic())))
+                try:
+                    with desktop._store(self.registry, False) as db:
+                        _check(db is not None and _records(db).get(self.record["id"]) == self.record, "stale")
+                        phase, _, placements = _verify(self, self.record)
+                        _check(phase == "active" and (not placements or _reservations(db, self, self.record)), "stale")
+                except Failure as err:
+                    if str(err) != "busy" or time.monotonic() >= until:
+                        raise
+                    lease.close()
+                    time.sleep(.05)
+                    continue
+                break
+            yield
+
+
+@contextmanager
+def local_tool(root, name, digest):
+    """Bind a trusted, same-user SDK tool to an installed journal.
+
+    This is not a request operation. The reviewed tool must bind its own
+    proposed action to the returned generation and obtain separate consent.
+    Only the desktop drives ticks. The module receives ordinary notifications.
+    """
+    _check(isinstance(root, Path) and root.is_absolute() and root.resolve(strict=True) == root
+           and desktop._package(name) and desktop._hex(digest, 64), "invalid")
+    with desktop._store(root, False) as db:
+        record = _records(db).get(name) if db is not None else None
+        _check(record and record["digest"] == digest and record["owner_generation"]
+               and sha256(record["program"]).hexdigest() == digest
+               and _manifest(record["program"].decode()) == (name, record["name"]), "stale")
+    with closing(_ToolJournal(root, record)) as host:
+        with host._lock():
+            host._require()
+        yield host
 
 
 def _tick(host, root, row):

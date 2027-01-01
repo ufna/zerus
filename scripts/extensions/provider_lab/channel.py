@@ -89,11 +89,15 @@ def _worker_limit(frame):
     return MAX_BYTES
 
 
-def _send(pipe, payload, limit=MAX_BYTES):
+def _frame(payload, limit=MAX_BYTES):
     raw = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
     if len(raw) > limit:
         raise ProtocolError("frame size")
-    pipe.sendall(len(raw).to_bytes(4, "big") + raw)
+    return len(raw).to_bytes(4, "big") + raw
+
+
+def _send(pipe, payload, limit=MAX_BYTES):
+    pipe.sendall(_frame(payload, limit))
 
 
 def _receive(pipe, deadline=None, limit=MAX_BYTES, *, command_limit=None):
@@ -232,6 +236,12 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
                 continue
 
             def call(request):
+                if (frame.get("contract") == "session/1" and isinstance(request, dict)
+                        and set(request) == {"op", "request"} and request["op"] == "receipt"
+                        and isinstance(request["request"], dict) and request["request"].get("op") == "send"):
+                    feature = getattr(fixture, "API", {}).get("session.activity")
+                    if type(feature) is int and feature == 1:
+                        request = dict(request, activity=1)
                 _send(pipe, {"step": token, "call": request})
                 return _receive(pipe)
 

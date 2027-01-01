@@ -173,8 +173,10 @@ source and capture fresh backups. Never edit a backup to clear an alert.
 
 The destination limits are 14 distinct prior worker IDs, 16 slots,
 64 unfinished tasks, eight phases, eight pending dependencies per task,
-128 operations for one pass, and a 512 KiB generated program including
-history. Up to eight output paths must fit one 96-character `paths` edit.
+128 operations by default, and a 512 KiB generated program including
+history. On a new Linux installation, use the same [larger limit](quota.md)
+such as `--operations 384` for `review`, `write` and `verify`, then grant
+that exact limit separately. Up to eight output paths must fit one 96-character `paths` edit.
 The [new plan field limits](new-team.md#plan-format-for-people-and-agents)
 apply. The two original files remain the complete private evidence.
 

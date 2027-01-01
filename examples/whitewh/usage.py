@@ -308,7 +308,7 @@ def validate(report):
     require(isinstance(report, dict) and set(report) == {"format", "captured", "remaining", "attention", "members"}
             and report["format"] == FORMAT)
     attention.number(report["captured"], 253402300799)
-    attention.number(report["remaining"], 128, 0)
+    attention.number(report["remaining"], control.MAX_OPERATIONS, 0)
     queue = report["attention"]
     require(isinstance(queue, dict) and set(queue) <= QUEUE.keys()
             and all(count(v) and v for v in queue.values()) and sum(queue.values()) <= 200)

@@ -20,7 +20,7 @@ import time
 KIT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(KIT / "examples/whitewh"), str(KIT)]
 try:
-    from configure import BASE, MAX_SIZE, recognized, source_pin
+    from configure import BASE, DEFAULT_OPERATIONS, MAX_OPERATIONS, MAX_SIZE, operation_limit, recognized, source_pin
     from import_fork import unique
     from source_archive import exportable
     from scripts.extensions.provider_lab import channel, session_host, session_update, session_views
@@ -96,6 +96,14 @@ def executable(value):
         return hasher.hexdigest()
 
 
+def check_budget(review, program):
+    """Keep the original ceiling for ordinary programs and require an exact larger grant."""
+    limit = review["limit"]
+    require(type(limit) is int and 1 <= limit <= MAX_OPERATIONS and review.get("per_hour", 1) <= limit,
+            "invalid_budget")
+    require(operation_limit(program) == max(DEFAULT_OPERATIONS, limit), "different_operation_limit")
+
+
 def proposal(root, config, *, planning=False):
     """No executable candidate, project code or owner is invoked during review."""
     path = canonical(config)
@@ -116,7 +124,8 @@ def proposal(root, config, *, planning=False):
                 "continuation_requires_fresh_sessions")
     review = dict(data, package="whitewh.lead" if planning else PAGE["provider"], sha256=digest(code))
     session_host._scope(review)
-    require(review["limit"] <= 128 and review.get("per_hour", 1) <= review["limit"], "invalid_budget")
+    if not planning:
+        check_budget(review, code)
     require(len(data["targets"]) == int(re.search(rb'"targets":"([0-9]+)"', code[:256])[1]),
             "wrong_target_count")
     if planning:

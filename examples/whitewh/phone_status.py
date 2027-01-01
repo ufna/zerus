@@ -29,7 +29,7 @@ def _utc(seconds):
 def _text(report, captured, deadline):
     team, = report["teams"]
     total = attention.number(report["total"], 200, 0)
-    remaining = attention.number(team["remaining"], 128, 0)
+    remaining = attention.number(team["remaining"], attention.control.MAX_OPERATIONS, 0)
     rows = report["rows"]
     require(len(rows) == min(LIMIT, total))
     lines = ["WhiteWh Teams / Needs attention", "Checked " + _utc(captured),

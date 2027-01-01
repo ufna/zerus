@@ -7,15 +7,38 @@ Each installation has its own team, catalog, task graph and SQLite journal.
 You can leave the bundled Agent Teams preview off. The plugin never reads
 or writes the built-in Tasks or Teams stores.
 
-Start with the [five WhiteWh scenarios](compatibility.md) and the
+## Start a team
+
+1. [Choose a template](new-team.md) or open a Lead's JSON. Review the
+   tasks and choose whether to include short review notes. Save the program.
+2. [Install the team](#choose-a-project-and-sessions) in Zerus on Linux or
+   macOS. Check the accounts, folders and limits. Open the plan, approve
+   the first phase and follow **Needs attention** for decisions.
+3. For measured builds, command checks or a local branch update on Linux,
+   [attach the matching kit](console.md#use-tools-with-an-installed-team)
+   to this installation before approving that phase. Keep the default
+   package ID for this path. The desktop continues to schedule the team.
+
+Already running a source team through the [Linux launcher](launcher.md)?
+Keep that team and use its [connected console](console.md#connect) in
+Zerus. Installing another copy creates an independent team.
+
+To compare the port, read the [scenarios](compatibility.md) and the
 [qualification guide](../../docs/whitewh-qualification.md). This port
 keeps scheduling in the extension and puts Git and build execution in
 separately reviewed tools. It has no CodeLore sync, automatic account
 switching or native workflow canvas. [Session Workflow](workflow.md)
 provides a separate offline graph editor and a session provider in the kit.
 
+<details>
+<summary>Reference by task</summary>
+
 | What you need | Start here |
 | --- | --- |
+| Share accepted results with one dependent task | [Predecessors](predecessors.md) |
+| Release reviewed drafts automatically | [Standard mode](standard-auto.md) |
+| Choose a larger source operation limit | [Operation limits](quota.md) |
+| Review and recover installed checks | [Installed tools](console.md#use-tools-with-an-installed-team) |
 | Set up a local team and operate it graphically on Linux | [Open the desktop launcher](launcher.md) |
 | Draw a branching workflow, preview it and run it in one or more sessions | [Session Workflow](workflow.md) |
 | Create a draft from a template or a Lead's JSON proposal | [New team](new-team.md) |
@@ -28,6 +51,7 @@ provides a separate offline graph editor and a session provider in the kit.
 | Pass a reviewer's exact finding to the worker on a correction | [Choose whether to share notes](findings.md) |
 | Have a reviewer check an answer without a shared file | [Require and share the answer](findings.md#check-a-short-answer) |
 | Delegate ordering within a phase | [Let the Lead choose among ready tasks](roster.md#delegate-the-next-choice) |
+| Approve specific submissions across phases | [Standard auto-accept](standard-auto.md) |
 | See usage and attention on a phone | [Export an offline report](usage.md) |
 | Let a member ask for a decision and continue the same attempt | [Answer a member's question](findings.md#ask-the-owner) |
 | Keep a queue running or measure one upcoming task automatically | [Watch the team](auto.md) |
@@ -54,9 +78,11 @@ provides a separate offline graph editor and a session provider in the kit.
 | Prepare a working folder for each member | [Review a batch of linked checkouts](checkouts.md) |
 | Measure a full build on a Linux or macOS worker | [Choose an available worker](link.md#select-an-available-worker) or [hand off an approved snapshot](offload.md) |
 | Check a build computer without running the project | [Review missing tools](tools.md) |
-| Share C object files between linked worktrees | [Reuse unchanged units](runner.md#reuse-c-objects-across-commits) |
+| Share C or C++ objects across linked worktrees | [Reuse unchanged units](runner.md#reuse-c-objects-across-commits) |
 | Reproduce all five guide examples | [Run the scenario tests](guide.md) |
 | Require a successful local Git update before accepting the task | [Add a Land stage](publication.md) |
+
+</details>
 
 The [optional offline Designer](designer.md) shows a whole plan across
 pages and phases. You can edit draft tasks and review the exact changes
@@ -409,7 +435,7 @@ It never invokes the agent CLI, starts a session or calls the scheduler.
 | `applied` | WhiteWh accepted the evidence for that gate. |
 | `stale` or `refused` | The operator recorded a terminal decision. Inspect the active gate and audit. |
 | `unknown` | An admitted notification has an unresolved reply. Recovery asks for that original outcome only. |
-| `unconfirmed` | A build reservation has no confirmed operator admission. Inspect it manually. Recovery will neither rebuild nor send. |
+| `unconfirmed` | Inspect the measurement. The source command never delivers a new notification. For installed teams see [Recover a tool result](console.md#recover-a-tool-result). |
 | `missing` | No reservation was found for this ticket. Check the operator directory and original ticket. |
 
 The companion reserves the ticket in `whitewh_archives` in the operator's
@@ -472,8 +498,10 @@ message before approval. Task text and acceptance share
 108 UTF-8 bytes by default. [New team](new-team.md) can generate a plan with
 up to 768 bytes per assignment including its details. The desktop approval lasts up to 24 hours and allows
 128 session acquisitions and sends combined. A first-pass estimate
-includes unfinished releases. Leave room for corrections. A source
-operator may impose a tighter budget. Removal and a new installation
+includes unfinished releases. Leave room for corrections. The Linux
+[source operator](quota.md) supports a separate grant from 1 to 1,024
+operations. Grants above 128 require a matching generated program.
+Removal and a new installation
 start a separate team.
 
 From the repository root, run the private contract tests with

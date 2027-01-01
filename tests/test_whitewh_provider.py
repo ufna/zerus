@@ -5,6 +5,7 @@ ZERUS_TEST_BWRAP=1 HGS_TEST_BIN=/path/to/hgs python3 -B tests/test_whitewh_provi
 from contextlib import chdir, closing
 from hashlib import sha256
 import json
+import socket
 import sqlite3
 import sys
 import time
@@ -509,6 +510,40 @@ class WhiteWh(workflow.Workflow):
         self.assertEqual(dispatch("remove", id=PACKAGE, generation=ended["generation"]), {"providers": []})
 
     def test_desktop_manager_with_selected_members(self):
+        self.selected_members(self.owner.launch)
+
+    def test_desktop_manager_with_model_server_sessions(self):
+        # Reserve a loopback port without listening. Claude's optional model
+        # picker can get no catalog. Neither scripted terminal needs inference.
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        endpoint = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        path = self.root / "cfg/model-servers.json"
+        path.touch(mode=0o600)
+        kinds = {"codex": "openai", "claude": "anthropic"}
+        path.write_text(json.dumps(dict(version=1, servers=[
+            dict(name=kind, kind=kind, base_url=endpoint) for kind in kinds.values()])))
+        # The ordinary scripted Codex checks that --model came from an
+        # explicit account. This launch gets it from a per-session provider.
+        script = (self.owner.bin / "codex").read_text()
+        check = 'assert os.environ["HGS_ACCOUNT_ID"] == "native-" + agent'
+        self.assertEqual(script.count(check), 1)
+        self.owner.script("codex", script.replace(check, 'assert any(a.startswith("model_provider=") for a in args)'))
+
+        def preview(agent, tag):
+            with patch.dict(self.owner.env, HGS_MODEL_SERVERS_PREVIEW="1"):
+                name = self.owner.start(agent, tag, "--new", "--launch-id", str(uuid.uuid4()),
+                                        "--model-server", kinds[agent], "--model", "small")
+            record = self.owner.binding(name)
+            self.assertFalse(record.get("backend"))
+            self.assertEqual(record["startup_kind"], "new")
+            server = record["model_server"]
+            self.assertEqual((server["server"], server["model"], server["root"]), (kinds[agent], "small", endpoint))
+            return name
+
+        self.selected_members(preview)
+
+    def selected_members(self, launch):
         # Enter just below the native picker. The desktop manager must resolve
         # the reviewed IDs itself before it can request an owner grant.
         with patch.object(sys, "path", [str(workflow.test_pause.REPO), *sys.path]):
@@ -527,7 +562,7 @@ class WhiteWh(workflow.Workflow):
                       inode=str(info.st_ino)) for _, agent in MEMBERS]
         for i in (2, 4):
             slot = slots[i - 1]
-            name = self.owner.launch(slot["agent"], f"selected-{i}")
+            name = launch(slot["agent"], f"selected-{i}")
             origin = self.origin(name)
             self.chosen[i] = origin
             slot["selected"] = {k: origin[k] for k in ("name", "launch_id", "session_id", "run_id", "conversation_id")}

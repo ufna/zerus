@@ -93,6 +93,34 @@ operator's send input. The operator checks both the exact digest and the
 target of the immediate terminal receipt. On a mismatch it keeps the outcome
 unknown and consults the owner's original delivery record without a resend.
 
+### Optional session activity
+
+Set `API["session.activity"] = 1` in the module. Keep calling the ordinary
+receipt operation with the exact original send. A confirmed delivery awaiting
+a result can now include a hint, for example
+`"activity":{"state":"needs_attention","since":1800000000,"sampled":1800000015}`.
+Both times are UTC seconds on the operator. They mark the first and latest
+observations in an uninterrupted series. Supported states are `working`,
+`needs_attention`, `idle`, `exited` and `unreadable`.
+
+The operator samples up to four eligible sends after its ordinary pump
+work. The reads share up to three seconds of remaining time and release
+the operator lock while waiting for the owner. It checks the
+owning machine, session, run, conversation and any approved agent settings.
+A route or identity mismatch, provisional first conversation or failed
+inspection cannot reveal another session's status. No prompt, transcript,
+identity, or permission to respond crosses this interface. The first
+lookup, an older host, or a gap can leave the hint absent. Hide observations
+older than 120 seconds. A failed transport read cannot overwrite a recent
+observation. A late reply must still match the generation, pending send and
+last poll. An idle turn with observed live jobs counts as working. An idle
+turn without evidence about jobs cannot establish an idle member.
+Status can change between samples. Never infer
+completion, authorize another attempt or answer a native prompt from it.
+Foundry and Workroom use this for display only.
+
+### Delivery recovery
+
 Persist the exact body before calling. On a new request only, `absent` allows
 the first submission. Save that decision before issuing it. Afterward poll
 the original receipt. Wait on `unknown`, including a new reservation. Never
@@ -418,13 +446,14 @@ outcome checks. Its page names and tickets stay separate from installed
 providers. It never grants access to sessions. The operator continues to
 use any authority already approved for it.
 
-Leaving the panel disconnects the display. This neither revokes an
-installation nor cancels a submitted action. If the socket is replaced,
+The panel stays connected across navigation to show groups and notices.
+Use **Disconnect** to end it. Disconnecting preserves the installation and
+any action already submitted. If the socket is replaced,
 disconnect and review a new connection. Check uncertain outcomes before
 submitting more work. This mode requires Linux procfs and a matching
 local user. It never stores the path as a startup preference.
 
-For session tabs or groups, set `ZERUS_PROVIDER_V1_SOCKET` to the socket
+For session tabs from a source console, set `ZERUS_PROVIDER_V1_SOCKET` to the socket
 path when starting a development desktop. This selects the operator for
 the entire process and temporarily replaces installed provider views.
 The [view contract](provider-sdk.md) lets the desktop list providers,
@@ -432,6 +461,24 @@ display pages, tabs and session groups, submit offered commands and recover comm
 outcomes. A command changes private state. A subsequent scheduled step may
 use that state to direct real agents. Rebuild the registry after updating
 or rolling back an installation. The page never receives operator credentials.
+
+### Attach a reviewed local tool
+
+A trusted Linux companion can open
+`session_desktop.local_tool(registry, package_id, program_sha256)` as a
+context manager. This is same-user Python code with database access.
+Never pass that object to a module or the renderer. The registry must
+match an enabled installation. Each lease checks its record, generation,
+program and reservations. The desktop remains the sole scheduler. The
+tool cannot start sessions or manage grants through this interface.
+
+Bind a proposal to the installation ID, generation, digest and deadline
+and to the exact reviewed inputs. Disclose all local effects. Recheck
+before admission and journal the result before notifying. A busy read can
+be repeated. A lost action response requires looking up the original
+reservation. Allow enough time to save the receipt behind an active
+desktop tick. The Foundry and WhiteWh integration tests exercise separate
+protocols over this same attachment.
 
 An operator with independently verified evidence can call
 `host.notify(request, value)`. Persist a fresh random 32-character lowercase

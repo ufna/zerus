@@ -3,11 +3,12 @@
 import json
 import re
 import sqlite3
+import time
 import uuid
 from contextlib import closing, contextmanager
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "notify": 1, "migrate": 1, "groups": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "notify": 1, "migrate": 1, "groups": 1, "session.activity": 1}
 HANDLE = re.compile("[0-9a-f]{32}")
 PAGE = 10
 MEMBER_JOBS = 4
@@ -62,8 +63,9 @@ def _read_only(path):
     return closing(sqlite3.connect(uri, uri=True, timeout=1))
 
 
-def _save(db, plan):
-    plan["revision"] += 1
+def _save(db, plan, *, advance=True):
+    if advance:
+        plan["revision"] += 1
     db.execute("UPDATE plan SET state = ?", (json.dumps(plan),))
 
 
@@ -196,6 +198,14 @@ def _member_view(plan, event):
             "rows": rows, "actions": actions}
 
 
+def _activity(sample):
+    if (type(sample) is dict and set(sample) == {"state", "since", "sampled"}
+            and type(sample["state"]) is str and type(sample["since"]) is int and type(sample["sampled"]) is int
+            and 0 < sample["since"] <= sample["sampled"] <= time.time() <= sample["sampled"] + 120):
+        return {"working": "Session working", "idle": "Session idle", "needs_attention": "Needs attention",
+                "exited": "Session exited", "unreadable": "Activity unavailable"}.get(sample["state"])
+
+
 def view(path, event):
     with _store(path) as db:
         plan = _load(db)
@@ -208,7 +218,10 @@ def view(path, event):
     elif plan["status"] == "build":
         rows.append({"label": "Build", "value": "Waiting for operator verification"})
     elif plan["effects"] and not plan["effects"][-1]["done"]:
-        rows.append({"label": "Pending", "value": plan["effects"][-1]["request"]["id"]})
+        effect = plan["effects"][-1]
+        request = effect["request"]
+        hint = _activity(effect.get("activity")) if request["op"] == "send" else None
+        rows.append({"label": "Pending", "value": request["id"] + ("  /  " + hint if hint else "")})
     graph = []
     for number, job in enumerate(plan["jobs"][start:start + PAGE], start + 1):
         label = f"Job {number}"
@@ -433,11 +446,14 @@ def native_step(path, call):
             db.commit()
             if reply["status"] == "absent":
                 reply = call(request)
+        previous = effect.pop("activity", None)
         if reply["status"] == "confirmed":
             if request["op"] == "start" or "result" in reply:
                 _settle(plan, effect, reply)
                 effect["done"] = True
                 _save(db, plan)
+            elif request["op"] == "send" and _activity(reply.get("activity")):
+                effect["activity"] = reply["activity"]
         elif reply["status"] == "refused":
             _block(plan, "Operator refused " + request["id"] + " (" + reply["reason"] + ")")
             _save(db, plan)
@@ -447,4 +463,7 @@ def native_step(path, call):
         elif reply["status"] != "unknown":
             _block(plan, "Unsupported session receipt")
             _save(db, plan)
+        # Preserve the ledger revision while refreshing the display hint.
+        if not effect["done"] and plan["status"] == "active" and previous != effect.get("activity"):
+            _save(db, plan, advance=False)
         return _report(plan)

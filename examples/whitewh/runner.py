@@ -361,6 +361,8 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
         contract = dict(spec, build={k: v for k, v in spec["build"].items() if k != "sha256"})
         scope.update(objectInputs=compile_units.identifiers(spec["build"], entries),
                      objectContract=_digest(contract), objectSeconds=units["cacheSeconds"])
+        if units.get("backend") == "ccache":
+            scope["ccacheInputs"] = compile_units.identifiers(spec["build"], entries, candidates=True)
     if scope["buildCacheSeconds"] or units:
         scope["buildStore"] = _store_identity(root)
     if job.pool is not None:
@@ -481,9 +483,11 @@ def _store_build(db, scope, record, raw):
 
 
 def _object_key(scope, index):
-    return _digest(["whitewh.object/1", scope["buildStore"], scope["installation"], scope["project"],
+    kind = "whitewh.ccache/1" if "ccacheInputs" in scope else "whitewh.object/1"
+    inputs = scope.get("ccacheInputs", scope["objectInputs"])
+    return _digest([kind, scope["buildStore"], scope["installation"], scope["project"],
                     scope["generation"], scope["program"], scope["source"]["repository"], scope["runner"],
-                    scope["platformSha256"], scope["objectContract"], index, scope["objectInputs"][index]])
+                    scope["platformSha256"], scope["objectContract"], index, inputs[index]])
 
 
 def _object_origin(db, scope, index, ticket):
@@ -492,8 +496,12 @@ def _object_origin(db, scope, index, ticket):
     _require(prior["status"] == "applied" and prior["receipt"]["verdict"] == "pass"
              and "objectInputs" in prior["scope"] and index < len(prior["scope"]["objectInputs"])
              and _object_key(prior["scope"], index) == _object_key(scope, index), "invalid_object_origin")
-    return dict(ticket=ticket, measuredAt=prior["receipt"]["measuredAt"],
-                evidenceSha256=prior["evidenceSha256"], sha256=prior["receipt"]["objects"][index])
+    ref = dict(ticket=ticket, measuredAt=prior["receipt"]["measuredAt"],
+               evidenceSha256=prior["evidenceSha256"], sha256=prior["receipt"]["objects"][index])
+    if "ccacheInputs" in scope:
+        ref["entrySha256"] = prior["receipt"]["ccacheEntries"][index]
+        _require(_hex(ref["entrySha256"]), "invalid_object_origin")
+    return ref
 
 
 @dataclass(frozen=True)
@@ -501,12 +509,13 @@ class _ObjectBatch:
     """Verified private copies. Eviction after admission cannot undo a test."""
     admitted: int
     data: dict
+    offers: list
 
 
 def _objects(db, scope):
     offers = [None] * len(scope["objectInputs"])
     now = time.time()
-    objects = _ObjectBatch(int(now), {})
+    objects = _ObjectBatch(int(now), {}, offers)
     if scope["fresh"] or not _exists(db, "whitewh_objects"):
         return offers, objects
     for i in range(len(offers)):
@@ -518,21 +527,34 @@ def _objects(db, scope):
         ticket, raw = row
         ref = _object_origin(db, scope, i, ticket)
         if 0 <= now - ref["measuredAt"] <= scope["objectSeconds"]:
-            _require(raw and _sha(raw) == ref["sha256"], "corrupt_object")
+            _require(raw and _sha(raw) == ref.get("entrySha256", ref["sha256"]), "corrupt_object")
             offers[i], objects.data[i] = ref, raw
     return offers, objects
 
 
 def _check_objects(db, scope, record, original):
     rows = scope.get("objectReuse")
+    ccache = "ccacheInputs" in scope
+    measured = "objects" in record
+    _require(("ccacheHits" in record) == ("ccacheEntries" in record) == (ccache and measured),
+             "invalid_ccache_evidence")
     if "objectInputs" not in scope:
-        _require(rows is None and "objects" not in record, "invalid_object_evidence")
+        _require(rows is None and not measured and not ccache, "invalid_object_evidence")
         return
     _require(type(rows) is list and 2 <= len(rows) == len(scope["objectInputs"]) <= 8
              and not (scope["buildCacheSeconds"] or scope["cacheSeconds"])
              and not (scope["selected"] or scope["reuse"] or scope.get("buildReuse") or "offload" in scope)
              and (not any(rows) or not (original or scope["fresh"])), "invalid_object_reuse")
-    if "objects" in record or record["verdict"] == "pass":
+    if ccache:
+        _require(type(scope["ccacheInputs"]) is list and len(scope["ccacheInputs"]) == len(rows)
+                 and all(map(_hex, scope["ccacheInputs"])), "invalid_ccache_evidence")
+        if measured:
+            hits, entries = record["ccacheHits"], record["ccacheEntries"]
+            _require(type(hits) is list and type(entries) is list and len(hits) == len(entries) == len(rows)
+                     and all(type(hit) is bool and (not hit or row is not None) for hit, row in zip(hits, rows))
+                     and all(pin is None or (_hex(pin) and not any(rows)) for pin in entries),
+                     "invalid_ccache_evidence")
+    if measured or record["verdict"] == "pass":
         values = record.get("objects")
         _require(type(values) is list and len(values) == len(rows) and all(map(_hex, values)),
                  "invalid_object_digests")
@@ -541,14 +563,19 @@ def _check_objects(db, scope, record, original):
             continue
         _require(type(row) is dict and row and row == _object_origin(db, scope, i, row["ticket"])
                  and 0 <= record["measuredAt"] - row["measuredAt"] <= scope["objectSeconds"]
-                 and ("objects" not in record or record["objects"][i] == row["sha256"]),
+                 and (not measured or (ccache and not hits[i]) or record["objects"][i] == row["sha256"]),
                  "invalid_object_reuse")
 
 
-def _save_objects(db, scope, objects):
+def _save_objects(db, scope, objects, record):
     db.execute("""CREATE TABLE IF NOT EXISTS whitewh_objects(
         key TEXT PRIMARY KEY, ticket TEXT NOT NULL, object BLOB NOT NULL)""")
     for i in range(len(scope["objectInputs"])):
+        if "ccacheInputs" in scope:
+            pin = record["ccacheEntries"][i]
+            if pin is None:
+                continue
+            _require(i in objects and _sha(objects[i]) == pin, "corrupt_object")
         raw = objects[i]
         _require(0 < len(raw) <= compile_units.MAX_OBJECT, "invalid_object_size")
         db.execute("INSERT OR REPLACE INTO whitewh_objects VALUES(?,?,?)",
@@ -651,6 +678,12 @@ def _check_worker(scope, record):
     _require(_digest(original) == binding["evidenceSha256"], "changed_worker_evidence")
 
 
+def _notification(request, attempt):
+    # Keep the original request and receipt intact. A replacement can
+    # notify only the same payload after an authenticated absence.
+    return request if attempt == 0 else _digest(["whitewh.build.notify/1", request, attempt])[:32]
+
+
 def _read_result(db, ticket, *, original=False):
     row = _row(db, ticket)
     if not row:
@@ -707,16 +740,25 @@ def _read_result(db, ticket, *, original=False):
                      and (step["expected"] is None or step["expected"] == actual), "invalid_pass")
     result.update(receipt=record, evidenceSha256=evidence)
     if _exists(db, "notifications"):
-        note = db.execute("SELECT * FROM notifications WHERE request=?", (row["request"],)).fetchone()
-        if note:
+        previous = None
+        for attempt in range(4):
+            request = _notification(row["request"], attempt)
+            note = db.execute("SELECT * FROM notifications WHERE request=?", (request,)).fetchone()
+            journal = [tuple(r) for r in db.execute("""SELECT outcome,generation,input_digest FROM control
+                WHERE request=? AND action='notify' ORDER BY seq LIMIT 3""", (request,))]
+            if not note:
+                _require(not journal, "changed_notification")
+                previous = None
+                continue
+            _require(not attempt or previous == "refused", "changed_notification")
             _require(note["activation"] == scope["generation"] and note["digest"] == _sha(proof["payload"].encode())
                      and note["status"] in ("applied", "unknown", "stale", "refused"), "changed_notification")
-            result["status"] = note["status"]
-            journal = db.execute("""SELECT outcome,generation,input_digest FROM control
-                WHERE request=? AND action='notify' ORDER BY seq LIMIT 3""", (row["request"],))
+            result["status"] = previous = note["status"]
+            if attempt:
+                result["notificationAttempt"] = attempt + 1
             states = ["unknown"] + ([] if note["status"] == "unknown" else [note["status"]])
             expected = [(state, scope["generation"], note["digest"]) for state in states]
-            _require([tuple(r) for r in journal] == expected, "changed_notification")
+            _require(journal == expected, "changed_notification")
     return result
 
 
@@ -973,10 +1015,22 @@ def _measure(host, job, gate, inputs, data, cached, handles):
             with host._lock(seconds=1):
                 _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
 
+        hits, new_entries = [], {}
+
         def compile_one(folder, partial, deadline):
             verify()
             _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
-            return sandbox.execute(platform, folder, partial, deadline=deadline)
+            result, raw = sandbox.execute(platform, folder, partial, deadline=deadline)
+            if "ccache" in partial and result["state"] == "passed":
+                index = len(hits)
+                hit, entry = result.pop("ccacheHit"), result.pop("ccacheEntry")
+                if hit:
+                    ref = cached.offers[index]
+                    _require(ref and _sha(raw) == ref["sha256"], "changed_cached_object")
+                if entry and not any(cached.offers):
+                    new_entries[index] = entry
+                hits.append(hit)
+            return result, raw
 
         def execute(**options):
             verify()
@@ -991,7 +1045,13 @@ def _measure(host, job, gate, inputs, data, cached, handles):
                 result, output, objects = compile_units.build(step, tree, cached.data, compile_one)
                 if objects:
                     measured["objects"] = [_sha(objects[j]) for j in range(len(inputs["objectInputs"]))]
-                    cached.data.update(objects)
+                    if "ccacheInputs" in inputs:
+                        measured["ccacheHits"] = hits
+                        measured["ccacheEntries"] = [_sha(new_entries[j]) if j in new_entries else None
+                                                     for j in range(len(objects))]
+                        cached.data.update(new_entries)
+                    else:
+                        cached.data.update(objects)
             else:
                 result, output = sandbox.execute(platform, tree, step, artifact if i else None, **options)
             _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
@@ -1073,7 +1133,7 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=No
             _store_build(host.db, scope, record, output)
         if ("objectInputs" in scope and "quarantineDays" not in scope
                 and record["verdict"] == "pass" and not any(scope["objectReuse"])):
-            _save_objects(host.db, scope, cached.data)
+            _save_objects(host.db, scope, cached.data, record)
         host.db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
         saved = _read_result(host.db, job.ticket)
         _require(saved["scope"] == scope and saved["receipt"] == record, "changed_reservation")
@@ -1140,6 +1200,8 @@ def _report(db, ticket, *, detail=False, suite=None):
                    reuse=scope["reuse"], buildReuse=scope.get("buildReuse"))
         if "objectInputs" in scope:
             row.update(objectReuse=scope["objectReuse"], objects=record.get("objects"))
+            if "ccacheInputs" in scope:
+                row["ccacheHits"] = record.get("ccacheHits")
     return row
 
 
@@ -1163,15 +1225,30 @@ def history(root, *, before=None, limit=10, suite=None):
                     nextBefore=rows[limit - 1]["rowid"] if len(rows) > limit else None)
 
 
-def recover(host, ticket):
+def recover(host, ticket, *, reviewed=None):
     with host._lock(seconds=1):
         result = _read_result(host.db, ticket)
-        if result["status"] != "unknown":
+        if reviewed is not None:
+            _require(reviewed == result, "changed_notification")
+        attempt = result.get("notificationAttempt", 1) - 1
+        if reviewed is not None and "receipt" in result and result["status"] in ("unconfirmed", "refused"):
+            # Only a separately reviewed delivery may cross this boundary.
+            # An unknown request can only look up its original outcome.
+            gate = source.gate(host, ticket, measured=True)
+            if result["status"] == "refused":
+                attempt += 1
+            _require(attempt < 4 and all(result["scope"].get(k) == v for k, v in gate.items()),
+                     "changed_notification")
+            request = _notification(result["request"], attempt)
+            _require(not host.db.execute("SELECT 1 FROM control WHERE action='notify' AND request=? LIMIT 1",
+                                         (request,)).fetchone(), "changed_notification")
+        elif result["status"] != "unknown":
             return result
         _require(result["scope"]["generation"] == host.generation, "stale_generation")
         payload = host.db.execute("SELECT payload FROM whitewh_receipts WHERE ticket=?", (ticket,)).fetchone()[0]
-    # Only an admitted, unresolved notification enters Host's outcome lookup.
-    host.notify(result["request"], payload)
+    # An admitted notification enters only Host's outcome lookup. A saved
+    # measurement with no admission can offer that exact payload once.
+    host.notify(_notification(result["request"], attempt), payload)
     return status(host.root, ticket)
 
 

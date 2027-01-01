@@ -6,11 +6,12 @@ Choose whether to share this information **when you create the team**.
 
 ## Review the scope
 
-In the [new team wizard](new-team.md#optional-review-notes) open Review and select
-**Allow review notes**. Download the provider and check its digest. Install
+In the [new team wizard](new-team.md#optional-review-notes) open Review.
+The wizard and Linux launcher start with **Allow review notes** selected.
+Clear it to keep numeric results only. Download the provider and check its digest. Install
 the file in Extensions. Check the note disclosure, accounts, folders and
 other limits in the native confirmation before enabling the team. The
-choice is off by default. Saving or importing a plan does not grant it.
+stock provider and CLI default to numeric results. Saving or importing a plan does not grant access.
 The [source operator](control.md) remains available for measured builds
 and other steps that need a separate operator.
 

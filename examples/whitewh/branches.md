@@ -119,6 +119,9 @@ after a switch. It leaves edits alone during later work on the same task.
 Use `status` above. Each row shows the effect, worker slot, task, old and
 new refs and commits and the confirmation time. A confirmed switch does
 not prove delivery. Check the [operator audit](control.md) separately.
+Each page contains up to 128 switches and 128 commits. When the result
+includes `nextAfter`, repeat `status` with `--after` and that number.
+An unconfirmed switch on any page makes the status `unknown`.
 
 * **Before Git** — `branch_checkout_not_ready` means the operator did not
   try to switch. Inspect the worktree and preserve unfinished work. Once

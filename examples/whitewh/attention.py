@@ -17,12 +17,12 @@ import uuid
 
 if __package__:
     from . import control
-    from .whitewh import FREE_BUILD, checkpoint_version, initial_plan
+    from .whitewh import FREE_BUILD, checkpoint_version, initial_plan, stage_limit
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import control
-        from whitewh import FREE_BUILD, checkpoint_version, initial_plan
+        from whitewh import FREE_BUILD, checkpoint_version, initial_plan, stage_limit
     finally:
         sys.path.pop(0)
 
@@ -145,9 +145,10 @@ def draft_sha(db):
     return _draft_sha(*_draft(db))
 
 
-def checkpoint(db, team, targets, history, now, add):
+def checkpoint(db, team, targets, history, now, add, *, operations=control.DEFAULT_OPERATIONS):
     version, data, tasks = _draft(db)
     require(data.get("previous_team") == history, "different_history")
+    require(data.get("operation_limit", control.DEFAULT_OPERATIONS) == operations, "different_operation_limit")
     team["revision"] = number(data["revision"], 2**53 - 1)
     slots, phases = len(targets), data["phases"]
     require(len(data["roles"]) == slots and 1 <= len(phases) <= 8
@@ -175,14 +176,14 @@ def checkpoint(db, team, targets, history, now, add):
         elif state in ("queued", "starting", "running") and now - item["created"] >= 1200:
             add("delayed", request=n)
 
-    # The provider bounds every installation to 128 session operations.
     # Gate rows are separate. Read only the fields needed for current waits.
+    bound = stage_limit(operations)
     elapsed, failures, gates = {}, {}, {}
     pending = set()
     stages = ("start", "work", "review", "test", "lead", "verify", "build", "owner", "decide", "land", "command")
     for i, row in enumerate(db.execute("SELECT task,ordinal,slot,kind,state,started,ended "
-                                       "FROM stage_run ORDER BY rowid LIMIT 1025")):
-        require(i < 1024, "size_limit")
+                                       "FROM stage_run ORDER BY rowid LIMIT ?", (bound + 1,))):
+        require(i < bound, "size_limit")
         task, attempt, slot, kind, state, started, ended = row
         number(task, 64, 0)
         number(attempt, 32, 0)
@@ -242,6 +243,10 @@ def checkpoint(db, team, targets, history, now, add):
         require(type(phase["released"]) is bool and type(phase.get("free", False)) is bool)
         if not phase["released"] and phase.get("free"):
             drafts.setdefault(i, 0)
+    # Submitted Standard drafts are already approved. The scheduler removes
+    # their pins on edits, suspension and any change of the agreed policy.
+    for submitted in data.get("standard_auto", {}).get("drafts", {}):
+        drafts.pop(int(submitted), None)
     if drafts:
         pin = _draft_sha(version, data, tasks)
         # Reuse the trusted guest's initial draft guard. An actual approval
@@ -253,7 +258,7 @@ def checkpoint(db, team, targets, history, now, add):
             mode = "free" if phases[i-1].get("free") else "standard"
             add("draft", phase=i, tasks=drafts[i], mode=mode, draftSha256=pin)
     if (active or any(p.get("free") and not p.get("closed") for p in phases)) and (
-            not team["remaining"] or data["effects"] >= 128):
+            not team["remaining"] or data["effects"] >= operations):
         add("exhausted")
 
 
@@ -273,6 +278,7 @@ def inspect(root, team, now, add):
             require(str(uuid.UUID(generation)) == generation == saved["generation"], "wrong_generation")
             require(control.recognized(program) and control.digest(program) == install["digest"], "unknown_program")
             history = control.source_pin(program)
+            operations = control.operation_limit(program)
             host = SimpleNamespace(root=root, generation=generation, db=db)
             require(re.fullmatch("[a-f0-9]{64}", saved["scope_sha"]) and saved["binding"] == control.binding(
                 host, saved["cli"], saved["cli_sha"], saved["scope_sha"]), "wrong_binding")
@@ -285,7 +291,7 @@ def inspect(root, team, now, add):
             if state == "active" and install["expires"] <= now:
                 state = "expired"
             team.update(status=state, generation=generation, programSha256=install["digest"],
-                        scopeSha256=saved["scope_sha"], remaining=number(install["budget"], 128, 0))
+                        scopeSha256=saved["scope_sha"], remaining=number(install["budget"], operations, 0))
             if state != "active":
                 add("inactive")
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
@@ -320,7 +326,7 @@ def inspect(root, team, now, add):
             else:
                 stamp(marker, private=False)
                 with snapshot(path) as store:
-                    checkpoint(store, team, targets, history, now, add)
+                    checkpoint(store, team, targets, history, now, add, operations=operations)
         require(stamp(root, folder=True) == directory, "changed")
     finally:
         os.close(fd)

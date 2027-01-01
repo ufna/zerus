@@ -14,7 +14,7 @@ pushes changes. Check that the selected source contains the accepted work.
    how many tasks have been accepted since then and the proposed task
    number. A new build uses one of 64 task slots. It costs a send to the
    Lead and, if necessary, one session start. Leave room in the operator
-   grant as well as the team's 128 operations.
+   grant as well as the team's [operation limit](quota.md).
 3. Choose **Request phase build** to keep intake open. Choose **Request
    phase build and close intake on success** to close after this attempt
    passes. The [command IDs](control.md#draft-approve-and-run) are

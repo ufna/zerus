@@ -93,7 +93,7 @@ def _assignments(data, tasks, phases):
     """Plan cards omit long details, role constraints and some routes. Keep whole draft fields."""
     allowed = set("n phase text details criteria deps minutes owner routes rounds pipeline automatic_slot "
                   "output paths advisory standby parent children sublead work_role stage_roles model_routes "
-                  "urgent escalate may_wait read_only share_report state ordinal index reason note created".split())
+                  "urgent escalate may_wait read_only share_report predecessors state ordinal index reason note created".split())
     assignments = []
     for task in tasks.values():
         if task["phase"] not in phases:
@@ -232,7 +232,9 @@ def _approval(host, program, path, item, team, *, applying=False):
     limits = {(r["limit"], r["per_hour"]) for r in owners}
     require(len(limits) == 1 and len(owners) <= 8, "changed_installation")
     limit, hourly = limits.pop()
-    require(remaining == team["remaining"] <= limit <= 128 and expires > time.time(), "changed_installation")
+    require(remaining == team["remaining"] <= limit <= control.MAX_OPERATIONS
+            and max(control.DEFAULT_OPERATIONS, limit) == control.operation_limit(program)
+            and expires > time.time(), "changed_installation")
     slots = []
     for n, target in enumerate(host.targets.values(), 1):
         slot, = target["slots"]

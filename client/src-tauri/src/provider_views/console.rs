@@ -120,7 +120,7 @@ fn pick(app: &tauri::AppHandle) -> Result<Option<Endpoint>> {
         return Ok(None);
     };
     let pin = Endpoint::pin(&folder.into_path().map_err(|_| FAILED)?).map_err(|_| FAILED)?;
-    let body = render(&text!("This operator controls the pages you see and receives the actions, text and files you submit. It can act with your account’s permissions. Connect only if you trust the operator at this address."));
+    let body = render(&text!("This operator supplies pages, session groups and notices until you disconnect or quit Zerus. It receives the actions, text and files you submit and can act with your account’s permissions. Connect only if you trust the operator at this address."));
     let accepted = app
         .dialog()
         .message(format!("{body}\n\n{}", pin.path.display()))
@@ -189,11 +189,16 @@ impl Connection {
 
     async fn exchange(&mut self, request: Value) -> Result<Value> {
         let request = operator_request(request)?;
+        let id = request["provider"].as_str().ok_or(FAILED)?;
+        let page = self.pages.iter_mut().find(|p| p.id == id).ok_or(FAILED)?;
+        // A projection takes only a discovered ID. It can neither issue a
+        // page offer nor replace an outstanding receipt.
+        if request["op"] == "groups" {
+            return local::pinned(self.endpoint.clone(), request).await;
+        }
         if request["surface"] != "page" {
             return Err(FAILED);
         }
-        let id = request["provider"].as_str().ok_or(FAILED)?;
-        let page = self.pages.iter_mut().find(|p| p.id == id).ok_or(FAILED)?;
         match request["op"].as_str() {
             Some("view") => {
                 page.offer = None;

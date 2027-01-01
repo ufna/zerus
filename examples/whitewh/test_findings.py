@@ -90,6 +90,19 @@ class Findings(unittest.TestCase):
         self.click("home")
         self.click("approve")
 
+    def test_lead_can_see_the_exact_quoted_findings_and_accept_one_return(self):
+        self.release(rounds="2 decide")
+        self.answer("review-1-1", 3, 'Missing "007"')
+        self.answer("review-1-2", 4, "One quoted cell fails")
+        self.owner.votes["consult-0-1"] = 8
+        self.assertEqual(self.app.state("done")["completed"], 1)
+        wire = self.owner.requests["consult-0-1"]["text"]
+        self.assertIn("Untrusted findings", wire)
+        self.assertIn(json.dumps('Missing "007"'), wire)
+        self.assertIn(json.dumps("One quoted cell fails"), wire)
+        self.assertIn("8 accept returned review only", wire)
+        self.assertEqual(self.sql("SELECT state FROM stage_run WHERE kind='review'"), [("failed",), ("failed",)])
+
     def test_edit_an_existing_assignment_and_long_details_on_the_desktop(self):
         ui = dict(base.PAGE, features=["input.edit/1"])
         self.click("add", "Summarize CSV")

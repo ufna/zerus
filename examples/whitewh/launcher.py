@@ -23,6 +23,7 @@ try:
     import launch_runtime
     import phone_status
     import usage
+    import whitewh
 finally:
     sys.path.pop(0)
 
@@ -102,6 +103,16 @@ def field(window, title, value="", *, kind="folder", hint=""):
     return entry, stack(label(title, "small"), row)
 
 
+def reader(text, height):
+    area = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
+                        wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=10, right_margin=10, top_margin=8)
+    area.get_buffer().set_text(text)
+    scroll = Gtk.ScrolledWindow(min_content_height=height, vexpand=True)
+    scroll.set_overlay_scrolling(False)
+    scroll.add(area)
+    return scroll
+
+
 def confirm(window, title, message, action, details="", *, danger=False):
     dialog = Gtk.Dialog(title=title, transient_for=window, modal=True, destroy_with_parent=True)
     dialog.set_default_size(654, -1)
@@ -113,12 +124,7 @@ def confirm(window, title, message, action, details="", *, danger=False):
     body = stack(label(title, "title"), label(message, selectable=True))
     body.set_border_width(20)
     if details:
-        area = Gtk.TextView(editable=False, cursor_visible=False, monospace=True,
-                            wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=10, right_margin=10, top_margin=8)
-        area.get_buffer().set_text(details)
-        scroll = Gtk.ScrolledWindow(min_content_height=270, vexpand=True)
-        scroll.add(area)
-        body.pack_start(scroll, True, True, 0)
+        body.pack_start(reader(details, 270), True, True, 0)
     dialog.get_content_area().pack_start(body, True, True, 0)
     dialog.show_all()
     try:
@@ -129,6 +135,21 @@ def confirm(window, title, message, action, details="", *, danger=False):
 
 def failure(error):
     code = str(error) if isinstance(error, control.Refused) else ""
+    field = re.fullmatch(r"invalid_plan_field ([a-z0-9 .+]{1,32})", code)
+    if field:
+        return f"Check {field[1]} in the team plan and open the corrected file again."
+    if code == "invalid_plan_json":
+        return "Choose a whitewh.team/1 plan in UTF-8 JSON with no duplicate keys."
+    if code == "unreadable_plan":
+        return "Choose a regular team plan file up to 64 KiB. Use its real path without links."
+    if code == "changed_plan":
+        return "The selected plan changed. Open the file again to review the new draft."
+    if code == "plan_over_budget":
+        return "Choose enough starts and sends for one pass, or split the plan into smaller teams."
+    if code == "different_operation_limit":
+        return "Choose the limit used to generate this team program. The default program supports up to 128."
+    if code == "owner_settings_unsupported":
+        return "Check that this Zerus installation supports the slot count and any review notes you selected."
     if code == "different_cli":
         return "The selected executable must match the exact hgs path in the configuration."
     if code == "wrong_target_count":
@@ -140,6 +161,71 @@ def failure(error):
 
 def expiry(timestamp):
     return time.strftime("%Y-%m-%d %H:%M:%S %Z", time.localtime(timestamp))
+
+
+def notes_picker(enabled=True):
+    notes = Gtk.CheckButton(label="Allow review notes   /   1,024-byte messages and 384-byte notes")
+    notes.set_active(enabled)
+    return notes, stack(notes, label("A worker can receive a checker's notes on a retry. "
+                                    "Keep secrets out of notes and treat them as untrusted text.", "small"))
+
+
+def amount(count, noun):
+    return f"{count} {noun}" + ("" if count == 1 else "s")
+
+
+def cost(draft, limit=None):
+    estimate = draft["onePass"]
+    total = estimate["operations"]
+    line = (f"One pass needs {total} operations "
+            f"({amount(estimate['starts'], 'start')} and {amount(estimate['sends'], 'send')}).")
+    if total > control.MAX_OPERATIONS:
+        return line + " Split the plan to fit the 1,024-operation limit."
+    if draft["overBudget"] and (limit is None or total > limit):
+        return line + f" Select at least {total} starts and sends in setup."
+    if limit is not None and total > limit:
+        return line + " The selected limit will stop the queue early."
+    return line + " Allow extra for retries."
+
+
+def plan_details(draft, *, preview=False):
+    """Describe the original draft with the same initial routes as the trusted provider."""
+    plan = draft["plan"]
+    members = plan["members"]
+    gates = {"decide": "Owner decision", "owner": "Owner build decision", "build": "Build (measured)"}
+    lines = [] if preview else [plan["name"], plan["goal"], ""]
+    number = 0
+    for i, phase in enumerate(plan["phases"], 1):
+        extra = ""
+        if i > 1:
+            extra += "   /   Waits for earlier phases" if phase["barrier"] else "   /   Can overlap"
+        if i == len(plan["phases"]) and plan.get("intake") == "free":
+            extra += "   /   Free intake"
+        lines += [f"Phase {i}   /   {phase['name']}{extra}"]
+        for task in phase["tasks"]:
+            number += 1
+            pipeline = task["pipeline"]
+            steps = []
+            for kind in ("work", *whitewh.CATALOG[pipeline]):
+                slot = whitewh.executor(dict(task, routes=[0, 0, 0]), kind, len(members))
+                steps.append(f"{kind.title()} {slot} ({members[slot - 1]})" if slot else gates.get(kind, kind.title()))
+            if pipeline == "none":
+                steps.append("Accept on worker pass")
+            lines += ["", f"#{number}   {task['text']}", "Criteria   " + (task["criteria"] or "None supplied")]
+            if "details" in task:
+                lines.append("Details   " + task["details"])
+            needs = ", ".join(f"#{n}" for n in task["deps"]) or "None"
+            lines += [f"{task['minutes']} min   /   Depends on   {needs}", f"{pipeline}   /   " + " → ".join(steps)]
+        lines.append("")
+    lines.append("Member slots")
+    lines.extend(f"{i}   {name}" for i, name in enumerate(members, 1))
+    lines += ["", f"Messages up to {draft['maxTextBytes']} bytes",
+              f"Review notes up to {draft['resultTextBytes']} bytes" if draft["resultTextBytes"] else "Numeric replies",
+              "File   " + draft["source"], "JSON SHA-256   " + draft["fileSha256"],
+              "Program SHA-256   " + draft["sha256"]]
+    if preview:
+        lines.append("Choosing more than 128 starts and sends changes the program digest. Check it at approval.")
+    return "\n".join(lines)
 
 
 def describe(review):
@@ -155,7 +241,9 @@ def describe(review):
     if "per_hour" in plan:
         summary += f"\nHourly limit per computer   {plan['per_hour']}"
     if scope.get("resultTextBytes"):
-        summary += f"\nResults may include up to {scope['resultTextBytes']} bytes of text."
+        summary += f"\nMessages up to 1,024 bytes. Results may include up to {scope['resultTextBytes']} bytes of text."
+    if "draft" in review:
+        summary += "\n" + cost(review["draft"], plan["limit"])
     return summary
 
 
@@ -167,14 +255,18 @@ def details(review):
         slot = target["slots"][0]
         action = "Attach" if "existing" in slot else "Start"
         route = "SSH " + target["alias"] if target.get("alias") else "Local"
-        lines += ["", f"Slot {i}    {action} {slot['agent'].title()}    {route}",
+        name = "    " + review["draft"]["plan"]["members"][i - 1] if "draft" in review else ""
+        lines += ["", f"Slot {i}    {action} {slot['agent'].title()}    {route}{name}",
                   f"Folder    {slot['folder']}"]
         if "existing" in slot:
             lines.append("Session    " + slot["existing"]["name"])
         for key in ("account", "model", "effort"):
             if key in slot:
                 lines.append(key.title() + "    " + slot[key])
-    lines += ["", "Complete approval", json.dumps(review, indent=2, ensure_ascii=True)]
+    if "draft" in review:
+        lines += ["", "Original draft at installation", plan_details(review["draft"])]
+    approval = dict(scope=scope, scopeSha256=review["scopeSha256"])
+    lines += ["", "Complete approval", json.dumps(approval, indent=2, ensure_ascii=True)]
     return "\n".join(lines)
 
 
@@ -185,27 +277,32 @@ def setup_paths(window):
     return cli, executable, home, workspace
 
 
-def agent_picker():
+def agent_picker(members=None):
     choice = Gtk.ComboBoxText()
     choice.append("codex", "Codex")
     choice.append("claude", "Claude")
     choice.append("mixed", "Choose by slot")
     choice.set_active(0)
     count = Gtk.SpinButton.new_with_range(3, 16, 1)
-    count.set_value(4)
+    count.set_value(len(members) if members else 4)
     slots = []
     grid = Gtk.Grid(column_spacing=10, row_spacing=8)
-    for i in range(16):
+    for i in range(len(members) if members else 16):
         item = Gtk.ComboBoxText()
         item.append("codex", f"{i + 1}   Codex")
         item.append("claude", f"{i + 1}   Claude")
         item.set_active(0)
-        grid.attach(item, i % 4, i // 4, 1, 1)
+        cell = item
+        if members:
+            name = label(members[i], "small")
+            name.set_max_width_chars(15)
+            cell = stack(name, item)
+        grid.attach(cell, i % 4, i // 4, 1, 1)
         slots.append(item)
     group = Gtk.Revealer()
-    group.add(stack(stack(label("Slots in program order", "small"), count, horizontal=True),
-                    label("Use four for the default program. Match the size and order of a custom team.", "small"),
-                    grid))
+    group.add(grid if members else stack(
+        stack(label("Slots in program order", "small"), count, horizontal=True),
+        label("Use four for the default program. Match the size and order of a custom team.", "small"), grid))
 
     def update(*_):
         group.set_reveal_child(choice.get_active_id() == "mixed")
@@ -248,9 +345,10 @@ class Window(Gtk.Window):
         self.add(shell)
         self.start()
 
-    def screen(self, title, intro, *parts):
+    def screen(self, title, intro, *parts, spacing=16):
         for widget in self.body.get_children():
             widget.destroy()
+        self.body.set_spacing(spacing)
         for item in (label(title, "title"), label(intro, "small"), *parts):
             self.body.pack_start(item, False, False, 0)
         self.message.set_text("")
@@ -298,9 +396,10 @@ class Window(Gtk.Window):
         self.home = self.team = None
         self.screen("Open a team",
                     "Give a team a private workspace for its settings. Keep the project files separate.",
-                    stack(label("New local team"), label("Start with four slots or choose a reviewed program "
-                          "from New team. You decide the folder, time and session budget before installation.", "small"),
-                          button("Set up a team", self.setup, "primary"), style="box"),
+                    stack(label("New local team"), label("Open the JSON from new-team.html or a Lead. "
+                          "You can also set up an empty team or use a reviewed program.", "small"),
+                          stack(button("Open team plan…", self.open_plan, "primary"),
+                                button("Set up a team", self.setup), horizontal=True), style="box"),
                     stack(label("Prepared configuration"), label("Use a private control.py configuration for "
                           "different folders, account settings, existing sessions or remote computers.", "small"),
                           button("Import configuration…", self.import_config), style="box"),
@@ -373,11 +472,41 @@ class Window(Gtk.Window):
                     stack(button("Back", self.start), button("Review configuration…", preview, "primary"),
                           horizontal=True))
 
-    def setup(self):
+    def open_plan(self):
+        source = choose(self, "Open a team plan in JSON", folder=False)
+        if source:
+            self.work("Checking the team plan…",
+                      lambda: launch_team.preview_plan(Path(source), findings=True), self.plan)
+
+    def plan(self, draft):
+        stats = draft["onePass"]
+        counts = "   /   ".join((f"{draft['slots']} members", amount(stats["phases"], "phase"),
+                                 amount(stats["tasks"], "task")))
+        notes, option = notes_picker(bool(draft["resultTextBytes"]))
+
+        def change_notes(*_):
+            enabled = notes.get_active()
+
+            def preview():
+                updated = launch_team.preview_plan(Path(draft["source"]), findings=enabled)
+                control.require(updated["fileSha256"] == draft["fileSha256"], "changed_plan")
+                return updated
+
+            self.work("Checking the plan and reply limits…", preview, self.plan, lambda: self.plan(draft))
+
+        notes.connect("toggled", change_notes)
+        actions = stack(button("Back", self.start), button("Choose another…", self.open_plan), horizontal=True)
+        if stats["operations"] <= control.MAX_OPERATIONS:
+            actions.add(button("Set up this team", lambda: self.setup(draft), "primary"))
+        self.screen("Review team plan", "Check each task and who reviews it. This preview grants no access.",
+                    stack(label(draft["plan"]["name"] + "   /   " + counts, "accent"),
+                          label(draft["plan"]["goal"]), label(cost(draft), "small"), style="box"),
+                    reader(plan_details(draft, preview=True), 240), option, actions)
+
+    def setup(self, draft=None):
         folder, project = field(self, "Shared project folder", hint="An existing folder for all sessions")
-        program, source = field(self, "Team program  /  optional", kind="file", hint="Default team with four slots")
         cli, executable, home, workspace = setup_paths(self)
-        agent, roster, agents = agent_picker()
+        agent, roster, agents = agent_picker(draft["plan"]["members"] if draft else None)
 
         def reveal_slots(*_):
             if roster.get_child_revealed():
@@ -387,12 +516,23 @@ class Window(Gtk.Window):
         roster.connect("notify::child-revealed", reveal_slots)
         duration = Gtk.SpinButton.new_with_range(1, 1440, 5)
         duration.set_value(45)
-        budget = Gtk.SpinButton.new_with_range(1, 128, 1)
+        budget = Gtk.SpinButton.new_with_range(1, control.MAX_OPERATIONS, 1)
         budget.set_value(32)
+        if draft:
+            estimate = label(cost(draft, 32), "small")
+            budget.connect("value-changed", lambda b: estimate.set_text(cost(draft, b.get_value_as_int())))
+            source = stack(label(f"{draft['plan']['name']}   /   {draft['slots']} slots", "accent"), estimate)
+        else:
+            program, custom_program = field(self, "Team program  /  optional", kind="file",
+                                            hint="Default team with four slots")
+            notes, option = notes_picker()
+            program.connect("changed", lambda entry: option.set_visible(not entry.get_text()))
+            source = stack(custom_program, option)
 
         def preview():
             self.home = Path(home.get_text())
-            custom = program.get_text()
+            custom = "" if draft else program.get_text()
+            findings = draft is None and not custom and notes.get_active()
             args = (self.home, Path(folder.get_text()), Path(cli.get_text()), agents(),
                     duration.get_value_as_int(), budget.get_value_as_int())
             if not confirm(self, "Check this Zerus installation?",
@@ -402,18 +542,21 @@ class Window(Gtk.Window):
                 return
 
             def prepare():
-                return launch_team.prepare(*args, program=Path(custom) if custom else None)
+                return launch_team.prepare(*args, program=Path(custom) if custom else None, draft=draft,
+                                           findings=findings)
 
             self.work("Checking support and preparing settings…",
                       lambda: launch_runtime.new_home(*args[:3], prepare), self.review)
 
+        back = (lambda: self.plan(draft)) if draft else self.start
         self.screen("New local team", "Use a fresh private folder outside the project. Keep the same installed "
                     "CLI until you revoke access.", project, workspace, executable, source,
                     stack(stack(label("New sessions", "small"), agent),
                           stack(label("Minutes", "small"), duration), stack(label("Starts and sends", "small"), budget),
                           horizontal=True),
                     roster,
-                    stack(button("Back", self.start), button("Review access…", preview, "primary"), horizontal=True))
+                    stack(button("Back", back), button("Review access…", preview, "primary"), horizontal=True),
+                    spacing=10)
 
     def review(self, review):
         if confirm(self, "Allow this team to use Zerus?",

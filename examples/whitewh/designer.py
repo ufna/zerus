@@ -18,12 +18,12 @@ import sys
 import uuid
 
 if __package__:
-    from .configure import recognized, checkpoint_team
-    from .whitewh import pipeline_stages
+    from .configure import recognized, checkpoint_team, operation_limit, DEFAULT_OPERATIONS
+    from .whitewh import pipeline_stages, stage_limit
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from configure import recognized, checkpoint_team
-    from whitewh import pipeline_stages
+    from configure import recognized, checkpoint_team, operation_limit, DEFAULT_OPERATIONS
+    from whitewh import pipeline_stages, stage_limit
     sys.path.pop(0)
 
 HERE = Path(__file__).resolve().parent
@@ -61,8 +61,9 @@ def canonical(value):
 class Pages:
     """One writer. Stop at any intervening revision, stale offer or lost result."""
 
-    def __init__(self, request, *, title_bytes=108):
+    def __init__(self, request, *, title_bytes=108, operations=DEFAULT_OPERATIONS):
         self.request = request
+        self.operations = operations
         self.title_bytes = title_bytes
         self.read()
 
@@ -142,8 +143,8 @@ class Pages:
         selected = self.home_phase()
         first = self.view["rows"][0]
         accepted, total, returns, effects = map(int, match(
-            r"(\d+) of (\d+) accepted, (\d+) returned, (\d+) of 128 operations reserved", first["value"]))
-        check(total <= LIMIT)
+            rf"(\d+) of (\d+) accepted, (\d+) returned, (\d+) of {self.operations} operations reserved", first["value"]))
+        check(total <= LIMIT and effects <= self.operations)
         goal = fields(self.view["rows"]).get("Goal", "")
         team = self.view["title"].removesuffix(" / Plan")
         self.click("workflow")
@@ -323,11 +324,12 @@ def include_timing(snapshot, checkpoint, program):
             check(n == task["id"] == data["n"] and task["title"] == data["text"]
                   and task["attempt"] == data["ordinal"] and task["phase"] == data["phase"])
         # A single bounded scan covers every stage in this installation.
+        bound = stage_limit(operation_limit(program))
         rows = db.execute("""SELECT task,ordinal,kind,slot,state,started,ended FROM stage_run
-                             WHERE task>0 AND kind!='start' ORDER BY rowid LIMIT 1025""")
+                             WHERE task>0 AND kind!='start' ORDER BY rowid LIMIT ?""", (bound + 1,))
         busy_until = {}
         for i, (n, attempt, kind, slot, state, started, ended) in enumerate(rows):
-            check(i < 1024 and 1 <= n <= len(tasks) and 1 <= attempt <= tasks[n - 1]["attempt"])
+            check(i < bound and 1 <= n <= len(tasks) and 1 <= attempt <= tasks[n - 1]["attempt"])
             gates = ("owner", "decide", "build", "land", "command")
             check(kind in ("work", "verify", "review", "test", "lead", *gates))
             check(0 <= slot <= len(snapshot["roles"]) and (slot == 0) == (kind in gates))
@@ -416,7 +418,8 @@ def run(args):
         check(recognized(program), "Unrecognized provider release")
         scope = identity(host, sha256(program).hexdigest())
         registry = SourceViews if host._has("whitewh_control") else SessionViews
-        pages = Pages(registry([host]).request, title_bytes=384 if host.text_bytes(program) == 1024 else 108)
+        pages = Pages(registry([host]).request, title_bytes=384 if host.text_bytes(program) == 1024 else 108,
+                      operations=operation_limit(program))
         if args.command == "apply":
             apply_edits(pages, scope, patch, approval)
             print("Applied draft changes", len(patch["changes"]), "at revision", pages.revision)

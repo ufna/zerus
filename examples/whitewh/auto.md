@@ -16,6 +16,67 @@ attempt. Run one coordinator and keep the verified kit unchanged. Closing
 the terminal can interrupt an operation. Neither command installs a
 background service or changes the desktop registry.
 
+## Approve several exact builds in advance
+
+For several Build gates on the **same committed source**, a standing
+policy can authorize up to 16 task attempts at once. Each task must be
+released and on its named attempt. Use one `--pair TASK:ATTEMPT` per
+task. A retry needs its own review. The only mode is a fresh full build
+with every suite in the [reviewed local recipe](runner.md). Choose a
+deadline within the installation grant.
+
+```bash
+tool=examples/whitewh/auto.py
+deadline=$(date -d '+10 minutes' +%s)
+builds=(--operator "$OPERATOR" --repo "$REPO" --head "$HEAD_ID"
+        --recipe "$RECIPE" --full --until "$deadline" --pair 1:1 --pair 2:1)
+python3 -IB "$tool" policy-plan "${builds[@]}"
+```
+
+Check the installation, task titles, attempt numbers, stage lists,
+repository and full commit ID. Verify the recipe and each command
+yourself. The plan includes the recipe, toolchain and source digests.
+Keep this output private. To enable the reviewed policy, set
+`REVIEWED_SHA256` to its `scopeSha256`. Use the same arguments.
+
+```bash
+policy=(--operator "$OPERATOR" --scope "$REVIEWED_SHA256")
+python3 -IB "$tool" policy-enable "${builds[@]}" --scope "$REVIEWED_SHA256"
+python3 -IB "$tool" policy-status "${policy[@]}"
+```
+
+At a Build stop your existing coordinator can invoke the same command
+for every approved attempt without another review.
+
+```bash
+python3 -IB "$tool" policy-run "${policy[@]}"
+```
+
+Each invocation handles only the current gate. It returns `waiting`
+when there is no gate. It never schedules a session or sends an agent a
+message. Use the existing coordinator to continue after an applied pass.
+A different gate or attempt, pause, changed assignment, changed source
+or recipe, quarantined suite, or expired grant stops measurement.
+Pipelines containing Land or Command and tasks with a shared edit
+baseline are ineligible. Working files, affected builds, external assets
+and remote workers are outside this approval.
+
+To disable the policy and check the private record, run
+
+```bash
+python3 -IB "$tool" policy-revoke "${policy[@]}"
+python3 -IB "$tool" policy-status "${policy[@]}"
+```
+
+The operator serializes revocation with admission. Admission records a
+single use in its private database after the input checks and before
+the runner starts a project command. Revocation prevents new admissions.
+An admitted build can finish. Each pair remains spent across restarts
+and later policies. After a lost reply check **policy-status**.
+`reserved` means admission completed without a matching runner entry.
+`unconfirmed` or `unknown` requires inspection of the original evidence.
+Never repeat an uncertain build. A fresh attempt needs a new review.
+
 ## Set a boundary for the build
 
 Use a team with an approved phase, a pipeline containing Build and a

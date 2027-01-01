@@ -13,6 +13,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     from import_fork import unique
+    from configure import operation_limit
     from source_archive import (ReviewError, _require, _sha, canonical, channel, checked_team,
                                 recognized, session_host, session_update)
 finally:
@@ -120,7 +121,7 @@ def plan(host, title, limit, expires, *, separate_phase=False):
         # Guest reservations can precede their owner reservation. Credit only
         # effects already accounted for by both sides of this installation.
         charged = host.db.execute("SELECT count(*) FROM effects").fetchone()[0]
-        ceiling = min(128, row["budget"] + min(m["effects"], charged))
+        ceiling = min(operation_limit(row["program"]), row["budget"] + min(m["effects"], charged))
         scope = dict(version=3 if separate_phase else 2, generation=host.generation,
                      program=active["digest"], team=m["name"], phase=number,
                      expires=expires, limit=limit, ceiling=ceiling, policy=policy(m))
