@@ -52,6 +52,12 @@ import { watchDetailRemoval } from "./detail-removal";
 import { lazyView } from "../lazy-view";
 import { LazyBoundary } from "../lazy-boundary";
 import { ComposerDialogsSlot } from "./lazy-slots";
+// Keep the inspector code lazy, but have its styles ready before selection.
+// Pending stylesheet links can give WebKit an initial zero-sized detail pane.
+import "../styles/inspector-packages.css";
+import "../styles/session-widgets.css";
+import "../styles/inspector.css";
+
 // Opened on demand, outside the entry chunk and preloaded on idle (zerus-ycycu).
 const TerminalTab = lazyView(() => import("./Terminal"), (m) => m.TerminalTab);
 

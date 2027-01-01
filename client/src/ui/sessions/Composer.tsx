@@ -420,28 +420,29 @@ export function Composer() {
     });
     // Composer chords go through the window router (store/shortcuts.ts) while the focus is in the field.
     const stops = [onCommand("message.send", send, () => editor)];
-    if (root.clientWidth) setWidth(root.clientWidth);
-    // Measure the slot and the three groups before paint. Their widths stay
-    // independent of the chosen row, unlike the composer's height.
+    // Let the first layout include the whole selection batch. A width read
+    // during mount forces WebKit to lay out the list in the middle of it.
     let resizeFrame: number | undefined;
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+    const layout = () => {
+      resizeFrame = undefined;
+      const nextWidth = root.clientWidth;
+      if (!nextWidth) return;
+      // Changing breakpoints can hide the status detail. Measure the new
+      // groups so the controls do not move out and back over two frames.
+      setWidth(nextWidth);
       const available = navigationRow.getBoundingClientRect().width;
       const half = (available - navigation.getBoundingClientRect().width) / 2;
       const right = metrics.getBoundingClientRect().width;
       setInlineActivity(Math.max(sessionStatus.getBoundingClientRect().width, right) <= half);
-      // The caption and toolbar breakpoints resize the observed groups.
-      // Apply only their latest measurements outside ResizeObserver delivery.
-      const room = Math.max(0, Math.floor((right > half ? available - right : half) - 6));
-      const nextWidth = root.clientWidth;
-      if (resizeFrame !== undefined) cancelAnimationFrame(resizeFrame);
-      if (nextWidth !== width() || room !== statusRoom()) {
-        resizeFrame = requestAnimationFrame(() => {
-          resizeFrame = undefined;
-          setWidth(nextWidth);
-          setStatusRoom(room);
-        });
-      }
+      setStatusRoom(Math.max(0, Math.floor((right > half ? available - right : half) - 6)));
+    };
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      // Fit the controls before the first paint. Later changes also resize
+      // Activity, so coalesce them outside observer delivery.
+      if (width() === Infinity) layout();
+      else if (resizeFrame === undefined) resizeFrame = requestAnimationFrame(layout);
     });
+    if (!observer && root.clientWidth) setWidth(root.clientWidth);
     for (const element of [navigationRow, sessionStatus, navigation, metrics]) observer?.observe(element, { box: "border-box" });
     onCleanup(() => {
       for (const stop of stops) stop();
