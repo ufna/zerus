@@ -331,7 +331,9 @@ Keep the compiler in `argv`. The [prerequisite check](tools.md) includes
 compiler and refuses a missing or untrusted tool. This mode uses ccache's
 local result format and per-call statistics. The [linked worktree
 tests](test_ccache.py) cover C++ with and without the wrapper. Versions
-4.12.2 and 4.14.1 have been tested on Linux.
+4.12.2 and 4.14.1 have been tested on Linux. For packages linked to
+hwloc, the wrapper uses portable CPU discovery inside the sandbox.
+It needs no access to the computer's sysfs.
 
 1. Start with `--fresh` or `--full`. Each compilation starts with a new
    private cache in sandbox memory. The operator keeps one embedded result

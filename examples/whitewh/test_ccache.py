@@ -251,6 +251,15 @@ int main() {
         self.assertEqual(runner.clear_build_cache(self.case.host), {"cleared": 2})
         self.assertEqual(runner.status(self.case.root, job.ticket), second)
 
+    def test_compiler_warning_prevents_only_that_unit_from_seeding_a_cache_entry(self):
+        self.prepare()
+        self.run_job(self.job, [False, False])
+        job, objects = self.linked("src/detail.hpp", "#warning Check value\n#define VALUE 43\n")
+        result = self.run_job(job, [True, True])
+        self.assertEqual(result["receipt"]["objects"], objects)
+        self.assertEqual(result["receipt"]["ccacheHits"], [True, False])
+        self.assertFalse(result["receipt"]["ccacheEntries"][1])
+
     def test_real_ccache_tool_change_bad_entry_and_final_pin(self):
         self.prepare()
         self.run_job(self.job, [False, False])
