@@ -143,7 +143,20 @@ verdict and 1 for a missing ticket.
 Quarantine follows the exact suite name across recipes and linked
 worktrees in this operator and Git repository. Keep names stable.
 Other suites may run independently. Affected plans, even with `--fresh`,
-stop at `suite_quarantined`. There is no automatic expiry or override.
+stop at `suite_quarantined`. Time alone cannot establish that the suite
+is healthy.
+
+For a minimum waiting period on the local runner, replace `--recheck`
+below with `--quarantine-days 7` on both commands. Use an integer from
+1 to 3650. This option requires an active quarantine and a full committed
+run. Planning refuses until every affected hold has reached that age
+since the original failed measurement started. A remote measurement uses
+the trusted worker's clock. Clock skew can shift the earliest eligible
+time. Check the original tickets,
+the chosen `quarantineDays` and each Unix timestamp in `recheckAfter`.
+A successful plan still needs a reviewed run, a clean result and confirmed
+delivery. No timer starts a build or publishes a branch. Without a time
+policy you can request a full recheck at any time using these steps.
 
 1. Investigate the original ticket in `diagnostics`. Compare its recipe
    and command digests with the proposed fix. Review the corrected test

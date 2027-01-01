@@ -365,17 +365,47 @@ def report(operators, *, limit=12, offset=0, expect=None):
                 nextOffset=end if end < len(rows) else None, queueSha256=key)
 
 
+def check_tools(result, operators, name, recipe, expected):
+    """Annotate one visible Build. Advisory data never changes a decision digest."""
+    matches = [row for row in result["rows"] if row["team"] == name and row["kind"] == "build"]
+    require(len(matches) == 1, "build_not_on_page")
+    item = matches[0]
+    team = next(t for t in result["teams"] if t["name"] == name)
+    require(team["status"] == "active", "inactive_operator")
+    if __package__:
+        from . import tools
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import tools
+        finally:
+            sys.path.pop(0)
+    try:
+        check = tools.current_gate(Path(dict(operators)[name]), item["task"], item["attempt"],
+                                   Path(recipe), expected, generation=team["generation"], revision=team["revision"])
+    except tools.ReviewError as error:
+        raise Invalid("check_build_and_recipe") from error
+    # Only the local tool check's fixed dependencies and advice are public.
+    # In particular the private recipe identity, file names and commands stay out.
+    return dict(team=name, task=item["task"], attempt=item["attempt"], recipeSha256=expected,
+                status=check["status"], stepCount=check["stepCount"], issues=check["issues"])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--operator", action="append", required=True, metavar="NAME=/absolute/folder")
+    parser.add_argument("--tools", nargs=3, metavar=("NAME", "RECIPE", "SHA256"),
+                        help="Check all local prerequisites for one Build on this page")
     parser.add_argument("--limit", type=int, default=12)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--expect")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
-        result = report([item.partition("=")[::2] for item in args.operator], limit=args.limit,
-                        offset=args.offset, expect=args.expect)
+        operators = [item.partition("=")[::2] for item in args.operator]
+        result = report(operators, limit=args.limit, offset=args.offset, expect=args.expect)
+        if args.tools:
+            result["toolCheck"] = check_tools(result, operators, *args.tools)
     except Invalid as error:
         print(json.dumps(dict(error=str(error))), file=sys.stderr)
         return 2
@@ -388,10 +418,15 @@ def main(argv=None):
         for row in result["rows"]:
             fields = " ".join(f"{k}={v}" for k, v in row.items() if k not in ("team", "kind", "action"))
             print(row["team"], row["kind"], fields, row["action"])
+        if check := result.get("toolCheck"):
+            print(check["team"], "Local prerequisites", check["status"], check["recipeSha256"])
+            for issue in check["issues"]:
+                print(issue["name"], issue["status"], "steps", *issue["steps"], issue["offer"])
         print("Queue SHA-256", result["queueSha256"])
         if result["nextOffset"] is not None:
             print("Next page", "--offset", result["nextOffset"], "--expect", result["queueSha256"])
-    return int(any(t["status"] == "unavailable" for t in result["teams"]))
+    return int(any(t["status"] == "unavailable" for t in result["teams"])
+               or result.get("toolCheck", {}).get("status") == "blocked")
 
 
 if __name__ == "__main__":

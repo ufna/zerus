@@ -29,6 +29,25 @@ Exit 2 writes an error code to stderr when the check cannot complete,
 including an invalid recipe or a changed file. Review any change before
 checking again.
 
+## Check a pending build
+
+With an active source installation you can bind the check to the current
+unreserved **Build** before planning a local run. Use the private ticket
+from **Workflow → Waiting for you**.
+
+```sh
+python3 -IB examples/whitewh/tools.py --operator "$OPERATOR" --ticket "$TICKET" \
+  --recipe "$RECIPE" --recipe-sha256 "$RECIPE_SHA256"
+```
+
+The check rereads the gate after examining the tools. It lists the task
+and attempt without printing the ticket. The owner can also [check directly
+from the queue](attention.md#inspect-local-build-prerequisites). Both paths
+inspect every recipe step, even if a future affected run skips some suites.
+Neither establishes which recipe a person will approve or which tools a
+remote worker has. After a system change, repeat the check and review the
+new build plan.
+
 ## Use the report
 
 Step 0 is the build. Steps 1–8 follow the suite order in the recipe.

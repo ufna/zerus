@@ -1,32 +1,32 @@
 """Read-only, offline WhiteWh recipe preflight."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+import uuid
 
 import runner
 import tools
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux recipe")
-class Tools(unittest.TestCase):
+class _Recipe(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.path = self.root / "private-recipe.json"
         self.save(["cc", "artifact", "node", "cc", "rustc"])
-        self.binary = self.mock(runner.sandbox, "_binary", return_value="b" * 64)
-        self.runtime = self.mock(runner.sandbox, "_trusted", return_value=self.root.stat())
-        self.mock(Path, "is_dir", return_value=True)  # Include optional /usr/libexec.
-        for module, name in ((subprocess, "Popen"), (runner.sandbox, "execute"), (runner, "git")):
+        for module, name in ((runner.sandbox, "execute"), (runner, "git")):
             self.mock(module, name, side_effect=AssertionError(name))
 
     def mock(self, module, name, **options):
@@ -60,6 +60,15 @@ class Tools(unittest.TestCase):
         self.assertNotIn(str(self.root), result)
         self.assertLessEqual(len(result.encode()), 4096)
         return json.loads(result)
+
+
+class Tools(_Recipe):
+    def setUp(self):
+        super().setUp()
+        self.binary = self.mock(runner.sandbox, "_binary", return_value="b" * 64)
+        self.runtime = self.mock(runner.sandbox, "_trusted", return_value=self.root.stat())
+        self.mock(Path, "is_dir", return_value=True)  # Include optional /usr/libexec.
+        self.mock(subprocess, "Popen", side_effect=AssertionError("Popen"))
 
     def test_exact_pins_and_implicit_runtime_only_for_noncompilers(self):
         self.save(["node", "artifact", "python3"])
@@ -156,3 +165,142 @@ class Tools(unittest.TestCase):
             self.report(2)
         self.binary.assert_not_called()
         self.runtime.assert_not_called()
+
+
+class GateTools(_Recipe):
+    def setUp(self):
+        super().setUp()
+        import test_whitewh
+
+        self.operator = self.root / "private-operator"
+        program = runner.source.PROGRAM
+        machine = str(uuid.uuid4())
+        targets = [dict(machine=machine, slots=[dict(agent="codex", folder="/private-folder")]) for _ in range(4)]
+        review = dict(package="whitewh.teams", project=str(uuid.uuid4()), targets=targets,
+                      sha256=runner._sha(program.read_bytes()), expires=int(time.time()) + 600, limit=64)
+        host = runner.source.session_host.Host
+        self.host = host.prepare(self.operator, program, review, cli="/usr/bin/false")
+        self.addCleanup(self.host.close)
+        with self.host.db:
+            self.host.db.execute("UPDATE installation SET state='active'")
+        self.host.state_dir.mkdir(mode=0o700)
+        app = self.app = test_whitewh.WhiteWh()
+        self.addCleanup(app.doCleanups)
+        app.setUp()
+        app.path = self.host.state_dir / "checkpoint"
+        app.owner.targets = list(self.host.targets)
+        app.click("add", "private-task")
+        app.use(1, "release")
+        app.click("approve")
+        report = app.state("build")
+        self.ticket, self.revision = report["ticket"], report["revision"]
+        self.args = ["--operator", str(self.operator), "--ticket", self.ticket]
+        for name in ("__init__", "_run", "step", "notify", "pump"):
+            self.mock(host, name, side_effect=AssertionError(name))
+
+    def snapshot(self):
+        return {p.relative_to(self.operator): (p.stat().st_mtime_ns, p.read_bytes())
+                for p in self.operator.rglob("*") if p.is_file()}
+
+    def current(self, task=1, attempt=1, **pins):
+        return tools.current_gate(self.operator, task, attempt, self.path, self.digest, **pins)
+
+    def test_missing_tool_is_linked_to_exact_steps_without_copying_recipe_or_contacting_owner(self):
+        self.save(["node", "python3", "node", "artifact"])
+        before = self.snapshot()
+        self.mock(subprocess, "Popen", side_effect=AssertionError("Popen"))
+        resolve = Path.resolve
+
+        def absent(path, *args, **kwargs):
+            if path == Path("/usr/bin/node"):
+                raise FileNotFoundError("private-target")
+            return resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", absent):
+            result = self.report(1, *self.args)
+            self.assertEqual(self.current(generation=self.host.generation, revision=self.revision), result)
+        self.assertEqual((result["task"], result["attempt"], result["stepCount"]), (1, 1, 4))
+        missing = next(issue for issue in result["issues"] if issue["name"] == "node")
+        self.assertEqual((missing["status"], missing["kind"], missing["steps"]), ("missing", "tool", [0, 2]))
+        for value in (self.ticket, self.host.generation, "/usr/bin", "private-"):
+            self.assertNotIn(value, str(result))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_available_tools_and_real_cli_match_whole_recipe_check(self):
+        self.save(["python3", "artifact"])
+        before = self.snapshot()
+        with patch.object(runner.sandbox, "_binary", return_value="b" * 64):
+            self.assertEqual(self.report(0, *self.args), dict(tools.check(self.path, self.digest), task=1, attempt=1))
+        expected = tools.check(self.path, self.digest)
+        result = subprocess.run([sys.executable, "-IB", tools.__file__, "--recipe", str(self.path),
+                                 "--recipe-sha256", self.digest, *self.args],
+                                capture_output=True, timeout=15, cwd=self.root)
+        self.assertEqual((result.returncode, result.stderr), (int(bool(expected["issues"])), b""))
+        self.assertEqual(json.loads(result.stdout), dict(expected, task=1, attempt=1))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_wrong_ticket_or_queue_item_and_incomplete_cli_never_probe(self):
+        probe = self.mock(runner.sandbox, "_binary", side_effect=AssertionError("unexpected tool"))
+        prior = self.snapshot()
+        for extra in (self.args[:2], self.args[2:], self.args * 2,
+                      [*self.args[:3], "private-ticket"], [*self.args[:3], uuid.uuid4().hex]):
+            self.report(2, *extra)
+        for pins in (dict(task=2), dict(attempt=2), dict(task=True), dict(generation=str(uuid.uuid4())),
+                     dict(revision=self.revision + 1), dict(revision=True)):
+            with self.subTest(pins=pins), self.assertRaises(runner.ReviewError):
+                self.current(**pins)
+        inside = self.operator / "private-recipe.json"
+        inside.write_bytes(self.raw)
+        inside.chmod(0o600)
+        self.assertEqual(self.report(2, *self.args, path=inside), {"error": "external_recipe_required"})
+        inside.unlink()
+        self.assertEqual(self.snapshot(), prior)
+        probe.assert_not_called()
+
+    def test_build_row_must_match_the_active_task_and_stage(self):
+        self.mock(runner.sandbox, "_binary", side_effect=AssertionError("unexpected tool"))
+        with closing(sqlite3.connect(self.app.path)) as db:
+            item = json.loads(db.execute("SELECT data FROM task WHERE number=1").fetchone()[0])
+            for fields in (dict(n=2), dict(index=0), dict(pipeline="docs")):
+                with db:
+                    db.execute("UPDATE task SET data=? WHERE number=1", (json.dumps(dict(item, **fields)),))
+                self.assertEqual(self.report(2, *self.args), {"error": "changed_gate"})
+
+    def test_busy_or_unrecovered_operator_is_left_alone(self):
+        self.mock(runner.sandbox, "_binary", side_effect=AssertionError("unexpected tool"))
+        with self.host._lock(seconds=1):
+            self.report(2, *self.args)
+        self.app.path.with_name("checkpoint-journal").write_bytes(b"private-incomplete")
+        before = self.snapshot()
+        self.report(2, *self.args)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_expired_unknown_or_already_reserved_gate_is_never_repaired(self):
+        self.mock(runner.sandbox, "_binary", side_effect=AssertionError("unexpected tool"))
+        with self.host.db as db:
+            db.execute("CREATE TABLE whitewh_runs(ticket TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO whitewh_runs VALUES(?)", (self.ticket,))
+        before = self.snapshot()
+        self.assertEqual(self.report(2, *self.args), {"error": "already_reserved"})
+        self.assertEqual(self.snapshot(), before)
+        with self.host.db as db:
+            db.execute("DELETE FROM whitewh_runs")
+            db.execute("CREATE TABLE notifications(activation TEXT, status TEXT)")
+            db.execute("INSERT INTO notifications VALUES(?, 'unknown')", (self.host.generation,))
+        self.assertEqual(self.report(2, *self.args), {"error": "inactive_operator"})
+        with self.host.db as db:
+            db.execute("DELETE FROM notifications")
+            db.execute("UPDATE installation SET expires=1")
+        before = self.snapshot()
+        self.assertEqual(self.report(2, *self.args), {"error": "inactive_operator"})
+        self.assertEqual(self.snapshot(), before)
+
+    def test_lost_gate_during_lookup_invalidates_the_result(self):
+        def changed(path):
+            self.binary.side_effect = None
+            with closing(sqlite3.connect(self.app.path)) as db, db:
+                db.execute("UPDATE stage_run SET state='passed' WHERE ticket=?", (self.ticket,))
+            return "a" * 64
+
+        self.binary = self.mock(runner.sandbox, "_binary", side_effect=changed, return_value="a" * 64)
+        self.assertEqual(self.report(2, *self.args), {"error": "changed_gate"})

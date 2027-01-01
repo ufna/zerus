@@ -156,6 +156,22 @@ Numeric results establish the sender's verdict and cannot prove quality.
   delivery is uncertain. **Disable** ends the installation's access.
   Check for **Access ended** and handle any running agents separately.
 
+## Read the team report
+
+When all phases are released, all tasks are accepted and intake is closed,
+open **Team report** in Plan. The report lists five tasks per page across
+phases. Each entry shows the final attempt and the actual member slots.
+**No checks** means the worker alone decided the outcome. **Self-check**
+uses that same member. **Decision** records your acceptance. **Manual
+build** uses the evidence you supplied. **Build** and **Land** show
+results recorded by the operator.
+
+The report uses the private team journal. It does not ask an agent to
+summarize the work or independently verify the files, branch or build.
+For **Incomplete history**, open the task history and inspect original
+receipts. Adding a phase returns the team to planning. Once it finishes,
+open a fresh report to include the new work.
+
 ## Let a member work on something else
 
 Open a released task before Work or before the Review immediately after

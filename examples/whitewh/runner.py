@@ -54,6 +54,7 @@ class Job:
     wait: int = 0
     recheck: bool = False
     assets: Path = None
+    quarantine_days: int = None
 
 
 def _digest(value):
@@ -271,9 +272,17 @@ def _selection(job):
     return selection, edits
 
 
+def _valid_days(days):
+    return type(days) is int and 1 <= days <= 3650
+
+
 def _inputs(job, root, approved_assets=None, *, remote=False):
     """Keep local paths, command arguments and source bytes out of the evidence."""
-    _require(type(job.recheck) is bool and (not job.recheck or job.full is True and not job.files),
+    timed = job.quarantine_days is not None
+    _require(not timed or _valid_days(job.quarantine_days) and not job.recheck and not remote,
+             "invalid_quarantine_days")
+    recheck = job.recheck or timed
+    _require(type(job.recheck) is bool and (not recheck or job.full is True and not job.files),
              "recheck_needs_full_commit")
     if job.pool is None:
         _require(type(job.slots) is int and job.slots == 1 and type(job.wait) is int and job.wait == 0,
@@ -290,7 +299,7 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
     _require(size <= source.MAX_TOTAL, "source_limit")
     suites, changed = _suites(job, spec)
     snapshot = workspace._archive(job.repo, entries, edits)["artifactSha256"]
-    if job.recheck:
+    if recheck:
         suites = [dict(s, retries=0) for s in suites]
     steps = [spec["build"], *suites]
     # A separate worker proves its own binaries and runtime. Its measurements
@@ -322,8 +331,10 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
         scope["buildStore"] = _store_identity(root)
     if job.pool is not None:
         scope["resource"] = pool_info(job.pool, count=job.slots, wait=job.wait)
-    if job.recheck:
+    if recheck:
         scope["recheck"] = True
+    if timed:
+        scope["quarantineDays"] = job.quarantine_days
     if approved_assets is not None:
         assets.check(job.assets, approved_assets)
         scope["assets"] = approved_assets
@@ -354,6 +365,9 @@ def _cache_key(scope):
            scope["snapshotSha256"], scope["steps"]]
     if scope.get("suiteResets"):
         key.append(scope["suiteResets"])
+    if "quarantineDays" in scope:
+        # A timed clearance must never seed the ordinary verdict cache.
+        key.append(["quarantineDays", scope["quarantineDays"], scope["recheckAfter"]])
     if "assets" in scope:
         key.append(["assets", scope["assets"]])
     if "offload" in scope:
@@ -533,6 +547,14 @@ def _check_attempts(scope, record):
         _require(scope.get("recheck") is True and scope["full"] and not scope["selected"]
                  and type(held) is dict and held and held.keys() <= suites
                  and not any(step.get("retries") for step in scope["steps"]), "invalid_recheck")
+    if "quarantineDays" in scope or "recheckAfter" in scope:
+        after = scope.get("recheckAfter")
+        # A recorded decision remains verifiable even if the wall clock moves backwards.
+        _require(scope.get("recheck") and "offload" not in scope and _valid_days(scope.get("quarantineDays"))
+                 and type(after) is dict and after.keys() == scope["quarantine"].keys()
+                 and type(record["measuredAt"]) is int
+                 and all(type(t) is int and 0 < t <= record["measuredAt"] for t in after.values()),
+                 "invalid_quarantine_time")
     for i, step in enumerate(record["steps"]):
         if "attempts" not in step and step["state"] != "flaky":
             continue
@@ -647,7 +669,13 @@ def _read_result(db, ticket, *, original=False):
     return result
 
 
-def _suite_state(db, scope):
+def _due(old, days):
+    measured = old["receipt"].get("measuredAt")
+    _require(old["status"] == "applied" and type(measured) is int and measured > 0, "invalid_quarantine_time")
+    return measured + days * 86400
+
+
+def _suite_state(db, scope, *, after=None):
     """Consult only selected suites, and authenticate both sides of any release."""
     held, resets = {}, {}
     if not _exists(db, "whitewh_flakes"):
@@ -671,16 +699,30 @@ def _suite_state(db, scope):
             _require(clean.get("receipt") and clean["scope"]["source"]["repository"] == repo
                      and clean["scope"].get("quarantine", {}).get(name) == episode
                      and clean["receipt"]["verdict"] == "pass", "changed_recheck")
+            if "quarantineDays" in clean["scope"]:
+                _require(clean["scope"]["recheckAfter"][name] == _due(old, clean["scope"]["quarantineDays"]),
+                         "changed_recheck")
             if clean["status"] == "applied":
                 resets[name] = recheck
                 continue
         held[name] = episode
+        if after is not None:
+            after[name] = _due(old, scope["quarantineDays"])
     return held, resets
 
 
+def _review_suites(db, scope):
+    """All selected holds must be due. Time never releases a suite by itself."""
+    after = {} if "quarantineDays" in scope else None
+    held, resets = _suite_state(db, scope, after=after)
+    if after:
+        _require(time.time() >= max(after.values()), "quarantine_not_due")
+    return held, resets, after
+
+
 def _check_suite_state(db, scope):
-    _require(_suite_state(db, scope) == (scope.get("quarantine", {}), scope.get("suiteResets", {})),
-             "changed_quarantine")
+    _require(_review_suites(db, scope) == (scope.get("quarantine", {}), scope.get("suiteResets", {}),
+                                           scope.get("recheckAfter")), "changed_quarantine")
 
 
 def _remember_suites(db, scope, record):
@@ -752,12 +794,14 @@ def _prepare(host, job, stack=None, *, remote=False):
     scope = dict(gate, **inputs)
     with host._lock(seconds=1):
         _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
-        held, resets = _suite_state(host.db, scope)
+        held, resets, after = _review_suites(host.db, scope)
         if held:
-            _require(job.recheck, "suite_quarantined")
+            _require(scope.get("recheck"), "suite_quarantined")
             scope["quarantine"] = held
+            if after:
+                scope["recheckAfter"] = after
         else:
-            _require(not job.recheck, "nothing_quarantined")
+            _require(not scope.get("recheck"), "nothing_quarantined")
         if resets:
             scope["suiteResets"] = resets
         scope["reuse"] = _reuse(host.db, scope)
@@ -965,7 +1009,8 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None):
             _require(_build_offer(host.db, scope)[0] == scope["buildReuse"], "changed_build_cache")
         elif _cache_build(scope) and record["verdict"] == "pass":
             _store_build(host.db, scope, record, output)
-        if "objectInputs" in scope and record["verdict"] == "pass" and not any(scope["objectReuse"]):
+        if ("objectInputs" in scope and "quarantineDays" not in scope
+                and record["verdict"] == "pass" and not any(scope["objectReuse"])):
             _save_objects(host.db, scope, cached.data)
         host.db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
         saved = _read_result(host.db, job.ticket)
@@ -1026,6 +1071,8 @@ def _report(db, ticket, *, detail=False, suite=None):
                evidenceSha256=result.get("evidenceSha256"))
     if detail:
         held, resets = _suite_state(db, scope)
+        if "quarantineDays" in scope:
+            row.update(quarantineDays=scope["quarantineDays"], recheckAfter=scope["recheckAfter"])
         row.update(held=held, clearedBy=resets, recipeSha256=scope["recipeSha256"],
                    snapshotSha256=scope["snapshotSha256"], artifactSha256=record.get("artifactSha256"),
                    reuse=scope["reuse"], buildReuse=scope.get("buildReuse"))
@@ -1087,7 +1134,10 @@ def main(argv=None):
             cmd.add_argument("--assets", type=Path)
             cmd.add_argument("--file", dest="files", action="append", default=[])
             cmd.add_argument("--fresh", action="store_true")
-            cmd.add_argument("--recheck", action="store_true")
+            policy = cmd.add_mutually_exclusive_group()
+            policy.add_argument("--recheck", action="store_true")
+            policy.add_argument("--quarantine-days", type=int, metavar="DAYS",
+                                help="Require --full and active holds at least DAYS old (1 to 3650)")
             cmd.add_argument("--pool", type=Path)
             cmd.add_argument("--slots", type=int, default=1)
             cmd.add_argument("--wait", type=int, default=0, metavar="SECONDS")
@@ -1116,7 +1166,7 @@ def main(argv=None):
                 else:
                     job = Job(args.ticket, args.repo, args.head, args.recipe, tuple(args.files),
                               args.base, args.full, args.fresh, args.pool, args.slots, args.wait, args.recheck,
-                              args.assets)
+                              args.assets, args.quarantine_days)
                     result = plan(host, job) if args.action == "plan" else run(host, job, args.scope)
     except ReviewError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
