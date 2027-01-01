@@ -192,7 +192,9 @@ does not sign, publish or grant access to the program.
 ## Repeat the isolated acceptance test
 
 On Linux use a CLI built from this checkout, Python 3.11 or newer, private
-tmux support, usable Bubblewrap, Git and `/usr/bin/cc`. From the repository
+tmux support, usable Bubblewrap, Git and `/usr/bin/cc`. Build the CLI
+with `CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked` as in Quick checks.
+The source operator limits the executable to 512 MiB. From the repository
 root, run
 
 ```bash
@@ -200,6 +202,8 @@ export HGS_TEST_BIN="$PWD/target/debug/hgs"
 export ZERUS_TEST_BWRAP=1
 python3 -B -m unittest discover -s examples/whitewh -v
 python3 -B tests/test_whitewh_provider.py -v
+python3 -B tests/test_whitewh_recovery.py -v
+python3 -B tests/test_whitewh_resume_desktop.py -v
 ```
 
 The [provider tests](../examples/whitewh/test_whitewh.py) check local
@@ -211,6 +215,18 @@ Python provider. The agents are scripts. The desktop manager test starts
 immediately below the native picker. This command requires no real account,
 desktop installation, remote computer or user session. A skip leaves that
 case open.
+
+Run [file exchange](../examples/whitewh/sync.md) with
+`WHITEWH_TEST_SSH_ALIAS` set only for a trusted disposable test destination.
+Exercise the [native worker](../examples/whitewh/worker.md#macos-recipes)
+on macOS. A Linux skip cannot stand in for that run.
+Use [the recovery cases](../tests/test_whitewh_recovery.py) to check a
+failed original worker against a native supervisor observation. In the
+[transfer exercise](../tests/test_whitewh_resume_desktop.py) require a
+fresh approval, decline the first answer, restart the manager, confirm
+the second answer and verify removal. The source databases are synthetic.
+For a real transfer, keep the old writer stopped throughout and reconcile
+each original attempt using the [transfer procedure](../examples/whitewh/resume.md).
 
 | Case | Required observations |
 | --- | --- |

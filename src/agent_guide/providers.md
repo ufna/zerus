@@ -9,9 +9,11 @@ consent.
 
 For ordinary sessions see examples/workroom/workroom.py or
 examples/whitewh/whitewh.py. Use provider.session/1 with targets "1" to
-"4" in order. Enable defaults to local Codex. In Choose agents and
+"16" in order. Enable defaults to local Codex. In Choose agents and
 computers the person selects Codex or Claude, computer and optional
-account per session. One approval covers up to 128 starts and sends total
+account per new session. Kimi requires an existing Kimi Code session
+with an established conversation and kimi in sessionAuthority.existingAgents.
+One approval covers up to 128 starts and sends total
 across computers in 24 hours. Normal OS permissions apply. Share files
 separately. Keep the desktop running. Disable leaves sessions open.
 Reconnect offline computers to finish disabling. See docs/provider-sdk.md.

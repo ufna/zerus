@@ -101,19 +101,28 @@ def _session_request(q):
 def _launch_effort(agent, level):
     # Keep in sync with the two launch adapters. The desktop additionally
     # narrows this set to the selected profile and model's own catalog.
-    return type(level) is str and (
+    return agent in ("codex", "claude") and type(level) is str and (
         level in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
         or agent == "codex" and level == "persistent")
 
 
 def _session_identity(value, agent, *, first=False):
+    conversation = value["conversation_id"]
+    if first:
+        if agent != "codex" or conversation != "":
+            return False
+    elif agent == "kimi":
+        if not (type(conversation) is str and conversation.startswith("session_")
+                and _id(conversation.removeprefix("session_"))):
+            return False
+    elif agent not in ("codex", "claude") or not _id(conversation):
+        return False
     return (all(_id(value[k]) for k in ("launch_id", "session_id", "run_id"))
             and isinstance(value["name"], str) and value["name"].startswith(agent + "/")
             and value["name"].isprintable() and len(value["name"].encode()) <= 512
             and 1 <= value["name"].count("/") <= 2
             and all(part and part.strip() == part and ":" not in part and "." not in part
-                    for part in value["name"].split("/"))
-            and (value["conversation_id"] == "" if first else _id(value["conversation_id"])))
+                    for part in value["name"].split("/")))
 
 
 def _native_origin(value, agent, *, first=False):
@@ -185,7 +194,7 @@ def _scope(review):
                    and ("expected_directory" not in slot or
                         type(pin) is list and len(pin) == 2 and
                         all(type(n) is int and 0 <= n < 2**64 for n in pin))
-                   and slot["agent"] in ("codex", "claude")
+                   and (slot["agent"] in ("codex", "claude") or slot["agent"] == "kimi" and "existing" in slot)
                    and isinstance(slot["folder"], str) and slot["folder"].startswith("/")
                    and not slot["folder"].startswith("//") and os.path.normpath(slot["folder"]) == slot["folder"]
                    and slot["folder"].isprintable() and len(slot["folder"].encode()) <= 4096
@@ -503,8 +512,13 @@ class Host(_OwnerCLI):
             count = len({slot["target"] for slot in data["slots"]})
             capacity = api.get("maxTargets", 8)
             _check(type(capacity) is int and count <= capacity, "unsupported owner target count")
-            if any("existing" in slot for slot in data["slots"]):
-                _check(api.get("existingSession") is True, "unsupported existing session")
+            attached = {slot["agent"] for slot in data["slots"] if "existing" in slot}
+            if attached:
+                # Owners predating per-agent discovery only support these two.
+                agents = api.get("existingAgents", ["codex", "claude"])
+                _check(api.get("existingSession") is True and type(agents) is list
+                       and all(type(agent) is str for agent in agents) and attached.issubset(agents),
+                       "unsupported existing session")
             program, = self.db.execute("SELECT program FROM installation").fetchone()
             if self.message_limits(program)[1]:
                 maximum = api.get("resultTextBytes")

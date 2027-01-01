@@ -12,11 +12,12 @@ import { Dropdown } from "../../lib/Dropdown";
 import { TextInput } from "../../lib/TextField";
 import { Switch } from "./ui";
 
-const agents = [{ value: "codex", label: "Codex" }, { value: "claude", label: "Claude" }] as const;
+const agents = [{ value: "codex", label: "Codex" }, { value: "claude", label: "Claude" },
+  { value: "kimi", label: "Kimi" }] as const;
 export function SessionPlacements(props: { rows: readonly Placement[] }) {
   return <ol class="provider-placements">
     <For each={props.rows}>{row => {
-      const agent = row.agent === "codex" ? "Codex" : "Claude";
+      const agent = agents.find(option => option.value === row.agent)!.label;
       return <li>{row.computer ? tr("%1 on %2", agent, row.computer) : tr("%1 on this computer", agent)}
         <Show when={row.name}>{name => <> — <bdi dir="ltr">{name()}</bdi></>}</Show></li>;
     }}</For>
@@ -265,7 +266,8 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
       <Dropdown class="field set-select" aria-label={tr("Agent for session %1", i() + 1)} disabled={props.disabled}
         commitOnTab={!models[i()].stale()}
         options={agents} value={slot.agent} onChange={agent => {
-          if (agent === "codex" || agent === "claude") update(i(), { agent });
+          if (agent === "kimi") update(i(), { agent, reuse: true });
+          else if (agent === "codex" || agent === "claude") update(i(), { agent });
         }} />
       <Dropdown class="field set-select" aria-label={tr("Computer for session %1", i() + 1)} disabled={props.disabled}
         commitOnTab={!models[i()].stale()}
@@ -324,10 +326,12 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
           {tr("Separate folder")}
         </label>
       </Show>
-      <button type="button" class="btn small provider-reuse" disabled={props.disabled}
-        onClick={() => update(i(), { reuse: !slot.reuse })}>
-        {slot.reuse ? tr("Start a new session") : tr("Use an existing session")}
-      </button>
+      <Show when={slot.agent !== "kimi"}>
+        <button type="button" class="btn small provider-reuse" disabled={props.disabled}
+          onClick={() => update(i(), { reuse: !slot.reuse })}>
+          {slot.reuse ? tr("Start a new session") : tr("Use an existing session")}
+        </button>
+      </Show>
       <Show when={slot.reuse}>
         <SessionPicker slot={slot} index={i() + 1} disabled={props.disabled || missing()} pick={pin => update(i(), { pin })} />
       </Show>

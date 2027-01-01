@@ -42,7 +42,7 @@ function channel() {
   const [last, setLast] = createSignal<Receipt>();
   const busy = () => last()?.status === "busy";
   const blocked = () => !!last() && last()?.status !== "applied";
-  async function submit(pin: Pin, action?: { id: string; value?: string }) {
+  async function submit(pin: Pin, action?: { id: string; value?: string; editMax?: number }) {
     setLast({ pin, status: "busy" });
     const request = action ? { op: "command", ...pin, ...action } : { op: "outcome", ...pin };
     try {
@@ -64,9 +64,9 @@ function channel() {
     refresh() {
       if (last()?.status === "stale" || last()?.status === "refused") setLast(undefined);
     },
-    command(pin: Pin, id: string, value?: string) {
+    command(pin: Pin, id: string, value?: string, editMax?: number) {
       if (blocked()) return;
-      void submit(pin, value === undefined ? { id } : { id, value });
+      void submit(pin, value === undefined ? { id } : { id, value, ...(editMax !== undefined && { editMax }) });
     },
     check() {
       const record = last();

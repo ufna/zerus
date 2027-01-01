@@ -32,6 +32,8 @@ The desktop registry is private to Zerus.
    is open. Check the exact branch, previous tip, candidate, recipe and
    receipt. Use the same Build ticket with the
    [local fast-forward queue](operator.md#queue-a-reviewed-local-fast-forward).
+   You can [require a measured exit code](#require-a-measured-exit-code)
+   before the candidate can enter that queue.
    During the update, keep other processes from changing Git checkouts.
    Only a direct branch that is checked out nowhere can be the destination.
 5. After `advance` returns `confirmed`, deliver the recorded outcome.
@@ -44,6 +46,66 @@ python3 -IB "$tool" deliver --operator "$OPERATOR" --ticket "$TICKET"
 An `applied` response for `confirmed` releases dependent work. Continue
 the operator loop to dispatch it. This proves an update at that moment.
 Subsequent Git operations may move the branch. Nothing pushes to a remote.
+
+## Require a measured exit code
+
+For an additional project-specific decision at Land, approve one committed
+Python script and its exit map. The Linux operator runs it once under
+[Bubblewrap](runner.md#isolation) on the exact read-only Build snapshot.
+It sees no working edits, Git metadata, operator database, build artifact,
+asset pack or network. A passing decision still needs the ordinary local
+Git transaction and delivery. The optional check applies only to pipelines
+with a Land gate.
+
+Review the script in the measured commit. Save a private file `POLICY`
+outside the operator and every checkout in a mode-0700 directory. Use
+mode 0600 for the file. This example expects the script to print
+`checked` followed by a newline after reaching a decision. A script
+failure before that point cannot supply the expected output.
+
+```json
+{
+  "version": 1,
+  "argv": ["/usr/bin/python3", "-ISB", "checks/ready.py"],
+  "seconds": 5,
+  "memoryMiB": 128,
+  "stdoutSha256": "77c2ca150b61c7330da139378ffd3940d093f1bd74a1294689345d27e15b5124",
+  "exits": {"0": "accepted", "10": "returned", "20": "held"}
+}
+```
+
+Use the exact interpreter and flags above, a relative tracked `.py`
+path and up to 13 literal arguments. The limits are 1–300 seconds and
+64–2048 MiB. Pin a nonempty stdout digest. Map 1–16 distinct decimal
+exit codes from 0 to 125. An omitted code, including zero, holds the
+candidate. A signal, crash report, timeout, output overflow, wrong
+stdout or any stderr also holds it. The operator records the command digest and
+structured diagnostics without storing raw output or arguments.
+
+Use the original Build ticket and the same policy for all three commands.
+Add `--merge-from "$FEATURE"` to `plan` and `queue` for a combined candidate.
+
+```bash
+tool=examples/whitewh/integration.py
+job=(--operator "$OPERATOR" --repo "$REPO" --ticket "$TICKET" --land-check "$POLICY")
+python3 -IB "$tool" plan "${job[@]}" --branch refs/heads/integration
+# Review the destination, previous tip, candidate, Build evidence,
+# script, policy digest, output pin, limits and exit map before queueing.
+python3 -IB "$tool" queue "${job[@]}" --branch refs/heads/integration --scope "$REVIEWED_SHA256"
+```
+
+| Check decision | Queue status | Next step |
+|---|---|---|
+| `accepted` | `queued` | Run `python3 -IB "$tool" advance "${job[@]}"`, then deliver only a confirmed update. |
+| `returned` | `cancelled` | Deliver the recorded cancellation to request correction. |
+| `held` | `held` | Inspect the measurement. Cancel with the reviewed scope before returning for a fresh attempt. |
+| `unknown` | `checking` | Wait for the original call. If interrupted, inspect the ticket and cancel before requesting a fresh attempt. |
+
+A `checking` reservation can never start the script again. Cancelling it
+prevents the original result from entering the queue. A lost **Git**
+outcome has status `unknown`, which cannot be cancelled. Keep the approved
+file and kit unchanged through `advance`. Omitting `--land-check` on all
+three commands keeps the standard publication flow.
 
 ## Return for correction
 

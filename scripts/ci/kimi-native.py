@@ -36,6 +36,8 @@ METHODS = (
     'test_kimi_native.NativeKimi.test_launch_prompt_waits_for_trust_and_is_not_replayed_on_resume',
     'test_kimi_native.NativeKimi.test_exact_input_reaches_the_model_once',
     'test_kimi_native.NativeKimi.test_exact_native_wire_repairs_a_lost_acceptance_write_without_replay',
+    # The operator port needs no guest execution. Tally stays opt-in on Linux.
+    'test_provider_kimi_native.KimiOperator.test_existing_kimi_submits_its_original_operator_ticket',
     'test_kimi_native.NativeKimi.test_background_task_completion_settles_its_own_main_turn',
     'test_kimi_native.NativeKimi.test_busy_attachment_send_is_typed_once_and_delivered_once',
     'test_terminal_native_accept.NativeKimiNext.test_busy_native_input_keeps_draft_and_recovers_the_original_file',
@@ -337,6 +339,7 @@ def checked_teams_methods():
 def checked_methods():
     found = []
     for filename, classes in (('test_kimi_native', ('NativeKimi',)),
+                              ('test_provider_kimi_native', ('KimiOperator',)),
                               ('test_kimi_questions_native', ('NativeKimiTrust', 'NativeKimiQuestions')),
                               ('test_terminal_native_accept', ('NativeKimiNext',))):
         tree = ast.parse((ROOT / 'tests' / (filename + '.py')).read_text())

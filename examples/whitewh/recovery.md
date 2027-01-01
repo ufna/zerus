@@ -11,6 +11,26 @@ cannot stop a worker, undo its work or recall a message. If the original
 could still change the same files or perform the same external action,
 keep the task held until you have reconciled its effects.
 
+## Allow a read-only retry
+
+In the Linux source operator, open a draft task with at least two attempts.
+Choose **Task settings → Choose members and roles → Set standby worker**.
+Select the read-only alternative for an eligible slot, for example
+`3 read`. Only choose this for an inspection safe to repeat and overlap.
+Use Work with optional Review or Lead checks. Clear output claims,
+delegation and wait rules first. Check the alternate slot's folder,
+account and model before approving. The choice restricts both attempts.
+Reassigning the draft clears it.
+
+Run the foreground watcher. It can retire a delivered first attempt
+with a verified abnormal exit and use one fresh attempt on the approved
+alternate. The original delivery stays recorded. The operator reserves at
+most three closures per hour. Pausing, an unresolved control command or
+a missing origin stops automatic recovery. A stopped watch makes no
+progress. The ordinary desktop scheduler still requires manual recovery
+after delivery. This choice uses checkpoint 1201 or 1202, or 1301 or
+1302 with review notes.
+
 ## Close one reply
 
 1. Stop the foreground watcher. Keep the installation active. Check
@@ -79,3 +99,37 @@ An unresolved operation or a review conflict can also prevent the
 shortcut. Inspect pending actions and the approved routes. Where offered,
 use **Task settings** and the separate retry control for a different route.
 Never treat a missing result as permission to repeat work.
+
+### What the native exit check can establish
+
+The source operator inspects one eligible read-only Work assignment per
+scheduler step, using the original machine route and a five-second read
+deadline. The confirmed start and submitted send must carry the same
+authenticated origin. A successful first Codex result can bind a previously
+provisional start. Later sends then carry the final conversation ID. A crash
+during that provisional first send stays manual. A session name or a newly
+observed conversation cannot supply the missing identity.
+
+A fresh `hgs inspect` must match the name, agent, launch, session, run and
+conversation. The supervisor must report a timed abnormal exit with code
+1–127 and no signal, or a fatal fault signal (4, 6, 7, 8 or 11) and no exit
+code. The runtime must be stopped and the process exited. A missing pane,
+an ordinary stop, an archive, an idle turn or silence cannot establish this.
+Question indexing must be complete and clear. Active subagents, recorded
+active or unknown jobs, process diagnostics and contradictory observations
+prevent automatic recovery.
+
+The native process list is observational. After exit, Zerus reports
+`processes.complete=false` and may return `process_work.count=null` because
+a live process tree is unavailable. Neither value establishes that the machine
+is idle. The supervisor establishes the original agent's exit. A surviving
+detached command or a past side effect can escape this observation. Use the
+read-only retry option only for work safe to repeat and safe to overlap.
+The instruction forbids edits, side effects and background work. It cannot
+sandbox what the agent actually does.
+
+With a matching guest reservation, the operator records the exit notice
+and reserves the reply closure durably. A racing original result still wins.
+A lost closure reply allows receipt checks only. The next attempt requires
+the preapproved standby and unchanged independent checks. No process is
+stopped or restarted by the exit check.

@@ -9,10 +9,14 @@ the team's correction and attempt policy.
 A reviewed [asset pack](assets.md) can supply up to 512 MiB of extra data
 under `/assets`. Pass the same `--assets` directory to `plan` and `run`.
 Its manifest digest is part of the approval, cache key and measured pass.
+For local affected runs on [a shared game's working set](assets.md#build-a-working-set-in-a-large-shared-game),
+pass `--assets /private/selection.json` on both commands.
 
-A separate [worker](offload.md) can measure an uncached full run on a
-committed snapshot. It needs no local session or account. The controller
-can hand off the job without a local compiler.
+A separate [Linux or macOS worker](worker.md) can measure an uncached
+full run on a committed snapshot. The Linux controller can [select an
+approved SSH worker](link.md#select-an-available-worker) without a
+local compiler. Check the [macOS recipe limits](worker.md#macos-recipes)
+when targeting Apple developer tools.
 
 Use Linux with Python 3.11+, Git, Bubblewrap at `/usr/bin/bwrap` and working
 unprivileged user namespaces. Keep the operator directory private. Review

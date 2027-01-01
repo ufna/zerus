@@ -74,7 +74,7 @@ fn uuid(id: &str) -> bool {
 
 fn native_name(name: &str) -> bool {
     name.len() <= 512
-        && (name.starts_with("claude/") || name.starts_with("codex/"))
+        && matches!(name.split('/').next(), Some("claude" | "codex" | "kimi"))
         && zerus_client_core::desktop::creation_launch::session_name(name)
 }
 
@@ -84,7 +84,16 @@ fn machine() -> Option<String> {
 }
 
 fn origin(record: &Value, machine: &str) -> Option<Origin> {
-    let conversation = record["conversation_id"].as_str().filter(|id| uuid(id))?;
+    let conversation = record["conversation_id"].as_str()?;
+    // Keep Kimi Code's full native ID in every pin and receipt. Legacy
+    // kimi-cli conversations do not have this identity or ordered wire.
+    let id = match record["agent"].as_str()? {
+        "kimi" => conversation.strip_prefix("session_")?,
+        _ => conversation,
+    };
+    if !uuid(id) {
+        return None;
+    }
     pinned(record, machine, conversation)
 }
 
@@ -651,6 +660,8 @@ mod tests {
             ("claude", true, false),
             ("codex", false, true),
             ("claude", true, true),
+            ("kimi", false, false),
+            ("kimi", true, true),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let temp = dir.path().canonicalize().unwrap();
@@ -688,10 +699,14 @@ mod tests {
                     .stdin(Stdio::piped())
                     .spawn()
                     .unwrap();
+                let conversation = || {
+                    let prefix = if provider == "kimi" { "session_" } else { "" };
+                    format!("{prefix}{}", Uuid::new_v4())
+                };
                 let mut record = json!({
                     "version":1,"agent":provider,"name":name,"session_id":id,"run_id":run,
                     "launch_dir":"/fixture","cwd":"/fixture","model":"example",
-                    "launch_id":Uuid::new_v4().to_string(),"conversation_id":Uuid::new_v4().to_string(),
+                    "launch_id":Uuid::new_v4().to_string(),"conversation_id":conversation(),
                     "run_identity_version":1,"startup_kind":"new","pid":agent.id(),
                     "process_start":platform::process_start_time(agent.id()).unwrap(),
                     "supervisor":{"pid":std::process::id(),"start":"fixture"}
@@ -708,13 +723,22 @@ mod tests {
                 write_private(&path, &record);
                 let bound = origin(&record, MACHINE).unwrap();
                 for (field, value) in [
-                    ("agent", json!("kimi")),
+                    ("agent", json!("cursor")),
                     ("startup_kind", json!("resume")),
                     ("rename_shadow", json!(true)),
                     ("terminating", json!({})),
                     ("paused", json!(true)),
                     ("launch_id", json!(Uuid::nil().to_string())),
                     ("conversation_id", Value::Null),
+                    ("conversation_id", json!(format!("session_{}", Uuid::nil()))),
+                    (
+                        "conversation_id",
+                        json!(if provider == "kimi" {
+                            id.clone()
+                        } else {
+                            format!("session_{id}")
+                        }),
+                    ),
                     ("process_index_pin", Value::Null),
                     ("archive_id", json!("saved")),
                 ] {
@@ -724,7 +748,11 @@ mod tests {
                 }
                 for field in ["launch_id", "conversation_id", "account_id"] {
                     let mut invalid = record.clone();
-                    invalid[field] = json!(Uuid::new_v4().to_string());
+                    invalid[field] = if field == "conversation_id" {
+                        json!(conversation())
+                    } else {
+                        json!(Uuid::new_v4().to_string())
+                    };
                     assert_ne!(
                         bound.fingerprint,
                         origin(&invalid, MACHINE).unwrap().fingerprint

@@ -102,7 +102,8 @@ def _targets(scope, machine, count):
     _check(set(scope) == {"targets"} and type(scope["targets"]) is list and len(scope["targets"]) == count)
     targets, owners, aliases, folders = [], {}, {}, {}
     for item in scope["targets"]:
-        _check(type(item) is dict and item.get("agent") in ("claude", "codex")
+        _check(type(item) is dict
+               and (item.get("agent") in ("claude", "codex") or item.get("agent") == "kimi" and "selected" in item)
                and type(item.get("computer")) is str and type(item.get("folder")) is str)
         # Native approval binds this choice to this one fresh slot. The
         # owner only receives the resolved directory, never the UI flag.

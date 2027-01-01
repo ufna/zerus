@@ -1,7 +1,7 @@
 import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
-import { TextInput } from "../lib/TextField";
+import { TextArea, TextInput } from "../lib/TextField";
 import { ProviderGraph } from "./ProviderGraph";
-import { inputLimit, orderedNodes, validInput, validView, type View } from "./view";
+import { inputLimit, orderedNodes, validInput, validView, type Choice, type InputEdit, type View } from "./view";
 import "../styles/provider-views.css";
 
 export type Translate = (source: string, ...args: (string | number)[]) => string;
@@ -39,25 +39,45 @@ function Dependencies(props: { graph: NonNullable<View["graph"]>; tr: Translate 
   </section>;
 }
 
-function Entry(props: { input: string; label: string; busy?: boolean; submit: (value: string) => void; tr: Translate }) {
+function Entry(props: { input: string; label: string; choices?: Choice[]; edit?: InputEdit;
+  busy?: boolean; submit: (value: string) => void; tr: Translate }) {
   const tr = props.tr;
-  const [value, setValue] = createSignal("");
-  const invalid = () => !!value() && !validInput(value());
+  const initial = props.edit?.initial ?? "";
+  const limit = props.edit?.max ?? inputLimit;
+  const [value, setValue] = createSignal(initial);
+  const ready = () => validInput(value(), props.edit) && (!props.choices || props.choices.some(item => item.value === value()));
+  const invalid = () => !!value() && !ready();
   const error = createUniqueId();
-  return <form onSubmit={event => {
+  return <form data-provider-dirty={value() !== initial ? "" : undefined} onSubmit={event => {
     event.preventDefault();
-    if (validInput(value())) props.submit(value());
+    if (!props.busy && ready()) props.submit(value());
   }}>
     <label>
       <bdi>{props.input}</bdi>
-      <TextInput class="field" type="text" required autocomplete="off" disabled={props.busy}
-        aria-invalid={invalid()} aria-describedby={invalid() ? error : undefined}
-        value={value()} onInput={event => setValue(event.currentTarget.value)} />
+      <Show when={props.choices} keyed fallback={
+        <Show when={limit > inputLimit} fallback={
+          <TextInput class="field" type="text" required autocomplete="off" disabled={props.busy}
+            aria-invalid={invalid()} aria-describedby={invalid() ? error : undefined}
+            value={value()} onInput={event => setValue(event.currentTarget.value)} />
+        }>
+          <TextArea class="field" rows={4} required autocomplete="off" disabled={props.busy}
+            aria-invalid={invalid()} aria-describedby={invalid() ? error : undefined}
+            value={value()} onInput={event => setValue(event.currentTarget.value)} />
+        </Show>
+      }>{choices =>
+        <select class="field" required disabled={props.busy} value={value()}
+          onChange={event => setValue(event.currentTarget.value)}>
+          <option value="">—</option>
+          <For each={choices}>{choice =>
+            <option value={choice.value} dir="auto">{choice.label}</option>
+          }</For>
+        </select>
+      }</Show>
     </label>
-    <button class="btn" type="submit" disabled={props.busy || !validInput(value())}><bdi>{props.label}</bdi></button>
+    <button class="btn" type="submit" disabled={props.busy || !ready()}><bdi>{props.label}</bdi></button>
     <Show when={invalid()}>
       <small role="alert" id={error}>
-        {tr("Use up to %1 characters without leading or trailing spaces or formatting controls.", inputLimit)}
+        {tr("Use up to %1 characters without leading or trailing spaces or formatting controls.", limit)}
       </small>
     </Show>
   </form>;
@@ -98,7 +118,8 @@ export function ProviderView(props: Props) {
       <Show when={actions.length}>
         <div class="provider-actions">
           <For each={actions}>{action => action.input
-            ? <Entry tr={props.tr} input={action.input} label={action.label} busy={props.busy || editing()}
+            ? <Entry tr={props.tr} input={action.input} label={action.label} choices={action.choices}
+                edit={action.edit} busy={props.busy || editing()}
                 submit={value => { if (current() && !editing()) command(action.id, value); }} />
             : <button class="btn" type="button" disabled={props.busy || editing()}
                 onClick={() => { if (current() && !editing()) command(action.id); }}><bdi>{action.label}</bdi></button>

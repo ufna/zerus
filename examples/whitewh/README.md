@@ -20,6 +20,9 @@ switching or native workflow canvas.
 | Ask a single Lead for a plan and return it for revision | [Planning rounds on Linux](planner.md) |
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
 | Pass a reviewer's exact finding to the worker on a correction | [Choose whether to share notes](findings.md) |
+| Have a reviewer check an answer without a shared file | [Require and share the answer](findings.md#check-a-short-answer) |
+| Delegate ordering within a phase | [Let the Lead choose among ready tasks](roster.md#delegate-the-next-choice) |
+| See usage and attention on a phone | [Export an offline report](usage.md) |
 | Let a member ask for a decision and continue the same attempt | [Answer a member's question](findings.md#ask-the-owner) |
 | Keep a queue running or measure one upcoming task automatically | [Watch the team](auto.md) |
 | Select changed files automatically in a shared working folder | [Limit the overlay](selection.md) |
@@ -32,6 +35,8 @@ switching or native workflow canvas.
 | Require a model or reasoning level for one task or check | [Match the draft to approved slots](models.md) in the source kit |
 | Previous attempts and stage results | [Import a private backup](operator.md#bring-over-a-teams-history) |
 | Start a fresh draft from pending work | [Compare two quiet backups](continuity.md) |
+| Continue partially completed work | [Reconcile each attempt on a frozen team](resume.md) |
+| Exchange a file between two working folders | [Send a reviewed copy over SSH](sync.md) |
 | Integrate a feature after the target branch moved | [Prepare and measure the combined commit](candidate.md) |
 | Supply large local resources to the build | [Review a private asset pack](assets.md) |
 | Urgent intake from a health monitor | [Delegate one action](operator.md#give-a-monitor-one-urgent-action) |
@@ -41,7 +46,7 @@ switching or native workflow canvas.
 | Alert the Lead once when a member reaches a time budget | [Choose manual or automatic notification](budget.md) |
 | Run a real build and selected or full suites | [Review a recipe and its inputs](runner.md) |
 | Prepare a working folder for each member | [Review a batch of linked checkouts](checkouts.md) |
-| Measure a full build on a separate Linux worker | [Connect over SSH](link.md) or [hand off an approved snapshot](offload.md) |
+| Measure a full build on a Linux or macOS worker | [Choose an available worker](link.md#select-an-available-worker) or [hand off an approved snapshot](offload.md) |
 | Check a build computer without running the project | [Review missing tools](tools.md) |
 | Share C object files between linked worktrees | [Reuse unchanged units](runner.md#reuse-c-objects-across-commits) |
 | Reproduce all five guide examples | [Run the scenario tests](guide.md) |
@@ -63,7 +68,9 @@ changes over HEAD. These tools stay outside the installed file.
    for runtime requirements on Linux and macOS.
 2. Choose **Choose agents and computers**. Set up the four default slots
    below or the 3–16 slots in your generated installation.
-   Use Codex or Claude. For a new session, choose an
+   Use Codex or Claude for a new or existing session. You can also select
+   an [existing Kimi Code session](../../docs/provider-sessions.md#use-an-existing-session)
+   when its original conversation is available. For a new session, choose an
    account and the project folder. To request a particular model, select
    an account on the chosen computer and choose a model from its list.
    If the model offers several reasoning levels, select **Effort** or
@@ -434,7 +441,12 @@ or read conversations.
 
 One installation supports eight phases, 64 tasks, eight saved templates
 of up to 12 tasks each, and 16,384 input decisions without eviction.
-Desktop input fields accept 96 characters. Task text and acceptance share
+Ordinary desktop fields accept 96 characters. On a host supporting
+`input.edit/1`, task and acceptance fields open with their current text.
+For long-message installations, open **Preview workflow** on a draft
+and edit **Task details** in place. Save one line of up to 480 UTF-8 bytes
+within the assignment budget, or enter `-` to clear it. Inspect the new
+message before approval. Task text and acceptance share
 108 UTF-8 bytes by default. [New team](new-team.md) can generate a plan with
 up to 768 bytes per assignment including its details. The desktop approval lasts up to 24 hours and allows
 128 session acquisitions and sends combined. A first-pass estimate

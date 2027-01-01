@@ -59,7 +59,8 @@ class Installed(unittest.TestCase):
         if argv[-2] == "caller":
             return b'{"status":"verified"}'
         if argv[-1].endswith("--describe"):
-            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true,"maxTargets":16,"observedModel":true,"observedEffort":true}}'
+            return manager._bytes(dict(sessionAuthority=dict(api="session.owner/1", existingSession=True,
+                existingAgents=["codex", "claude", "kimi"], maxTargets=16, observedModel=True, observedEffort=True)))
         if argv[0] == "/usr/bin/ssh":
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             route, op = argv[-2], argv[-1].split()[-2]
@@ -115,6 +116,22 @@ class Installed(unittest.TestCase):
                       session_id=str(uuid.uuid4()), run_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4()))
         origin = dict(chosen, machine_id=target.get("machine", self.machine), fingerprint="d"*64)
         return dict(target, selected=chosen), origin
+
+    def test_existing_kimi_keeps_the_native_conversation_on_remote_approval(self):
+        ready = self.add()
+        remote, origin = self.selected(dict(self.peer, agent="kimi"))
+        with self.assertRaises(manager.Failure):
+            self.configure(ready, [self.local, remote, self.peer])
+        with self.assertRaises(manager.Failure):
+            self.configure(ready, [self.local, dict(self.peer, agent="kimi"), self.peer])
+        self.assertFalse(self.calls)
+        remote["selected"]["conversation_id"] = origin["conversation_id"] = "session_" + str(uuid.uuid4())
+        with patch.object(manager._OwnerCLI, "_run", autospec=True,
+                          side_effect=[b'{"status":"verified"}', manager._bytes(origin)]):
+            active = self.configure(ready, [self.local, remote, self.peer])
+        self.assertEqual(active["session"]["placements"][1], dict(agent="kimi", computer="mac", name=origin["name"]))
+        remote_grant, = [g for (_, route), g in self.grants.items() if route == "mac"]
+        self.assertEqual(remote_grant["slots"][0]["existing"], origin)
 
     def test_selected_targets_pin_verified_owner_origins_before_approval(self):
         ready = self.add()

@@ -1,4 +1,4 @@
-"""Provider results from genuine hgs launch trees with scripted Codex and Claude.
+"""Provider results from genuine hgs launch trees with scripted Codex, Claude and Kimi.
 
 Run HGS_TEST_BIN=/absolute/path/to/hgs python3 -B tests/test_provider_result_native.py.
 The agents run on a private tmux socket. No accounts or model calls are needed.
@@ -63,8 +63,11 @@ class ProviderResults(test_fork.Base):
         source = test_pause.AGENT.replace(
             "for line in sys.stdin:\n",
             "for line in sys.stdin:\n" + PROBE.replace("__CLI__", repr(str(test_pause.HGS))), 1)
-        for agent in ("codex", "claude"):
-            self.script(agent, source)
+        for agent in ("codex", "claude", "kimi"):
+            # Model the established Kimi Code wire identifier. A fresh Kimi
+            # prompt with no conversation can never be selected by a provider.
+            self.script(agent, source if agent != "kimi" else source.replace(
+                "sid = str(uuid.uuid4())", 'sid = "session_" + str(uuid.uuid4())'))
 
     def launch(self, agent, tag):
         token = uid()
@@ -124,7 +127,7 @@ class ProviderResults(test_fork.Base):
         return lookup, dict(ticket=ticket, value=42)
 
     def test_tool_identity(self):
-        for agent in ("codex", "claude"):
+        for agent in ("codex", "claude", "kimi"):
             name = self.launch(agent, "worker")
             identity = self.read_response(self.submit(name, None))
             self.assertEqual(identity["identity_source"], "process")
@@ -136,7 +139,8 @@ class ProviderResults(test_fork.Base):
         grant = self.grant()
         a = self.launch("codex", "first")
         b = self.launch("claude", "second")
-        for worker, peer in ((a, b), (b, a)):
+        c = self.launch("kimi", "third")
+        for worker, peer in ((a, b), (b, c), (c, a)):
             with self.subTest(worker=worker):
                 lookup, message = self.expect(worker, grant)
                 record = self.binding(worker)
@@ -159,7 +163,13 @@ class ProviderResults(test_fork.Base):
         self.assertEqual(self.cli("receipt", lookup), dict(status="closed", late=42, active=False))
 
     def test_conversation_change_invalidates_the_original_ticket(self):
-        name = self.launch("claude", "worker")
+        self.check_changed_conversation("claude")
+
+    def test_new_kimi_conversation_cannot_answer_a_previous_ticket(self):
+        self.check_changed_conversation("kimi")
+
+    def check_changed_conversation(self, agent):
+        name = self.launch(agent, "worker")
         grant = self.grant()
         lookup, message = self.expect(name, grant)
         before = self.binding(name)

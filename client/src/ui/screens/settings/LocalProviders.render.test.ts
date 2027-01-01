@@ -329,6 +329,39 @@ async function setup(localOnly = false, targets = 3) {
   await settle();
 }
 
+it("offers only existing Kimi Code sessions and preserves the exact native conversation", async () => {
+  await setup(false, 1);
+  const selected = { session_id: other, run_id: "c4c58e82-8a11-48b2-a0f2-a459a60ea2f6",
+    launch_id: "ae22bd27-083e-4aa3-96b6-a12fc6779841", conversation_id: "session_b1107988-c847-4304-b24a-0d007f10c624" };
+  const row = rowOut("mac", 478, { agent: "kimi", name: "kimi/test/reviewer", state: "running",
+    tracked: true, cwd: "/example", ...selected });
+  applyBatch({ ...emptyBatch(), upserts: [row] });
+  cleanup.push(() => applyBatch({ ...emptyBatch(), removes: [{ computer: "mac", key: row.key }] }));
+  choose("Computer for session 1", "mac/" + mac);
+  choose("Agent for session 1", "kimi");
+  expect(card(ready).querySelector(".provider-reuse")).toBeNull();
+  expect(separate(1)).toBeNull();
+  expect(review().disabled).toBe(true);
+  const pick = card(ready).querySelector<HTMLButtonElement>(".provider-picker button")!;
+  expect(pick.textContent).toContain(row.row.name);
+  pick.click();
+  expect(review().disabled).toBe(false);
+  const target = { agent: "kimi", computer: "mac", machine: mac, selected } as const;
+  expect(checkedTargets([{ agent: "kimi", computer: "" }], 1)).toBeUndefined();
+  expect(checkedTargets([{ ...target, agent: "claude" }], 1)).toBeUndefined();
+  for (const conversation_id of [other, "session_" + mac, "session_00000000-0000-0000-0000-000000000000"]) {
+    applyBatch({ ...emptyBatch(), upserts: [{ ...row, row: { ...row.row, conversation_id } }] });
+    expect(review().disabled).toBe(true);
+    if (conversation_id !== "session_" + mac)
+      expect(checkedTargets([{ ...target, selected: { ...selected, conversation_id } }], 1)).toBeUndefined();
+  }
+  applyBatch({ ...emptyBatch(), upserts: [row] });
+  ipc.registry.mockResolvedValueOnce(inventory(running));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets).toStrictEqual([target]);
+});
+
 it("keeps the approved existing run across an edit and refuses replacement or duplicate sessions", async () => {
   await setup();
   const selected = { session_id: other, run_id: "c4c58e82-8a11-48b2-a0f2-a459a60ea2f6",
@@ -1034,6 +1067,8 @@ it("accepts only the ordered redacted placement projection and notices changes",
   const list = (placements: unknown, previous?: ReturnType<typeof providerInventory>) =>
     providerInventory({ available: true, providers: [{ ...running, session: { ...running.session, targets: 1, placements } }] }, previous);
   const previous = list([row])!;
+  expect(list([{ ...row, agent: "kimi" }])).toBeUndefined();
+  expect(list([{ ...row, agent: "kimi", name: "kimi/test/reviewer" }])).toBeDefined();
   expect(list([row], previous)?.providers[0]).toBe(previous.providers[0]);
   expect(list([{ ...row, computer: "" }], previous)?.providers[0]).not.toBe(previous.providers[0]);
   for (const value of [null, [], [row, row], [null], [{ ...row, agent: "unknown" }], [{ ...row, computer: "/etc" }],

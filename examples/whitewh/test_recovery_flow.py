@@ -25,6 +25,39 @@ class Interrupted(BaseException):
     """Simulate controller exit before its local receipt was committed."""
 
 
+class ExitEvidence(unittest.TestCase):
+    def test_only_exact_supervisor_failure_without_conflicting_observations(self):
+        origin = dict(name="codex/kit/check", launch_id=test_control.ident(), session_id=test_control.ident(),
+                      run_id=test_control.ident(), conversation_id=test_control.ident())
+        jobs = dict(live_count=0, active_count=0, unknown_count=0, complete=False, items=[], notes=[], sampled_at=4)
+        snap = dict(origin, tracked=True, agent="codex", runtime_state="stopped", process_state="exited",
+                    activity="busy", phase="working", pending_questions=[], pending_questions_complete=True,
+                    completion_source="supervisor", completion_reason="unconfirmed_exit", exited_at=3.0,
+                    exit_code=7, termination_signal=None, subagent_active_count=0, process_work=dict(count=None),
+                    processes=jobs)
+        self.assertTrue(recovery.broken_run(origin, snap))
+        fault = dict(snap, completion_reason="signal", exit_code=None, termination_signal=11)
+        self.assertTrue(recovery.broken_run(origin, fault))
+        self.assertFalse(recovery.broken_run(origin, dict(fault, termination_signal=15)))
+        self.assertTrue(recovery.broken_run(origin, dict(snap, processes=dict(jobs, items=[dict(status="completed")]))))
+        for key in (*origin, "exit_code", "termination_signal", "processes", "runtime_state", "process_state",
+                    "subagent_active_count", "pending_questions_complete", "process_work"):
+            with self.subTest(missing=key):
+                self.assertFalse(recovery.broken_run(origin, {k: v for k, v in snap.items() if k != key}))
+        for changes in (dict(state="archived"), dict(archive_id="older"), dict(activity="background"),
+                        dict(phase="approval"), dict(pending_questions_error="incomplete"),
+                        dict(process_work=dict(count=1)), dict(subagent_active_count=1), dict(exit_code=True),
+                        dict(completion_reason="signal"), dict(exited_at=float("nan")), dict(exit_code=0),
+                        dict(termination_signal=11), dict(exit_code=143), dict(agent="claude")):
+            with self.subTest(changes=changes):
+                self.assertFalse(recovery.broken_run(origin, dict(snap, **changes)))
+        for change in (dict(active_count=1), dict(live_count=False), dict(unknown_count=1),
+                       dict(items=[dict(status="running")]), dict(notes=["history unavailable"]),
+                       dict(sampled_at=2), dict(complete=None), dict(items=None)):
+            with self.subTest(change=change):
+                self.assertFalse(recovery.broken_run(origin, dict(snap, processes=dict(jobs, **change))))
+
+
 @unittest.skipUnless(sys.platform == "linux" and os.getenv("ZERUS_TEST_BWRAP") == "1",
                      "Linux and opted-in Bubblewrap worker required")
 class RecoveryFlow(unittest.TestCase):
@@ -39,10 +72,18 @@ class RecoveryFlow(unittest.TestCase):
         self.race = None
         self.installation = ctl.install()
         ctl.click("add", TITLE)
+        if self._testMethodName.startswith("test_automatic_"):
+            ctl.click("open", "1")
+            ctl.click("settings")
+            ctl.click("routing")
+            ctl.click("standby", "3 read")
+            ctl.click("home")
         ctl.click("approve")
 
     def owner(self, argv, stdin):
         ctl = self.ctl
+        if argv[3:4] == ["inspect"] and "--skip-processes" not in argv and hasattr(self, "exit_snapshot") and argv[4] == self.exit_snapshot["name"]:
+            return control.encode(self.exit_snapshot)
         if argv[1:3] != ["extension", "provider"] or argv[3] not in ("expect", "send", "receipt", "abandon"):
             return test_control.Control.owner(ctl, argv, stdin)
         op = argv[3]
@@ -129,6 +170,55 @@ class RecoveryFlow(unittest.TestCase):
         view = self.ctl.cli("view")["view"]
         self.assertIn("reassign", {a["id"] for a in view["actions"]})
         self.assertIn("may still be running", str(view))
+
+    def exit(self):
+        return dict(self.ctl.origins["codex/fixture/member2"], tracked=True, agent="codex",
+                    runtime_state="stopped", process_state="exited", completion_source="supervisor",
+                    completion_reason="unconfirmed_exit", exited_at=time.time(), exit_code=1,
+                    termination_signal=None, activity="busy", phase="working", subagent_active_count=0,
+                    pending_questions=[], pending_questions_complete=True, process_work=dict(count=None),
+                    processes=dict(live_count=0, active_count=0, unknown_count=0, complete=False,
+                                   sampled_at=time.time(), notes=[], items=[]))
+
+    def test_automatic_recovery_is_scoped_and_preserves_review(self):
+        self.waiting()
+        self.assertIn("Read only.", self.review["scope"]["text"])
+        snap = self.exit()
+        for change in (dict(runtime_state="live"), dict(exit_code=0), dict(activity="background"),
+                       dict(run_id=test_control.ident()), dict(pending_questions=[1]),
+                       dict(completion_source=None), dict(completion_reason="pause"),
+                       dict(processes=dict(snap["processes"], unknown_count=1))):
+            self.exit_snapshot = dict(snap, **change)
+            self.assertEqual(self.drive(1)["pending"], [WORK])
+            self.assertFalse(self.abandons)
+        self.exit_snapshot = snap
+        self.assertEqual(self.drive()["status"], "done")
+        self.assertEqual(self.abandons, [self.request])
+        self.assertEqual(self.stages, ["Work #1 A1", "Work #1 A2", "Review #1 A2"])
+        self.assertEqual(self.ctl.messages, [f"codex/fixture/member{n}" for n in (2, 3, 4)])
+        self.assertNotEqual(self.request, self.row("work-1-2")["request"])
+        self.assertEqual(self.recover("outcome", self.scope), {"status": "abandoned"})
+
+    def test_automatic_result_winning_race_prevents_reassignment(self):
+        self.waiting()
+        self.race = "settled"
+        self.exit_snapshot = self.exit()
+        self.assertEqual(self.drive()["status"], "done")
+        self.assertEqual(self.stages, ["Work #1 A1", "Review #1 A1"])
+        self.assertEqual(self.recover("outcome", self.scope), {"status": "confirmed"})
+
+    def test_automatic_closure_never_repeats_after_loss(self):
+        self.waiting()
+        self.race = "unavailable"
+        self.exit_snapshot = self.exit()
+        with patch.object(time, "sleep"):
+            self.ctl.cli("run", "--steps", 1, fail=True)
+        self.assertEqual(self.drive(2)["pending"], [WORK])
+        self.assertEqual(self.abandons, [self.request])
+        self.answers[self.request] = dict(status="abandoned", active=False, late=None)
+        self.assertEqual(self.drive()["status"], "done")
+        self.assertEqual(self.abandons, [self.request])
+        self.assertEqual(self.stages.count("Work #1 A1"), 1)
 
     def test_scoped_abandon_and_explicit_reassignment_get_a_fresh_send_and_independent_review(self):
         self.waiting()

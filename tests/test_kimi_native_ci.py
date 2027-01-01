@@ -270,7 +270,9 @@ class KimiNativeCI(unittest.TestCase):
                 ci.target(*pair)
         self.assertEqual(ci.checked_methods(), ci.METHODS)
         self.assertEqual(len(ci.METHODS), len(set(ci.METHODS)))
-        self.assertEqual(len(ci.METHODS), 36)
+        self.assertEqual(len(ci.METHODS), 37)
+        self.assertEqual([case for case in ci.METHODS if case.startswith('test_provider_kimi_native.')],
+                         ['test_provider_kimi_native.KimiOperator.test_existing_kimi_submits_its_original_operator_ticket'])
         self.assertIn('test_kimi_native.NativeKimi.test_exact_native_wire_repairs_a_lost_acceptance_write_without_replay', ci.METHODS)
         self.assertIn('test_kimi_native.NativeKimi.test_native_refusal_has_an_opted_in_terminal_outcome', ci.METHODS)
         for method in ('test_short_question_exact_identity_and_receipt_prevent_replay',
@@ -416,14 +418,35 @@ class KimiNativeCI(unittest.TestCase):
     def test_method_inventory_refuses_missing_extra_and_duplicate_entries(self):
         reviewed = ci.METHODS
         expiry = 'test_kimi_native.NativeKimi.test_expired_cache_compacts_before_delivering_one_original_message'
+        provider = 'test_provider_kimi_native.KimiOperator.test_existing_kimi_submits_its_original_operator_ticket'
+        guest = 'test_provider_kimi_native.KimiProvider.test_selected_original_kimi_process_submits_its_own_ticket'
         for reason, methods in (
             ('missing', tuple(method for method in reviewed if method != expiry)),
+            ('missing operator', tuple(method for method in reviewed if method != provider)),
+            ('opt-in guest', reviewed + (guest,)),
             ('extra', reviewed + ('test_kimi_native.NativeKimi.test_unreviewed',)),
             ('duplicate', reviewed + (reviewed[0],)),
         ):
             with self.subTest(reason=reason), mock.patch.object(ci, 'METHODS', methods):
                 with self.assertRaisesRegex(ValueError, 'native method inventory needs an explicit review'):
                     ci.checked_methods()
+
+    def test_operator_inventory_needs_only_a_selected_image_and_the_guest_stays_opt_in(self):
+        source = ROOT / 'tests/test_provider_kimi_native.py'
+        for system, image, isolation, operator, guest in (
+                ('linux', '', '1', False, False),
+                ('linux', '/fixture/kimi', '', True, False),
+                ('linux', '/fixture/kimi', '1', True, True),
+                ('darwin', '/fixture/kimi', '', True, False),
+                ('darwin', '/fixture/kimi', '1', True, False)):
+            with self.subTest(system=system, image=image, isolation=isolation), \
+                    mock.patch.object(sys, 'platform', system), \
+                    mock.patch.dict(os.environ, HGS_KIMI_TEST_BIN=image, ZERUS_TEST_BWRAP=isolation):
+                spec = importlib.util.spec_from_file_location('test_provider_kimi_native', source)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                self.assertEqual(not getattr(module.KimiOperator, '__unittest_skip__', False), operator)
+                self.assertEqual(not getattr(module.KimiProvider, '__unittest_skip__', False), guest)
 
     def test_the_only_redirect_is_one_exact_302_to_the_cdn(self):
         source = 'https://code.kimi.com/kimi-code/binaries/2.2.0/manifest.json'
@@ -522,9 +545,11 @@ class KimiNativeCI(unittest.TestCase):
     def test_child_environment_is_private_and_does_not_inherit_credentials(self):
         root = self.root()
         with mock.patch.dict(os.environ, {'OPENAI_API_KEY': 'synthetic', 'GITHUB_TOKEN': 'synthetic',
-                                         'KIMI_CODE_BASE_URL': 'https://other.invalid', 'HGS_SESSION': 'old'}):
+                                         'KIMI_CODE_BASE_URL': 'https://other.invalid', 'HGS_SESSION': 'old',
+                                         'ZERUS_TEST_BWRAP': '1'}):
             env = ci.environment(root, root / 'helpers', root / 'hgs')
         self.assertFalse(set(env) & {'OPENAI_API_KEY', 'GITHUB_TOKEN', 'KIMI_CODE_BASE_URL', 'HGS_SESSION'})
+        self.assertNotIn('ZERUS_TEST_BWRAP', env)
         self.assertEqual(env['PATH'], str(root / 'helpers') + ':/usr/bin:/bin')
         self.assertTrue(all(Path(env[key]).is_dir() for key in ('HOME', 'TMPDIR', 'XDG_STATE_HOME')))
 

@@ -81,6 +81,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         let agent = match row["agent"].as_str() {
             Some("codex") => "codex",
             Some("claude") => "claude",
+            Some("kimi") if fields.contains_key("selected") => "kimi",
             _ => return Err("invalid"),
         };
         let alias = row["computer"].as_str().ok_or("invalid")?;
@@ -124,12 +125,19 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             _ => return Err("invalid"),
         };
         if let Some(pin) = selection {
+            let conversation = pin["conversation_id"].as_str().ok_or("invalid")?;
+            let id = if agent == "kimi" {
+                conversation.strip_prefix("session_").ok_or("invalid")?
+            } else {
+                conversation
+            };
             if account.is_some()
                 || model.is_some()
                 || effort.is_some()
                 || fields.contains_key("folder")
                 || !pin.as_object().is_some_and(|v| v.len() == 4)
-                || !["launch_id", "session_id", "run_id", "conversation_id"]
+                || !canonical_uuid(id)
+                || !["launch_id", "session_id", "run_id"]
                     .iter()
                     .all(|&k| pin[k].as_str().is_some_and(canonical_uuid))
                 || !seen.insert((alias, pin["session_id"].as_str().ok_or("invalid")?))
@@ -356,7 +364,11 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
             continue;
         }
         let agent = target.agent;
-        let name = if agent == "claude" { "Claude" } else { "Codex" };
+        let name = match agent {
+            "claude" => "Claude",
+            "codex" => "Codex",
+            _ => return Err(DESTINATION),
+        };
         let label = if let Some(peer) = &target.peer {
             targets.push(json!({"computer":peer.alias,"machine":peer.machine,"agent":agent,"folder":peer.folder}));
             peer.alias.as_str()
@@ -426,6 +438,44 @@ mod tests {
 
     fn local() -> Value {
         json!({"computer":"","agent":"codex"})
+    }
+
+    #[test]
+    fn kimi_requires_a_selected_native_conversation() {
+        let id = format!("session_{NODE}");
+        let target = json!({"agent":"kimi","computer":"studio","machine":OTHER,
+            "selected":{"session_id":NODE,"run_id":OTHER,"conversation_id":id,"launch_id":OTHER}});
+        let mut plan = parse(&json!([target])).unwrap();
+        let mut row = zerus_client_core::ViewRow {
+            session_id: Some(NODE.into()),
+            run_id: Some(OTHER.into()),
+            launch_id: Some(OTHER.into()),
+            conversation_id: Some(id.clone()),
+            cwd: "/example".into(),
+            state: "running".into(),
+            tracked: true,
+            agent: "kimi".into(),
+            name: "kimi/example/chosen".into(),
+            ..Default::default()
+        };
+        bind(&mut plan, |_, _| Some(row.clone()), &mut Vec::new()).unwrap();
+        let (scope, _) = confirmed_scope(&plan, None, None).unwrap();
+        assert_eq!(scope["targets"][0]["selected"]["conversation_id"], id);
+        row.conversation_id = Some(format!("session_{OTHER}"));
+        assert!(bind(&mut plan, |_, _| Some(row.clone()), &mut Vec::new()).is_err());
+        for field in ["launch_id", "run_id", "session_id", "conversation_id"] {
+            let mut bad = target.clone();
+            bad["selected"][field] = if field == "conversation_id" {
+                json!(NODE)
+            } else {
+                json!(id)
+            };
+            assert!(parse(&json!([bad])).is_err());
+        }
+        let mut bad = target;
+        bad["agent"] = json!("claude");
+        assert!(parse(&json!([bad])).is_err());
+        assert!(parse(&json!([{"agent":"kimi","computer":""}])).is_err());
     }
 
     #[test]

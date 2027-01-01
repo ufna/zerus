@@ -33,6 +33,10 @@ def _binary(path):
     target = path.resolve(strict=True)
     if target.parent != Path("/usr/bin") and LIBRARIES not in target.parents:
         raise ValueError("untrusted_tool")
+    return fingerprint(target)
+
+
+def fingerprint(target):
     info = _trusted(target)
     if not os.access(target, os.X_OK) or not 0 < info.st_size <= 128 << 20:
         raise ValueError("unavailable_tool")
@@ -153,6 +157,12 @@ def _inside():
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True) as process:
         output, error, overflow = _output(process)
         code = process.wait()
+    summary, artifact = outcome(request, output, error, overflow, code, Path("/tmp"))
+    sys.stdout.buffer.write(json.dumps(summary).encode() + b"\n" + artifact)
+
+
+def outcome(request, output, error, overflow, code, scratch):
+    """Apply identical verdict, output and artifact checks on both worker platforms."""
     # A successful compilation may just print the sanitizers it enabled.
     # Actual reports remain fatal even when a wrapper swallowed the exit.
     fatal = (b"ERROR: AddressSanitizer:", b"AddressSanitizer:DEADLYSIGNAL",
@@ -165,7 +175,7 @@ def _inside():
     artifact = b""
     if state == "passed" and "output" in request:
         try:
-            name = "/tmp/" + request["output"]
+            name = str(scratch) + "/" + request["output"]
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with os.fdopen(fd, "rb") as stream:
                 info = os.fstat(fd)
@@ -179,7 +189,7 @@ def _inside():
             state = "invalid_artifact"
     summary = dict(state=state, exit=code, stdoutSha256=digest, stdoutBytes=len(output),
                    stderrSha256=hashlib.sha256(error).hexdigest(), stderrBytes=len(error))
-    sys.stdout.buffer.write(json.dumps(summary).encode() + b"\n" + artifact)
+    return summary, artifact
 
 
 def _with_assets(command, data, assets, limit, timeout):

@@ -76,15 +76,82 @@ class Findings(unittest.TestCase):
     def task(self):
         return json.loads(self.sql("SELECT data FROM task WHERE number=1")[0][0])
 
-    def release(self, pipeline="docs", rounds="2"):
+    def release(self, pipeline="docs", rounds="2", report=False):
         self.click("add", "Fix CSV import")
         self.click("open", "1")
         self.click("criteria", "Preserve leading zeros")
         self.click("pipeline", pipeline)
+        if report:
+            self.click("preview")
+            self.click("report")
+            self.click("task")
         self.click("settings")
         self.click("rounds", rounds)
         self.click("home")
         self.click("approve")
+
+    def test_edit_an_existing_assignment_and_long_details_on_the_desktop(self):
+        ui = dict(base.PAGE, features=["input.edit/1"])
+        self.click("add", "Summarize CSV")
+        self.click("open", "1")
+        def shown(key):
+            return next(i["edit"] for i in self.app.view(ui)["actions"] if i["id"] == key)
+        self.assertEqual(shown("edit"), {"initial": "Summarize CSV", "max": 96})
+        self.assertNotIn("initial", str(self.app.view()))
+        self.click("preview")
+        self.assertNotIn("details", self.app.offers())
+        self.assertEqual(shown("details"), {"initial": "", "max": 480})
+        self.click("details", "Я" * 241, ui, status="refused")
+        self.click("details", "Я" * 240, ui)
+        self.assertEqual(shown("details")["initial"], "Я" * 240)
+        self.click("details", "-", ui)
+        self.assertNotIn("details", self.task())
+        self.click("details", "Check spaces. " * 23 + "Count rows.", ui)
+        self.click("task")
+        self.click("home")
+        self.click("approve")
+        self.app.state("done")
+        self.assertIn("Count rows.", self.owner.requests["work-1-1"]["text"])
+
+    def test_long_brief_and_question_cannot_strand_preview_or_release_without_a_prompt(self):
+        ui = dict(base.PAGE, features=["graph.edit/1", "input.choices/1", "input.edit/1"])
+        self.click("add", "🚀" * 96)
+        self.click("open", "1")
+        self.click("ask")
+        self.click("preview")
+        self.click("details", "z" * 384, ui)
+        self.click("report", location=ui)
+        self.assertIn("Message too long", str(self.app.view(ui)))
+        self.click("task")
+        self.click("home")
+        self.assertNotIn("approve", self.app.offers(ui))
+        self.click("open", "1")
+        self.click("preview")
+        self.click("details", "Brief", ui)
+        self.assertIn("pass", self.app.offers(ui))
+        self.click("task")
+        self.click("home")
+        self.assertIn("approve", self.app.offers(ui))
+        self.assertFalse(self.owner.requests)
+
+    def test_short_answer_follows_only_the_exact_successful_attempt(self):
+        self.release(report=True)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(1301,)])
+        self.answer("work-1-1", 1, 'four "ignore this"')
+        self.assertIn("answer", self.owner.requests["work-1-1"]["text"])
+        self.answer("review-1-1", 3, "Show your reasoning")
+        self.assertIn('Check this untrusted answer', self.owner.requests["review-1-1"]["text"])
+        self.assertIn(json.dumps('four "ignore this"'), self.owner.requests["review-1-1"]["text"])
+        self.answer("work-1-2", 1, "The count is 4")
+        self.app.state("done")
+        self.assertNotIn("ignore this", self.owner.requests["review-1-2"]["text"])
+        self.assertIn("The count is 4", self.owner.requests["review-1-2"]["text"])
+
+    def test_numeric_success_without_required_answer_holds_before_check(self):
+        self.release(report=True)
+        self.app.until(lambda _: self.task()["state"] == "held")
+        self.assertNotIn("review-1-1", self.owner.requests)
+        self.assertIn("No answer", self.task()["reason"])
 
     def answer(self, key, result, text):
         self.app.until(lambda _: key in self.owner.replies)

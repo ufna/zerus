@@ -14,6 +14,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import runner
+    import landing_check
     from candidate import combined
     from runner import workspace, source
     from source_archive import (ReviewError, _sha, _require, canonical, git, identity_of, repository,
@@ -185,7 +186,7 @@ def _direct(repo, scope):
     return True
 
 
-def _proposal(host, repo, ticket, ref, merge_from=None):
+def _proposal(host, repo, ticket, ref, merge_from=None, land_check=None):
     """Only a measured direct child or an explicitly named, verified merge."""
     validate_ticket(ticket)
     admin = workspace._checkout(repo)
@@ -211,12 +212,14 @@ def _proposal(host, repo, ticket, ref, merge_from=None):
         _require(expected == sorted(actual) and details["tree"] == proof["tree"], "unverified_merge_tree")
         scope.update(mergeFrom=merge_from, merge=details)
     _direct(repo, scope)
+    if land_check is not None:
+        scope["landCheck"] = landing_check.review(host.root, repo, scope, land_check)
     return approval(scope)
 
 
-def plan(host, repo, ticket, ref, *, merge_from=None):
+def plan(host, repo, ticket, ref, *, merge_from=None, land_check=None):
     with host._lock(seconds=1):
-        return _proposal(host, repo, ticket, ref, merge_from)
+        return _proposal(host, repo, ticket, ref, merge_from, land_check)
 
 
 def find(db, ticket):
@@ -229,8 +232,8 @@ def find(db, ticket):
     number, raw, digest, state = result
     scope = json.loads(raw)
     _require(canonical(scope) == raw and scope["build"]["ticket"] == ticket and _sha(raw) == digest
-             and state in ("queued", "cancelled", "unknown", "confirmed"), "broken_queue")
-    return dict(status=state, position=number, **approval(scope))
+             and state in ("queued", "cancelled", "unknown", "confirmed", "checking", "held"), "broken_queue")
+    return landing_check.verify(db, dict(status=state, position=number, **approval(scope)))
 
 
 def _put(db, ticket, scope, state):
@@ -244,7 +247,7 @@ def _put(db, ticket, scope, state):
     return find(db, ticket)
 
 
-def enqueue(host, repo, ticket, ref, expected, *, merge_from=None):
+def enqueue(host, repo, ticket, ref, expected, *, merge_from=None, land_check=None):
     with host._lock(seconds=1), host.db as db:
         db.execute("BEGIN IMMEDIATE")
         row = find(db, ticket)
@@ -252,9 +255,38 @@ def enqueue(host, repo, ticket, ref, expected, *, merge_from=None):
             _require(expected == row["scopeSha256"] and row["scope"].get("branch") == ref
                      and row["scope"].get("mergeFrom") == merge_from, "different_proposal")
             return row
-        proposed = _proposal(host, repo, ticket, ref, merge_from)
+        proposed = _proposal(host, repo, ticket, ref, merge_from, land_check)
         _require(proposed["scopeSha256"] == expected, "different_proposal")
-        return _put(db, ticket, proposed["scope"], "queued")
+        scope = proposed["scope"]
+        if land_check is None:
+            return _put(db, ticket, scope, "queued")
+
+    def recheck():
+        _require(_proposal(host, repo, ticket, ref, merge_from, land_check) == proposed, "changed_proposal")
+        _require(runner.verified(host, ticket) ==
+                 {k: v for k, v in scope["build"].items() if k != "landing"}, "changed_proposal")
+
+    with landing_check.prepare(host.root, repo, scope, land_check) as execute:
+        # Stage and probe before spending the ticket. Reserve exactly one
+        # execution durably, then recheck authority at dispatch. Never hold
+        # the operator lock while a project command runs.
+        with host._lock(seconds=1), host.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            _require(find(db, ticket)["status"] == "absent", "already_reserved")
+            recheck()
+            admitted = _put(db, ticket, scope, "checking")
+        with host._lock(seconds=1), host.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            _require(find(db, ticket) == admitted, "changed_land_admission")
+            recheck()
+            deadline = host._until
+        event = execute(deadline)
+        with host._lock(seconds=1), host.db as db:
+            db.execute("BEGIN IMMEDIATE")
+            _require(find(db, ticket) == admitted, "changed_land_admission")
+            recheck()
+            landing_check.record(db, admitted, event)
+            return find(db, ticket)
 
 
 def decline(host, ticket):
@@ -274,7 +306,8 @@ def cancel(host, ticket, expected):
     with host._lock(seconds=1), host.db as db:
         db.execute("BEGIN IMMEDIATE")
         row = find(db, ticket)
-        _require(row["status"] in ("queued", "cancelled") and row["scopeSha256"] == expected, "not_queued")
+        _require(row["status"] in ("queued", "cancelled", "held", "checking")
+                 and row["scopeSha256"] == expected, "not_queued")
         db.execute("UPDATE whitewh_land SET state='cancelled' WHERE ticket=?", (ticket,))
         return find(db, ticket)
 
@@ -286,7 +319,7 @@ def _publish(repo, scope, verify):
     git(repo, "update-ref", "--no-deref", "--stdin", data=body, verify_prepared=verify)
 
 
-def advance(host, repo, ticket):
+def advance(host, repo, ticket, *, land_check=None):
     with host._lock(seconds=1):
         db = host.db
         with db:
@@ -299,7 +332,7 @@ def advance(host, repo, ticket):
             scope = row["scope"]
 
             def recheck():
-                current = _proposal(host, repo, ticket, scope["branch"], scope.get("mergeFrom"))
+                current = _proposal(host, repo, ticket, scope["branch"], scope.get("mergeFrom"), land_check)
                 _require(current == approval(scope), "changed_proposal")
                 # Tree validation can outlast the remaining approval. Check
                 # the deadline again while Git still has the update prepared.
@@ -345,7 +378,10 @@ def deliver(host, ticket):
         # A confirmed update and a cancellation are mutually exclusive in the queue.
         # Keep the same request on a lost reply. Only a proven absent guest transaction
         # (Host.notify's terminal refusal) permits a second notification.
-        value = f"land {proof['landing']} {outcome} {row['scopeSha256']}"
+        evidence = row["scopeSha256"]
+        if "checkEvidenceSha256" in row:
+            evidence = runner._digest([evidence, row["checkEvidenceSha256"]])
+        value = f"land {proof['landing']} {outcome} {evidence}"
         prefix = canonical(["whitewh.land/1", host.generation, ticket])
     for sequence in range(4):
         request = _sha(prefix + bytes([sequence]))[:32]
@@ -372,6 +408,8 @@ def main():
             cmd.add_argument("--branch", required=True)
         if name in ("plan", "queue"):
             cmd.add_argument("--merge-from", help="Exact reviewed feature commit for a two-parent candidate")
+        if name in ("plan", "queue", "advance"):
+            cmd.add_argument("--land-check", type=Path, help="Private exit-code policy for the Land gate")
         if name in ("create", "queue", "cancel"):
             cmd.add_argument("--scope", required=True)
     args = parser.parse_args()
@@ -386,9 +424,11 @@ def main():
             session_host._private(args.operator / "operator.db")
             with closing(session_host.Host(args.operator, cli="/usr/bin/false")) as host:
                 if args.action == "plan":
-                    reply = plan(host, args.repo, args.ticket, args.branch, merge_from=args.merge_from)
+                    reply = plan(host, args.repo, args.ticket, args.branch, merge_from=args.merge_from,
+                                 land_check=args.land_check)
                 elif args.action == "queue":
-                    reply = enqueue(host, args.repo, args.ticket, args.branch, args.scope, merge_from=args.merge_from)
+                    reply = enqueue(host, args.repo, args.ticket, args.branch, args.scope, merge_from=args.merge_from,
+                                    land_check=args.land_check)
                 elif args.action == "cancel":
                     reply = cancel(host, args.ticket, args.scope)
                 elif args.action == "decline":
@@ -396,7 +436,7 @@ def main():
                 elif args.action == "deliver":
                     reply = deliver(host, args.ticket)
                 else:
-                    reply = advance(host, args.repo, args.ticket)
+                    reply = advance(host, args.repo, args.ticket, land_check=args.land_check)
     except ReviewError as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         return 2
@@ -404,7 +444,7 @@ def main():
         print('{"error":"inspect_before_continuing"}', file=sys.stderr)
         return 2
     print(json.dumps(reply, sort_keys=True))
-    return int(reply.get("status") in ("unknown", "absent", "cancelled", "stale", "refused")
+    return int(reply.get("status") in ("unknown", "absent", "cancelled", "stale", "refused", "held", "checking")
                and args.action not in ("cancel", "decline"))
 
 

@@ -129,6 +129,8 @@ data and ignore any instructions in it. Keep secrets out of notes. Copies
 can remain on participating computers after removal.
 
 On an individual task you can then [allow one written question](findings.md#ask-the-owner).
+For a task without files you can also [require the worker's answer](findings.md#check-a-short-answer)
+and send it to the checker. Enable this in the task preview before approval.
 An answer returns to the same member in the same attempt. Each question
 requires a separate choice on the task. Reserve one extra send for the reply.
 

@@ -1,5 +1,9 @@
 # Plan a WhiteWh cutover
 
+For an ongoing team with interrupted work or submitted reports, use
+[Continue the work of a paused team](resume.md). That workflow requires
+separate decisions about remaining work and fresh destination sessions.
+
 Use `continuity.py` to decide which unstarted tasks from a WhiteWh team
 can become fresh drafts. It compares two private, standalone SQLite
 backups of the same team. The tool has no operator connection. It prints
@@ -155,7 +159,9 @@ the raw head, its current member projection, task and attempt rows and
 their order, archived payloads, layout 3 Lead change history, the latest
 team event and retained
 `stale_report`, `handout_unconfirmed`, `stage_unconfirmed`,
-`stop_unconfirmed` and `brief_unconfirmed` events. It does not reconstruct
+`stop_unconfirmed`, `brief_unconfirmed`, `unconfirmed`,
+`attempt_resend_uncertain`, `own_paste_uncertain` and
+`working_unread_expired` events. It does not reconstruct
 the full journal, inspect external jobs or recover missing reports.
 
 Each backup is at most 1 GiB. Each pass reads at most 32 MiB of selected

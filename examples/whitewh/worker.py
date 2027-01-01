@@ -1,4 +1,4 @@
-"""Measure one pinned WhiteWh snapshot on an independent, offline Linux worker."""
+"""Measure one pinned WhiteWh snapshot on an independent, offline Linux or macOS worker."""
 
 import argparse
 from dataclasses import dataclass
@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import time
 
-if __name__ == "__main__" and sys.platform != "linux":
+if __name__ == "__main__" and sys.platform not in ("linux", "darwin"):
     print('{"error":"unsupported_host"}', file=sys.stderr)
     raise SystemExit(2)
 
@@ -23,6 +23,7 @@ try:
     from runner import ReviewError, _read, _require, _sha, canonical, sandbox, source, workspace
     import provider_build
     import review_git
+    import runner_macos
 finally:
     sys.path.pop(0)
 
@@ -49,8 +50,12 @@ def _id(value):
 def _request(value):
     fields = {"version", "request", "workerSha256", "scopeSha256", "snapshotSha256",
               "recipeSha256", "suites", "expires"}
-    _require(type(value) is dict and set(value) == fields and type(value["version"]) is int
-             and value["version"] == 1 and type(value["expires"]) is int and 0 < value["expires"] < 2**40
+    _require(type(value) is dict and type(value.get("version")) is int and value["version"] in (1, 2),
+             "invalid_request")
+    if value["version"] == 2:
+        fields.add("platform")
+        _require(value.get("platform") in ("linux", "macos"), "invalid_worker_platform")
+    _require(set(value) == fields and type(value["expires"]) is int and 0 < value["expires"] < 2**40
              and all(runner._hex(value[k]) for k in
                      ("workerSha256", "scopeSha256", "snapshotSha256", "recipeSha256")),
              "invalid_request")
@@ -59,6 +64,15 @@ def _request(value):
     _require(type(names) is list and 1 <= len(names) <= 8 and all(runner._id(s) and s != "build" for s in names)
              and len(set(names)) == len(names), "invalid_suites")
     return value
+
+
+def platform_name():
+    _require(sys.platform in ("linux", "darwin"), "unsupported_host")
+    return "macos" if sys.platform == "darwin" else "linux"
+
+
+def backend():
+    return runner_macos if platform_name() == "macos" else sandbox
 
 
 def _folder(path):
@@ -175,13 +189,15 @@ def _identity(job):
 
 def _runtime():
     return _digest([_sha(Path(m).read_bytes()) for m in
-                    (__file__, runner.__file__, sandbox.__file__, source.__file__, workspace.__file__,
+                    (__file__, Path(__file__).with_name("worker_link.py"), runner.__file__,
+                     sandbox.__file__, runner_macos.__file__, source.__file__, workspace.__file__,
                      provider_build.__file__, review_git.__file__)])
 
 
 def _check(job, scope, steps):
     _require(_folder(job.root) == scope["workerSha256"] and _identity(job) == scope["inputsSha256"]
-             and _runtime() == scope["runtimeSha256"] and _digest(sandbox.toolchain(steps)) == scope["platformSha256"]
+             and platform_name() == scope["platform"] and _runtime() == scope["runtimeSha256"]
+             and _digest(backend().toolchain(steps)) == scope["platformSha256"]
              and runner.pool_info(job.root / "pool", count=job.slots, wait=job.wait) == scope["resource"],
              "changed_inputs")
 
@@ -191,12 +207,12 @@ def _supports_recipe(spec):
 
 
 def _prepare(job, tree=None):
-    _require(sys.platform == "linux", "unsupported_host")
     worker = identity(job.root)
     resource = runner.pool_info(job.root / "pool", count=job.slots, wait=job.wait)
     inputs = _identity(job)
     request = _request(_document(job.request, 4096))
     _require(request["workerSha256"] == worker, "wrong_worker")
+    _require(request.get("platform", "linux") == platform_name(), "wrong_worker_platform")
     now = time.time()
     _require(now < request["expires"] <= now + 86400, "invalid_expiry")
     key = request["request"]
@@ -208,14 +224,15 @@ def _prepare(job, tree=None):
     suites = [step for step in spec["suites"] if step["name"] in request["suites"]]
     _require([s["name"] for s in suites] == request["suites"], "invalid_suites")
     steps = [spec["build"], *suites]
-    platform = sandbox.toolchain(steps)
+    platform = backend().toolchain(steps)
     _require(not platform["missing"], "missing_tools_" + "_".join(platform["missing"]))
     data, pins = _snapshot(job.snapshot, request["snapshotSha256"], tree)
     commands = [dict(name=s.get("name", "build"), tool=Path(s["argv"][0]).name, argvSha256=_digest(s["argv"]),
                      seconds=s["seconds"], memoryMiB=s["memoryMiB"], retries=s.get("retries", 0),
                      expected=s.get("sha256", s.get("stdoutSha256"))) for s in steps]
     scope = dict(request=request, workerSha256=worker, inputsSha256=inputs, runtimeSha256=_runtime(),
-                 platformSha256=_digest(platform), resource=resource, steps=commands, source=data)
+                 platform=platform_name(), platformSha256=_digest(platform), resource=resource, steps=commands,
+                 source=data)
     _check(job, scope, steps)
     return dict(scope=scope, scopeSha256=_digest(scope)), steps, platform, pins
 
@@ -255,7 +272,7 @@ def _measure(job, scope, steps, platform, tree, pins):
         if index:
             _require(_sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
         options["deadline"] = min(deadline, options.get("deadline", deadline))
-        value = sandbox.execute(platform, tree, step, artifact if index else None, **options)
+        value = backend().execute(platform, tree, step, artifact if index else None, **options)
         unchanged()
         return value
 
@@ -288,13 +305,13 @@ def run(job, expected, *, before_admit=None):
     _require(review["scopeSha256"] == expected, "different_proposal")
     with runner.slots(job.root / "pool", count=job.slots, wait=job.wait) as lease, \
             tempfile.TemporaryDirectory(prefix="whitewh-worker-", dir="/tmp") as scratch:
-        tree = Path(scratch) / "src"
+        tree = Path(scratch).resolve(strict=True) / "src"
         tree.mkdir(mode=0o700)
         current, steps, platform, pins = _prepare(job, tree)
         waited = lease.pop("waitedMs")
         scope = review["scope"]
         _require(review == current and scope["resource"] == lease, "changed_proposal")
-        sandbox.execute(platform)
+        backend().execute(platform)
         _check(job, scope, steps)
         if before_admit is not None:
             before_admit()
@@ -303,8 +320,10 @@ def run(job, expected, *, before_admit=None):
         _write(job.root, worker, req["request"] + ".admitted", review)
         measured = _measure(job, scope, steps, platform, tree, pins)
         _check(job, scope, steps)
-        receipt = dict(version=1, request=req, workerSha256=worker, workerScopeSha256=expected,
+        receipt = dict(version=req["version"], request=req, workerSha256=worker, workerScopeSha256=expected,
                        platformSha256=scope["platformSha256"], resourceWaitMs=waited, **measured)
+        if req["version"] == 2:
+            receipt["platform"] = scope["platform"]
         result = dict(status="measured", receipt=receipt, evidenceSha256=_digest(receipt))
         verified(result, req, result["evidenceSha256"], worker_scope_sha256=expected)
         _write(job.root, worker, req["request"] + ".result", result)
@@ -371,8 +390,11 @@ def verified(result, request, evidence_sha256, *, worker_scope_sha256=None):
     receipt = result["receipt"]
     fields = {"version", "request", "workerScopeSha256", "workerSha256", "platformSha256", "measuredAt",
               "resourceWaitMs", "verdict", "steps", "artifactSha256", "artifactBytes"}
+    if request["version"] == 2:
+        fields.add("platform")
+        _require(type(receipt) is dict and receipt.get("platform") == request["platform"], "wrong_worker_platform")
     _require(type(receipt) is dict and set(receipt) == fields and type(receipt["version"]) is int
-             and receipt["version"] == 1 and _request(receipt["request"]) == request
+             and receipt["version"] == request["version"] and _request(receipt["request"]) == request
              and all(runner._hex(receipt[k]) for k in ("workerScopeSha256", "workerSha256", "platformSha256"))
              and receipt["workerSha256"] == request["workerSha256"]
              and (worker_scope_sha256 is None or worker_scope_sha256 == receipt["workerScopeSha256"])
@@ -397,7 +419,8 @@ def status(root, request_id):
     _require(review["scopeSha256"] == _digest(scope) and scope["request"]["request"] == key
              and scope["workerSha256"] == worker, "changed_admission")
     receipt = verified(result, scope["request"], result["evidenceSha256"], worker_scope_sha256=review["scopeSha256"])
-    _require(receipt["workerSha256"] == worker and receipt["platformSha256"] == scope["platformSha256"],
+    _require(receipt["workerSha256"] == worker and receipt["platformSha256"] == scope["platformSha256"]
+             and receipt.get("platform", "linux") == scope.get("platform", "linux"),
              "changed_worker")
     return result
 
@@ -420,7 +443,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.action == "identity":
-            result = dict(workerSha256=identity(args.root))
+            result = dict(workerSha256=identity(args.root), platform=platform_name())
         elif args.action == "status":
             result = status(args.root, args.id)
         else:

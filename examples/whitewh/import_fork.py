@@ -50,6 +50,14 @@ def unique(pairs):
     return result
 
 
+def parse(raw):
+    """Rust's JSON reader cannot have emitted non-finite numeric literals."""
+    def reject(_):
+        raise ValueError("Invalid history number")
+
+    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject)
+
+
 def exact(value, keys):
     check(type(value) is dict and value.keys() == set(keys.split()))
 
@@ -143,7 +151,7 @@ def decode(db, team, digest):
         size = len(value.encode())
         left -= size
         check(size <= MAX_ROW and left >= 0, "Snapshot exceeds read limit")
-        record = json.loads(value, object_pairs_hook=unique)
+        record = parse(value)
         check(type(record) is dict)
         return record
 

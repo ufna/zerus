@@ -7,6 +7,35 @@ const base: View = { revision: 1, title: "Stats", rows: [row], actions: [action]
 const node = { id: "source", label: "A", after: [] };
 
 describe("provider view contract", () => {
+  it("allows several bounded text edits and keeps graph actions and choices distinct", () => {
+    const edit = { initial: "🌊".repeat(480), max: 480 };
+    const field = { ...action, input: "Name", edit };
+    const shorter = { ...field, id: "another", edit: { initial: "", max: 1 } };
+    expect(validView({ ...base, actions: [field, shorter] })).toBe(true);
+    for (const invalid of [null, {}, { initial: "" }, { max: 1 }, { ...edit, extra: 1 },
+      ...[true, false, "4", 0, 481, 1.5].map(max => ({ max, initial: "" })),
+      ...[null, 4, " bad", "bad ", "x".repeat(481), "a\nb", "a\u200bb", "a\u00adb", "a\u00a0b"]
+        .map(initial => ({ ...edit, initial }))]) {
+      expect(validView({ ...base, actions: [{ ...field, edit: invalid }] })).toBe(false);
+    }
+    expect(validView({ ...base, actions: [{ ...action, edit }] })).toBe(false);
+    expect(validView({ ...base, actions: [{ ...field, choices: [{ value: "1", label: "One" }] }] })).toBe(false);
+    const graphEdit = { action: field.id, max: 1, editable: [node.id] };
+    expect(validView({ ...base, graph: [node], graphEdit, actions: [field] })).toBe(false);
+    expect(validView({ ...base, graph: [node], graphEdit, actions: [{ ...action, input: "Edit" }, shorter] })).toBe(true);
+  });
+
+  it("accepts only distinct, bounded picker labels and values on input actions", () => {
+    const option = { value: "1", label: "One" };
+    const pick = (choices: unknown) => ({ ...base, actions: [{ ...action, input: "Day", choices }] });
+    expect(validView(pick([option]))).toBe(true);
+    for (const choices of [[], null, [null], [option, { ...option, value: "2" }],
+      [option, { ...option, label: "Two" }], [{ ...option, value: " a" }], [{ ...option, code: 4 }],
+      Array.from({ length: 65 }, (_, i) => ({ label: String(i), value: String(i) }))]) {
+      expect(validView(pick(choices))).toBe(false);
+    }
+    expect(validView({ ...base, actions: [{ ...action, choices: [option] }] })).toBe(false);
+  });
   it("accepts minimal views and bounded Unicode content", () => {
     expect(validView({ ...base, rows: [], actions: [] })).toBe(true);
     const label = "🌟".repeat(96);

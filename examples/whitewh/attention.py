@@ -168,7 +168,7 @@ def checkpoint(db, team, targets, history, now, add):
         if item.get("escalation") and state in ("queued", "starting", "running"):
             delegated.add(number(item["task"]["n"], 64))
         if state in ("ready", "answered", "failed", "deferred"):
-            require(item["kind"] in ("add", "pipeline", "retry", "question", "budget"))
+            require(item["kind"] in ("add", "pipeline", "retry", "question", "budget", "priority"))
             add("inbox", request=n, topic=item["kind"], state=state)
         elif state in ("queued", "starting", "running") and now - item["created"] >= 1200:
             add("delayed", request=n)

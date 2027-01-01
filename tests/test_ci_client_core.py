@@ -17,6 +17,19 @@ import test_ci_disk as disk
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMAND = "bash scripts/ci/client-core.sh"
+PACKAGES = ("client/core", "extensions/tasks/board", "extensions/team-planner")
+
+
+def expected_checks():
+    def commands(package):
+        manifest = f"--manifest-path {package}/Cargo.toml"
+        return [
+            f"cargo +1.100.1 fmt --check {manifest}",
+            f"cargo +1.100.1 clippy --locked {manifest} --target-dir target --all-targets -- -D warnings",
+            f"cargo +1.100.1 test --locked {manifest} --target-dir target",
+        ]
+    core, board, planner = map(commands, PACKAGES)
+    return [*core, board[0], planner[0], *board[1:], *planner[1:]]
 
 
 class ParallelClientCore(unittest.TestCase):
@@ -49,11 +62,14 @@ class ParallelClientCore(unittest.TestCase):
         self.assertEqual(checks.count("run: " + COMMAND), 1)
         script = (ROOT / "scripts/ci/client-core.sh").read_text()
         self.assertIn("set -euo pipefail", script)
-        self.assertEqual([line for line in script.splitlines() if line.startswith("cargo ")], [
-            "cargo +1.100.1 fmt --check --manifest-path client/core/Cargo.toml",
-            "cargo +1.100.1 clippy --locked --manifest-path client/core/Cargo.toml --target-dir target --all-targets -- -D warnings",
-            "cargo +1.100.1 test --locked --manifest-path client/core/Cargo.toml --target-dir target",
-        ])
+        # Assert the expanded sequence, including both bundled crates in the loop.
+        with tempfile.TemporaryDirectory(prefix="ci-packages-") as directory:
+            cargo = Path(directory) / "cargo"
+            cargo.write_text('#!/bin/sh\necho "cargo $*"\n')
+            cargo.chmod(0o700)
+            calls = subprocess.check_output(COMMAND.split(), cwd=ROOT, text=True, timeout=10,
+                                           env={"PATH": directory + ":/usr/bin:/bin"})
+            self.assertEqual(calls.splitlines(), expected_checks())
 
     def test_client_core_is_required_in_every_selected_platform_combination(self):
         gate = security.job(self.workflow(), "gate")
@@ -125,10 +141,10 @@ class ParallelClientCore(unittest.TestCase):
             cargo = root / "cargo"
             cargo.write_text('#!/bin/sh\ncase "$*" in *"$FAIL_ON"*) exit 19 ;; esac\nexit 0\n')
             cargo.chmod(0o700)
-            for command in ("fmt --check", "clippy --locked", "test --locked"):
+            for command in expected_checks():
                 with self.subTest(command=command):
                     result = subprocess.run(["bash", "scripts/ci/client-core.sh"], cwd=ROOT,
-                        env=dict(PATH=str(root) + ":/usr/bin:/bin", HOME=str(root), FAIL_ON=command),
+                        env=dict(PATH=str(root) + ":/usr/bin:/bin", HOME=str(root), FAIL_ON=command.removeprefix("cargo ")),
                         capture_output=True, text=True, timeout=10)
                     self.assertEqual(result.returncode, 19, result.stdout + result.stderr)
 
@@ -200,9 +216,7 @@ class PinnedClientCoreDiskCompatibility(unittest.TestCase):
 
     def assert_checks_ran(self, calls):
         commands = [line for line in calls if line.startswith("cargo ")]
-        self.assertEqual(len(commands), 3, calls)
-        for command, expected in zip(commands, (" fmt --check ", " clippy --locked ", " test --locked ")):
-            self.assertIn(expected, command)
+        self.assertEqual(commands, expected_checks(), calls)
 
     def test_old_pinned_helper_builds_cold_and_runs_all_checks(self):
         status, calls, logs = self.run_fixture(("quick", "relay"), ("quick", "relay"))

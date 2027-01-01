@@ -248,10 +248,16 @@ targets = [dict(machine=machine_uuid,
 
 The origin contains `machine_id`, `name`, `launch_id`, `session_id`,
 `run_id`, `conversation_id` and `fingerprint`. Keep it private. Only
-tracked original Codex and Claude runs with a verified live process,
+tracked original Codex, Claude and Kimi Code runs with a verified live process,
 launch ID and established conversation qualify. A missing, ambiguous,
 paused, resumed or replaced session cannot take the slot. Omitting
-`existing` requests a new session. An explicit `null` is invalid.
+`existing` requests a new Codex or Claude session. An explicit `null` is invalid.
+
+For Kimi Code, select a running session that has already received a message.
+Set `agent="kimi"` and supply the complete `existing` object. Preserve the
+literal `session_` prefix of its `conversation_id` followed by a canonical
+lowercase nonzero UUID. Legacy Kimi CLI IDs, fresh Kimi launches and effort
+overrides are unsupported. The operator waits for idle before sending a job.
 
 An attachment costs one start and consumes its slot. It sends no input
 and never falls back to launching a replacement. Subsequent sends wait
@@ -313,7 +319,9 @@ targets that owner can accept. Current owners advertise 16. The operator
 assumes eight for older owners that omit the field and checks each
 computer's count before sending its approval.
 An owner with any existing-session slot must also advertise
-`sessionAuthority.existingSession` as `true`.
+`sessionAuthority.existingSession` as `true`. Check that
+`sessionAuthority.existingAgents` lists each selected agent. An owner
+that omits the list can accept only `codex` and `claude` attachments.
 Each action uses `hgs extension provider OP --json`. Pass control material
 on standard input only. Before a remote effect the local `caller` check
 applies the same hosted-caller guard as ordinary forwarding. No arguments,

@@ -27,9 +27,9 @@ export function ProviderSurface(props: {
   const status = () => operation.last()?.status;
   function editing() {
     if (!article?.isConnected) return false;
+    // A prefilled value alone must not stop updates. An emptied draft must.
     return article.contains(document.activeElement) ||
-      !!article.querySelector(".provider-graph[data-editing]") ||
-      Array.from(article.querySelectorAll<HTMLInputElement>('input[type="text"]')).some(input => input.value !== "");
+      !!article.querySelector(".provider-graph[data-editing], form[data-provider-dirty]");
   }
   async function read(background = false) {
     if (!current() || busy()) return;
@@ -95,7 +95,8 @@ export function ProviderSurface(props: {
         }}
         busy={reading() || operation.blocked()} command={(id, value) => {
         if (current() && !reading() && snapshot() === item)
-          operation.command({ ...binding, token: item.token }, id, value);
+          operation.command({ ...binding, token: item.token }, id, value,
+            item.view.actions.find(action => action.id === id)?.edit?.max);
       }} />
     }</Show>
   </>;

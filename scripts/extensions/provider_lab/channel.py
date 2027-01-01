@@ -165,14 +165,21 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
                     continue
                 event = frame["event"]
                 if method in ("view", "command"):
-                    edit = fixture.API.get("graph.edit")
-                    if type(edit) is int and edit == 1:
-                        event = dict(event, features=["graph.edit/1"])
+                    features = [name + "/1" for name in ("graph.edit", "input.choices", "input.edit")
+                                if type(fixture.API.get(name)) is int and fixture.API[name] == 1]
+                    if features:
+                        event = dict(event, features=features.copy())
                 elif method == "groups":
                     version = fixture.API.get("notices")
                     notices = event == {"notices": "1"} and type(version) is int and version == 1
                     event = {"features": ["notices/1"]} if notices else {}
                 report = getattr(fixture, method)(Path("checkpoint"), event)
+                if (method == "view" and isinstance(report, dict)
+                        and isinstance(report.get("actions"), (list, tuple))):
+                    for field in ("choices", "edit"):
+                        if f"input.{field}/1" not in features and any(
+                                isinstance(item, dict) and field in item for item in report["actions"]):
+                            raise ProtocolError("unsolicited input feature")
                 if method == "groups" and not notices and isinstance(report, dict) and "notices" in report:
                     raise ProtocolError("unsolicited notices")
                 _send(pipe, {"step": token, "done": report}, VIEW_BYTES)
