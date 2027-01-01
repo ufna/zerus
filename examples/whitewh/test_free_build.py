@@ -200,7 +200,9 @@ class PhaseBuild(unittest.TestCase):
         self.click("home")
         fixture = test_designer.Fixture(self.app.path)
         snapshot = test_designer.d.Pages(fixture.request).snapshot(fixture.scope)
-        test_designer.d.include_timing(snapshot, self.app.path, Path(w.__file__).read_bytes())
+        # macOS may choose a temporary root under the /var or /tmp symlink.
+        checkpoint = self.app.path.resolve(strict=True)
+        test_designer.d.include_timing(snapshot, checkpoint, Path(w.__file__).read_bytes())
         self.assertEqual(snapshot["tasks"][-1]["pipeline"], w.FREE_BUILD)
         self.assertNotIn("incomplete", snapshot["tasks"][-1]["timing"])
         w.migrate(self.app.path, {"from": 1, "to": 2})
