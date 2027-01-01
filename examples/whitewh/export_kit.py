@@ -57,6 +57,7 @@ FILES = [
         "continuity.py", "continuity.md", "test_continuity.py", "test_seed.py",
         "resume.py", "resume.md", "test_resume.py",
         "usage.py", "usage.md", "test_usage.py", "test_scheduling.py",
+        "phone_status.py", "phone-status.md", "test_phone_status.py", "test_reminders.py",
         "landing_check.py", "test_landing_check.py",
         "sync.py", "sync_peer.py", "sync.md", "test_sync.py",
         "runner_macos.py", "test_runner_macos.py", "test_worker_selection.py",

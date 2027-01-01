@@ -140,6 +140,26 @@ class Tools(_Recipe):
         self.binary.side_effect = swap
         self.assertEqual(self.report(2), {"error": "changed_recipe"})
 
+    def test_prepare_recheck_pins_recipe_before_capturing_only_system_selectors(self):
+        root = self.root / "operator"
+        report = tools.check(self.path, self.digest, root=root)
+        self.binary.reset_mock()
+        check = tools.prepare_recheck(self.path, report, root=root)
+        self.binary.assert_not_called()
+        self.path.rename(self.root / "old")
+        self.write(self.raw)
+        with self.assertRaisesRegex(runner.ReviewError, "changed_recipe"):
+            tools.prepare_recheck(self.path, report, root=root)
+        self.binary.assert_not_called()
+        with patch.object(tools, "_recipe", side_effect=AssertionError), \
+                patch.object(runner.sandbox, "_requirements", wraps=runner.sandbox._requirements) as lookup:
+            self.binary.side_effect = FileNotFoundError
+            result = check()
+        self.assertEqual(lookup.call_args.args[0], [{"argv": [s["argv"][0]]} for s in self.steps])
+        self.assertEqual(result["status"], "blocked")
+        self.assertNotIn("private-", str(result))
+        self.assertNotIn(self.digest, str(result))
+
     def test_invalid_cli_and_unreviewed_or_unsafe_recipes_never_probe(self):
         self.report(2, "--private-command")
         self.report(2, "--recipe", "/private-path")

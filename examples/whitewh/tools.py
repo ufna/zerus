@@ -76,11 +76,8 @@ def _issue(path, steps, *, runtime=False):
                     reason=reason, offer=_REJECTED[reason])
 
 
-def check(recipe, expected, *, root=None):
-    """Check all steps, independent of tickets, Git state or affected-only selection."""
-    _require(sys.platform == "linux", "unsupported_host")
-    spec, identity = _recipe(recipe, expected, root)
-    steps = [spec["build"], *spec["suites"]]
+def _inspect(steps):
+    """Only the fixed system dependencies of the selected executables."""
     names, roots = sandbox._requirements(steps)
     issues = []
     for name in sorted(names):
@@ -91,9 +88,29 @@ def check(recipe, expected, *, root=None):
         issue = _issue(path, roots[path], runtime=True)
         if issue:
             issues.append(issue)
+    return dict(status="blocked" if issues else "checked", stepCount=len(steps), issues=issues)
+
+
+def check(recipe, expected, *, root=None):
+    """Check all steps, independent of tickets, Git state or affected-only selection."""
+    _require(sys.platform == "linux", "unsupported_host")
+    spec, identity = _recipe(recipe, expected, root)
+    report = _inspect([spec["build"], *spec["suites"]])
     _require(_recipe(recipe, expected, root)[1] == identity, "changed_recipe")
-    return dict(status="blocked" if issues else "checked", recipeSha256=expected,
-                recipeFile=identity, stepCount=len(steps), issues=issues)
+    return dict(report, recipeSha256=expected, recipeFile=identity)
+
+
+def prepare_recheck(recipe, report, *, root):
+    """Capture only tool selectors under the console's current Build lease.
+
+    The returned check needs no operator, ticket, recipe or project access.
+    The caller must revalidate its original lease before publishing results.
+    """
+    _require(sys.platform == "linux", "unsupported_host")
+    spec, identity = _recipe(recipe, report["recipeSha256"], root)
+    _require(identity == report["recipeFile"], "changed_recipe")
+    steps = [{"argv": [step["argv"][0]]} for step in (spec["build"], *spec["suites"])]
+    return lambda: _inspect(steps)
 
 
 class _GateReader:

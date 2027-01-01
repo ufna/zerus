@@ -90,6 +90,145 @@ class LocalTeam(unittest.TestCase):
         path.chmod(0o600)
         return path
 
+    def prepared_config(self):
+        self.remote = str(uuid.uuid4())
+        self.second = self.root / "other work"
+        self.second.mkdir()
+        self.origin = dict(machine_id=self.remote, name="claude/example/review", fingerprint="a" * 64,
+                           **{key: str(uuid.uuid4()) for key in ("launch_id", "session_id", "run_id", "conversation_id")})
+        targets = [
+            dict(machine=self.machine, slots=[dict(agent="codex", folder=str(self.work), account="primary",
+                                                   model="example-model", effort="high")]),
+            dict(machine=self.machine, slots=[dict(agent="claude", folder=str(self.second))]),
+            dict(machine=self.remote, alias="review-box", slots=[dict(agent="codex", folder="/srv/example")]),
+            dict(machine=self.remote, alias="review-box", slots=[dict(agent="claude", folder="/srv/review",
+                                                                     existing=self.origin)]),
+        ]
+        config = dict(cli=str(self.cli), program=str(configure.BASE), project=str(uuid.uuid4()),
+                      expires=int(time.time()) + 600, limit=27, per_hour=9, targets=targets)
+        path = self.root / "approved settings.json"
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(config, indent=2) + "\n")
+        return path
+
+    def test_choose_one_agent_per_slot_and_preserve_order(self):
+        for choices in ((), ("codex",) * 3, ("claude",) * 5, ("codex", "claude", "kimi", "codex")):
+            self.assertRaises(team.Refused, self.prepare, agent=choices)
+        self.assertEqual(self.calls, [])
+        agents = ("codex", "claude", "claude", "codex")
+        plan = self.prepare(agent=agents)
+        self.assertEqual(team.review(self.home), plan)
+        self.assertEqual(self.calls, ["--describe", "access"])
+        targets = plan["scope"]["review"]["targets"]
+        self.assertEqual([t["slots"][0]["agent"] for t in targets], list(agents))
+        saved = team.install(self.home, plan["scopeSha256"])
+        self.assertEqual([s["agent"] for s in self.approvals[0]["slots"]], list(agents))
+        self.assertEqual(team.verify_active(self.home, saved["generation"]), plan)
+        self.assertEqual(self.calls, ["--describe", "access", "version", "--describe", "authorize"])
+
+    def test_import_retains_exact_config_and_public_review_without_owner_contact(self):
+        path = self.prepared_config()
+        before = path.read_bytes()
+        expected = team.control.execute(team.control.parse(
+            ["plan", "--operator", str(self.operator), "--config", str(path)]))
+        plan = team.import_config(self.home, path, self.cli)
+        self.assertEqual(expected, plan)
+        self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(path.read_bytes(), before)
+        for name in ("config.json", "setup.json"):
+            self.assertEqual(stat.S_IMODE((self.home / name).stat().st_mode), 0o600)
+        self.assertNotIn(self.origin["fingerprint"], json.dumps(plan))
+        review = plan["scope"]["review"]
+        self.assertEqual((review["per_hour"], review["limit"]), (9, 27))
+        targets = review["targets"]
+        self.assertEqual(targets[0]["slots"][0]["effort"], "high")
+        self.assertNotEqual(targets[0]["slots"][0]["expected_directory"],
+                            targets[1]["slots"][0]["expected_directory"])
+        self.assertNotIn("expected_directory", targets[2]["slots"][0])
+        self.assertEqual(targets[3]["slots"][0]["existing"]["originSha256"],
+                         team.control.digest(team.control.encode(self.origin)))
+        path.write_text("changed outside the private snapshot")
+        self.assertEqual(team.review(self.home), plan)
+        self.assertFalse(self.operator.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_import_rejects_mismatched_executable_unsafe_file_and_invalid_settings(self):
+        path = self.prepared_config()
+        other = self.root / "bin/hgs"
+        other.parent.mkdir()
+        other.write_bytes(self.cli.read_bytes())
+        other.chmod(0o700)
+        link = self.root / "symlink"
+        link.symlink_to(path)
+        self.assertRaises(team.Refused, team.import_config, self.home, link, self.cli)
+        self.assertRaisesRegex(team.Refused, "different_cli", team.import_config, self.home, path, other)
+        path.chmod(0o644)
+        self.assertRaises(team.Refused, team.import_config, self.home, path, self.cli)
+        path.chmod(0o600)
+        original = path.read_bytes()
+        for change in (original + b" " * team.control.LIMIT, b'{"limit":1,' + original[1:],
+                       original.replace(b'"review-box"', b'"-bad-alias"'),
+                       original.replace(b'"high"', b'"unknown"'),
+                       original.replace(self.origin["fingerprint"].encode(), b"broken"),
+                       original.replace(b'"per_hour": 9', b'"per_hour": 28')):
+            path.write_bytes(change)
+            self.assertRaises(team.Refused, team.import_config, self.home, path, self.cli)
+            self.assertEqual(list(self.home.iterdir()), [])
+        self.assertEqual(self.calls, [])
+
+    def test_import_drift_blocks_install_even_for_an_unpinned_local_directory(self):
+        source = self.prepared_config()
+        plan = team.import_config(self.home, source, self.cli)
+        for file in (self.config, self.home / "setup.json", self.cli):
+            old = file.read_bytes()
+            file.write_bytes(old + b" ")
+            self.assertRaises(team.Refused, team.install, self.home, plan["scopeSha256"])
+            file.write_bytes(old)
+        self.second.rename(self.root / "previous")
+        self.second.mkdir()
+        self.assertRaises(team.Refused, team.review, self.home)
+        self.assertRaises(team.Refused, team.install, self.home, plan["scopeSha256"])
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.operator.exists())
+
+    def test_import_partial_enrollment_reuses_keys_and_exact_remote_route(self):
+        source = self.prepared_config()
+        plan = team.import_config(self.home, source, self.cli)
+        requests = []
+
+        def owner(machine, alias, args, data=None, *, plain=False):
+            self.assertEqual(alias, "review-box" if machine == self.remote else None)
+            if args == ["version"]:
+                self.assertEqual(machine, self.machine)
+                return "hgs"
+            if args == ["extension", "provider", "--describe"]:
+                return dict(sessionAuthority=dict(self.api, existingSession=True, observedModel=True,
+                                                  observedEffort=True))
+            self.assertEqual(args, ["extension", "provider", "authorize", "--json"])
+            approval = json.loads(data)
+            requests.append(approval)
+            if len(requests) == 2:
+                raise OSError("Uncertain reply")
+            return dict(owner=machine, grant=str(uuid.uuid4()), key=approval["key"])
+
+        with patch.object(team.control.session_host._OwnerCLI, "_query", side_effect=owner):
+            self.assertRaises(team.Refused, team.install, self.home, plan["scopeSha256"])
+            saved = team.status(self.home)
+            self.assertEqual(saved["status"], "enrolling")
+            self.assertEqual(team.review(self.home), plan)
+            self.assertRaises(team.Refused, team.enroll, self.home, str(uuid.uuid4()))
+            self.assertEqual(len(requests), 2)
+            resumed = team.enroll(self.home, saved["generation"])
+            self.assertEqual(resumed["status"], "active")
+            self.assertRaises(team.Refused, team.verify_active, self.home, str(uuid.uuid4()))
+            self.assertEqual(team.verify_active(self.home, saved["generation"]), plan)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[2], requests[1])
+        by_machine = {request["owner"]: request for request in requests}
+        self.assertEqual(by_machine[self.remote]["slots"][1]["existing"], self.origin)
+        self.assertEqual(by_machine[self.machine]["slots"][0]["effort"], "high")
+        self.assertEqual(self.calls, [])
+
     def test_prepare_review_and_consent_are_separate(self):
         before = int(time.time())
         result = self.prepare()

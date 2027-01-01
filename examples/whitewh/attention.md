@@ -26,6 +26,37 @@ own 128-operation ceiling. A smaller host grant can run out sooner.
 Check the operator's audit before diagnosing a stalled installation.
 Older hosts and programs still show the individual provider pages.
 
+## Remind the Lead after a deferral
+
+Open **Workflow → Team operations → Lead inbox**. Open a yes or no
+question that the Lead explicitly deferred with result 0. Choose
+**Remind the Lead** and set the first delay. Ten minutes gives intervals
+of 10, 20, 40 and 60 minutes. The first interval can be 1–60 whole minutes.
+Each follow-up waits for another explicit deferral. Another inbox message
+resets the delay. Four follow-ups is the maximum for that question.
+Only one question can have a timer at a time.
+
+Each reminder is a new, read-only question in the same Lead chat. It
+has a separate history entry and consumes one send and one inbox slot.
+Open the original question for a link by number to its latest follow-up.
+A yes or no answer ends the series. A missing or uncertain delivery
+cannot trigger a reminder. No timer answers a permission prompt,
+reopens a proposal, starts a new session or decides a task.
+
+Keep the operator running, including after enabling a timer on a finished
+plan. The team can show **Parked** during that wait. Gates, held work,
+other assignments and exhausted budgets can delay or prevent a reminder.
+The scheduler sends at most one when it resumes. Choose **Stop reminders**
+on the original question to cancel. Pausing assignments in the team,
+losing the Lead or migrating the checkpoint also ends the authorization.
+Stopping just the scheduling process leaves the timer in place.
+A message already reserved can still arrive. Once armed, the checkpoint
+requires a program with reminder support even after cancellation. Older
+programs cannot safely enforce the permission.
+
+For a temporary [status file on a phone](phone-status.md), open the Linux
+launcher. It uses this same queue.
+
 ## Source installations
 
 Use the read-only queue on the Linux computer that holds the
