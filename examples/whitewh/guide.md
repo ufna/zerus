@@ -59,6 +59,11 @@ stage prompts name the prior file. The isolated build combines the selected
 working source with the committed header and passes one affected suite.
 The broken working header and original index entry remain untouched.
 
+Two more tasks use the same selected source with the measured artifact
+pinned in the recipe. The first builds it. The next reuses it and runs
+both tests again, including a direct check of the committed header.
+See [shared build caching](runner.md#cache-a-shared-working-copy).
+
 This tiny fixture checks one [selected overlay](selection.md) and a
 specific prior edit. It does not measure large asset performance, arbitrate
 simultaneous writes or isolate arbitrary commands an agent runs outside

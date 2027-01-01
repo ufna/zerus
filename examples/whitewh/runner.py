@@ -197,13 +197,15 @@ def _recipe(job, root):
     recipe_id = _digest([str(path), workspace._stamp(pin)])
     raw = _read(path, 32768, pin)
     spec = json.loads(raw, object_pairs_hook=_unique)
-    _require(type(spec) is dict and set(spec) - {"buildCacheSeconds"} == {"version", "build", "suites", "cacheSeconds"}
+    _require(type(spec) is dict
+             and set(spec) - {"buildCacheSeconds", "cacheWorkingFiles"} == {"version", "build", "suites", "cacheSeconds"}
              and type(spec["version"]) is int and spec["version"] == 1
              and type(spec["suites"]) is list and 1 <= len(spec["suites"]) <= 8
              and type(spec["cacheSeconds"]) is int and 0 <= spec["cacheSeconds"] <= 86400,
              "invalid_recipe")
     lifetime = spec.get("buildCacheSeconds", 0)
-    _require(type(lifetime) is int and 0 <= lifetime <= 86400 and not (lifetime and spec["cacheSeconds"]),
+    _require(type(lifetime) is int and 0 <= lifetime <= 86400 and not (lifetime and spec["cacheSeconds"])
+             and ("cacheWorkingFiles" not in spec or (lifetime > 0 and type(spec["cacheWorkingFiles"]) is bool)),
              "invalid_build_cache")
     names = {"build"}
     for i, step in enumerate([spec["build"], *spec["suites"]]):
@@ -321,6 +323,8 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
                  changed=len(changed), changedSha256=_digest(changed), recipeSha256=recipe, recipeFile=recipe_id,
                  output=spec["build"]["output"], platformSha256=_digest(platform), cacheSeconds=spec["cacheSeconds"],
                  buildCacheSeconds=spec.get("buildCacheSeconds", 0), steps=summary)
+    if edits and not job.full and spec.get("cacheWorkingFiles"):
+        scope["cacheWorkingFiles"] = True
     if units:
         # A reviewed recipe can change the expected final binary between
         # commits. All other settings must still match for object reuse.
@@ -387,12 +391,15 @@ def _store_identity(root):
 
 
 def _build_key(scope):
-    # Only the checkout identity varies across linked worktrees of one commit.
+    # Each approval pins its own checkout and file identities. Compare only
+    # the sorted names and contents of the selection across checkouts.
     source_id = {k: v for k, v in scope["source"].items() if k != "checkout"}
     key = ["whitewh.build/1", scope["buildStore"], scope["installation"], scope["project"],
            scope["generation"], scope["program"], source_id, scope["snapshotSha256"],
            scope["recipeSha256"], scope["runner"], scope["platformSha256"],
            scope["steps"][0], scope["output"], scope["buildCacheSeconds"]]
+    if scope["selected"]:
+        key.append(["working-files/1", [[f["pathSha256"], f["sha256"]] for f in scope["selection"]]])
     if "assets" in scope:
         key.append(scope["assets"])
     return _digest(key)
@@ -400,7 +407,7 @@ def _build_key(scope):
 
 def _cache_build(scope):
     return bool(scope.get("buildCacheSeconds") and not scope["cacheSeconds"]
-                and not scope["full"] and not scope["selected"])
+                and not scope["full"] and (not scope["selected"] or scope.get("cacheWorkingFiles") is True))
 
 
 def _build_reference(db, scope, ticket):
@@ -815,7 +822,7 @@ def plan(host, job):
     return _prepare(host, job)[0]
 
 
-def _reserve(host, scope, expected, gate):
+def _reserve(host, scope, expected, gate, *, deadline=None):
     request = secrets.token_hex(16)
     with host._lock(seconds=1), host.db:
         host.db.execute("BEGIN IMMEDIATE")
@@ -841,11 +848,16 @@ def _reserve(host, scope, expected, gate):
         host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_receipts(
             ticket TEXT PRIMARY KEY, receipt BLOB NOT NULL, payload TEXT NOT NULL)""")
         _require(not _row(host.db, scope["ticket"]) and not source._row(host.db, scope["ticket"]), "already_reserved")
+        row = (scope["ticket"], request, canonical(scope), expected, _cache_key(scope), not scope["reuse"])
         if "offload" in scope:
             _require(time.time() < scope["offload"]["expires"] and time.monotonic() < host._until,
                      "invalid_expiry")
-        host.db.execute("INSERT INTO whitewh_runs VALUES(?,?,?,?,?,?)",
-                        (scope["ticket"], request, canonical(scope), expected, _cache_key(scope), not scope["reuse"]))
+        if deadline is not None:
+            # The operator lock and artifact verification can outlast an
+            # earlier check. Check both clocks at admission under the lock.
+            until, end = deadline
+            _require(time.time() < until and time.monotonic() < min(host._until, end), "deadline")
+        host.db.execute("INSERT INTO whitewh_runs VALUES(?,?,?,?,?,?)", row)
         if not offer and _cache_build(scope) and _exists(host.db, "whitewh_builds"):
             # A fresh attempt invalidates the previous output, even on failure.
             host.db.execute("DELETE FROM whitewh_builds WHERE key=?", (_build_key(scope),))
@@ -961,7 +973,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
         return measured, raw
 
 
-def run(host, job, expected, *, authorize=None):
+def run(host, job, expected, *, authorize=None, deadline=None):
     with ExitStack() as stack:
         waited = None
         if job.pool is not None:
@@ -971,10 +983,10 @@ def run(host, job, expected, *, authorize=None):
             lease = stack.enter_context(slots(job.pool, count=job.slots, wait=job.wait))
             waited = lease.pop("waitedMs")
             _require(lease == review["scope"]["resource"], "changed_pool")
-        return _run(host, job, expected, stack, waited, authorize=authorize)
+        return _run(host, job, expected, stack, waited, authorize=authorize, deadline=deadline)
 
 
-def _run(host, job, expected, stack, waited=None, *, authorize=None):
+def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=None):
     proposal, gate, inputs, data, handles = _prepare(host, job, stack)
     _require(proposal["scopeSha256"] == expected, "different_proposal")
     scope = proposal["scope"]
@@ -985,7 +997,7 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None):
         authorize()
     if handles:
         assets.check(job.assets, scope["assets"])
-    request, cached = _reserve(host, scope, expected, gate)
+    request, cached = _reserve(host, scope, expected, gate, deadline=deadline)
     if scope["reuse"]:
         prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)
         _require(prior["status"] == "applied" and prior["evidenceSha256"] == scope["reuse"]["evidenceSha256"],

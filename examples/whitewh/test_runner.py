@@ -644,6 +644,120 @@ class Runner(unittest.TestCase):
         self.assertEqual([s["state"] for s in overlay["receipt"]["steps"]], ["passed"] * 2)
         self.assertFalse(self.host._has("whitewh_builds"))
 
+    def test_working_file_cache_requires_boolean_and_positive_build_lifetime(self):
+        (self.repo / "check.py").write_bytes(CHECK + b"\n")
+        job = replace(self.job, files=("check.py",))
+        self.spec["buildCacheSeconds"] = 120
+        self.save()
+        self.assertNotIn("cacheWorkingFiles", self.plan(job)["scope"])
+        for value in (0, 1, 1.0, "true", None):
+            self.spec["cacheWorkingFiles"] = value
+            self.save()
+            with self.subTest(value=value), self.assertRaisesRegex(ReviewError, "invalid_build_cache"):
+                self.plan(job)
+        for enabled in (False, True):
+            self.spec["cacheWorkingFiles"] = enabled
+            del self.spec["buildCacheSeconds"]
+            self.save()
+            with self.assertRaisesRegex(ReviewError, "invalid_build_cache"):
+                self.plan(job)
+            self.spec["buildCacheSeconds"] = 0
+            self.save()
+            with self.assertRaisesRegex(ReviewError, "invalid_build_cache"):
+                self.plan(job)
+            self.spec["buildCacheSeconds"] = 120
+            self.save()
+            scope = self.plan(job)["scope"]
+            self.assertIs(scope.get("cacheWorkingFiles", False), enabled)
+            self.assertIs(runner._cache_build(scope), enabled)
+        self.assertFalse(self.host._has("whitewh_builds"))
+
+    @isolated
+    def test_working_file_cache_across_worktrees_runs_fresh_suites_and_renews_on_fresh(self):
+        self.spec.update(buildCacheSeconds=600, cacheWorkingFiles=True)
+        self.spec["build"]["sha256"] = _sha(b"answer=43")
+        self.save()
+        linked = self.root.parent / "linked"
+        runner.git(self.repo, "worktree", "add", "--detach", str(linked), self.head)
+        for repo in (self.repo, linked):
+            (repo / "src/input.txt").write_bytes(b"43")
+            (repo / "check.py").write_bytes(CHECK.replace(b"answer=42", b"answer=43"))
+        (linked / "other/half.txt").write_text("another worker's draft")
+        job = replace(self.job, files=("src/input.txt", "check.py"))
+        full = self.execute(replace(job, full=True, base=None))
+        self.assertEqual([s["state"] for s in full["receipt"]["steps"]], ["passed"] * 3)
+        self.assertFalse(self.host._has("whitewh_builds"))
+        built = self.execute(replace(job, ticket=self.next_gate(2)))
+        self.assertEqual(built["receipt"]["artifactSha256"], _sha(b"answer=43"))
+        peer = replace(job, repo=linked, files=job.files[::-1], ticket=self.next_gate(3))
+        review = self.plan(peer)
+        scope = review["scope"]
+        self.assertEqual(scope["snapshotSha256"], built["scope"]["snapshotSha256"])
+        self.assertNotEqual(scope["selection"], built["scope"]["selection"])
+        self.assertEqual(scope["buildReuse"]["evidenceSha256"], built["evidenceSha256"])
+        self.assertIsNone(scope["reuse"])
+        self.assertIsNone(self.plan(replace(peer, files=()))["scope"]["buildReuse"])
+        self.assertIsNone(self.plan(replace(peer, full=True, base=None))["scope"]["buildReuse"])
+        with patch.object(runner.sandbox, "execute", wraps=runner.sandbox.execute) as commands:
+            hit = self.execute(peer, review)
+        self.assertEqual([c.args[2].get("name", "build") for c in commands.call_args_list if len(c.args) > 2],
+                         ["unit"])
+        self.assertEqual([s["state"] for s in hit["receipt"]["steps"]], ["reused", "passed"])
+        self.assertEqual(hit["receipt"]["artifactSha256"], built["receipt"]["artifactSha256"])
+        self.assertNotEqual(hit["evidenceSha256"], built["evidenceSha256"])
+        fresh = replace(peer, fresh=True, ticket=self.next_gate(4))
+        rebuilt = self.execute(fresh)
+        self.assertEqual([s["state"] for s in rebuilt["receipt"]["steps"]], ["passed", "passed"])
+        later = replace(job, ticket=self.next_gate(5))
+        self.assertEqual(self.plan(later)["scope"]["buildReuse"]["ticket"], fresh.ticket)
+        self.assertEqual(runner.status(self.root, peer.ticket), hit)
+
+    @isolated
+    def test_working_file_cache_misses_changes_and_requires_an_unchanged_review(self):
+        self.spec.update(buildCacheSeconds=600, cacheWorkingFiles=True)
+        self.save()
+        self.execute()  # A clean build cannot supply an overlay, even with the same artifact pin.
+        path, data = self.repo / "check.py", CHECK + b"\n"
+        path.write_bytes(data)
+        job = replace(self.job, files=("check.py",), ticket=self.next_gate(2))
+        self.assertIsNone(self.plan(job)["scope"]["buildReuse"])
+        self.execute(job)
+        later = replace(job, ticket=self.next_gate(3))
+        review = self.plan(later)
+        ref = review["scope"]["buildReuse"]
+        self.assertEqual(ref["ticket"], job.ticket)
+        self.assertEqual(self.plan(replace(later, files=()))["scope"]["buildReuse"]["ticket"], self.ticket)
+        (self.repo / "pack.py").write_bytes(data)
+        for names in (("pack.py",), ("pack.py", "check.py")):
+            self.assertIsNone(self.plan(replace(later, files=names))["scope"]["buildReuse"])
+        path.write_bytes(data + b"\n")
+        self.assertIsNone(self.plan(later)["scope"]["buildReuse"])
+        with patch.object(runner.sandbox, "execute", side_effect=AssertionError), self.assertRaisesRegex(
+                ReviewError, "different_proposal"):
+            self.execute(later, review)
+
+        def replace_file():
+            tmp = path.with_suffix(".replacement")
+            tmp.write_bytes(data)
+            tmp.replace(path)
+
+        replace_file()
+        current = self.plan(later)
+        self.assertEqual(current["scope"]["buildReuse"], ref)
+        self.assertNotEqual(current["scopeSha256"], review["scopeSha256"])
+        with self.assertRaisesRegex(ReviewError, "different_proposal"):
+            self.execute(later, review)
+        probe = runner.sandbox.execute
+
+        def race(platform):
+            probe(platform)
+            replace_file()
+
+        with patch.object(runner.sandbox, "execute", race), self.assertRaisesRegex(ReviewError, "changed_inputs"):
+            self.execute(later, current)
+        self.assertEqual(runner.status(self.root, later.ticket), {"status": "missing"})
+        self.assertEqual(self.plan(later)["scope"]["buildReuse"], ref)
+
     @isolated
     def test_unconfirmed_build_cannot_supply_a_cached_artifact(self):
         self.spec["buildCacheSeconds"] = 600

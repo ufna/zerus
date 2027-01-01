@@ -229,6 +229,9 @@ operator locks outside the wait and avoid forking while holding slots.
 For a runner job set `Job(..., pool=pool, slots=2, wait=60)` directly.
 An optional `runner.run(..., authorize=check)` calls the trusted zero-argument
 check once immediately before reservation, after any wait. Raise to refuse.
+For a time limit also pass `deadline=(unix_seconds, monotonic_seconds)`
+with absolute cutoffs. The runner checks both after obtaining the writer
+lock and verifying any cached bytes, just before recording the request.
 
 ## Reuse across worktrees
 
@@ -317,8 +320,8 @@ final outputs, expiry, corrupt entries and receipt checks after eviction.
    same recipe for both worktrees. A suite's stdout pin remains optional.
 2. Plan and approve an affected run with `--base "$BASE_ID"` and no
    `--file`. A successful build and tests populate the cache. Only an
-   applied pass can supply an artifact. Runs with working files and full
-   runs bypass artifact storage.
+   applied pass can supply an artifact. Full runs always bypass artifact
+   storage. Selected working files require the separate choice below.
 3. For a new ticket, select a second linked worktree at the **same
    commit**, adjust the base if needed, and plan again. Inspect
    `scope.buildReuse` for the original ticket, evidence digest, time,
@@ -354,6 +357,31 @@ python3 -IB examples/whitewh/runner.py clear-build-cache --operator "$OPERATOR"
 ```
 
 Clearing leaves approvals, receipts and the notification journal intact.
+
+### Cache a shared working copy
+
+The default keeps artifacts built from uncommitted changes out of the
+artifact cache. To retain them in the private operator database, set
+`"cacheWorkingFiles": true` alongside a positive `buildCacheSeconds`,
+`"cacheSeconds": 0` and the trusted `build.sha256` pin. Review the
+recipe again. The same storage limits and clearing command apply.
+
+1. Use `--base "$HEAD_ID" --file sum.c` for an affected run that selects
+   a changed, tracked file. Check `scope.cacheWorkingFiles` and the file
+   hashes. The entire selected file goes into the snapshot, including
+   anyone else's edits to that file. Other files come from HEAD.
+2. For another ticket, review the same selection and inspect
+   `scope.buildReuse`. Reuse requires the exact paths and bytes as well as
+   the full snapshot, repository, commit and other inputs listed above.
+   A clean checkout cannot supply this hit. Each new approval pins the
+   identities of the current files. Replacing a file after review, even
+   with identical bytes, requires a new plan.
+3. Check that the build step says `reused` and each chosen test ran.
+   `--fresh` forces compilation and refreshes the entry on success.
+   For one delegated attempt see [automatic measurement](auto.md).
+
+Keep the updated kit to read these receipts. An older reader can refuse a
+recorded hit on working files. The C object cache requires committed inputs.
 It does not guarantee secure erasure. If the cache changes or expires
 during an admitted run, inspect its status before taking further action.
 

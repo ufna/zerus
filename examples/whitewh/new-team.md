@@ -168,8 +168,9 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    change each such task to `desktop` before generating the program.
    Map slots in order to the approved
    accounts, sessions and folders. Verify the digest and limits. Avoid
-   duplicate installations on the same work. Only one WhiteWh program can
-   occupy the desktop entry at a time.
+   duplicate installations on the same work. Each provider ID holds one
+   program at a time. Use [separate IDs](#keep-several-teams-in-the-desktop)
+   for independent teams and keep the desktop key with each saved plan.
 4. Open **Plan**. Review the actual workers and check routes. Initializing
    the program creates editable drafts with no session requests. Release a
    single phase with **Approve and run** or review the initial plan together.

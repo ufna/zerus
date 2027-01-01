@@ -13,6 +13,7 @@ import control
 import intake
 import integration
 import runner
+import selection
 import test_control
 import test_whitewh
 from provider_build import fixture
@@ -239,35 +240,43 @@ class Builds(Operator):
         head = runner.git(self.repo, "rev-parse", "HEAD").decode().strip()
         header.write_text("#error incomplete asset\n")
         source = code.read_text()
+
+        def options_for(task, output):
+            return self.case.args("plan", "--repo", self.repo, "--head", head, "--recipe", self.recipe,
+                                  "--base", head, "--path", "sum.c", "--prior", "asset.h",
+                                  "--task", task, "--attempt", 1, "--until", int(time.time()) + 240,
+                                  "--build-file", output)
+
+        def follow(options, scope):
+            sent = len(self.case.messages)
+
+            def dispatch(args, body):
+                reply = self.case.owner(args, body)
+                if args[3:4] == ["send"] and len(self.case.messages) == sent + 1:
+                    code.write_text('#include "asset.h"\n' + source.replace("<= 30", "<= LIMIT"))
+                return reply
+
+            with patch.object(control.session_host.Host, "_run", side_effect=dispatch):
+                return auto.execute(auto.parse(["watch", *options[1:], "--scope", scope]))
+
         self.install([self.repo] * 4)
         self.measured_code()
         self.click("add", "Use the asset limit")
         self.click("approve")
         ticket_file = self.case.root / "shared-build"
-        options = self.case.args("plan", "--repo", self.repo, "--head", head, "--recipe", self.recipe,
-                                 "--base", head, "--path", "sum.c", "--prior", "asset.h",
-                                 "--task", 1, "--attempt", 1, "--until", int(time.time()) + 240,
-                                 "--build-file", ticket_file)
-        pin = auto.execute(auto.parse(options))["scopeSha256"]
-        follow = auto.parse(["watch", *options[1:], "--scope", pin])
+        options = options_for(1, ticket_file)
+        first = auto.execute(auto.parse(options))
+        self.assertNotIn("cacheWorkingFiles", first["scope"])
+        pin = first["scopeSha256"]
         header.write_text("#error another draft\n")
         with self.assertRaisesRegex(control.Refused, "different_proposal"):
-            auto.execute(follow)
+            auto.execute(auto.parse(["watch", *options[1:], "--scope", pin]))
         self.assertFalse(self.case.messages)
         header.write_text("#error incomplete asset\n")
         # Restoring the bytes also changed the file identity used for review.
         refreshed = auto.execute(auto.parse(options))["scopeSha256"]
         self.assertNotEqual(refreshed, pin)
-        follow = auto.parse(["watch", *options[1:], "--scope", refreshed])
-
-        def dispatch(args, body):
-            reply = self.case.owner(args, body)
-            if args[3:4] == ["send"] and len(self.case.messages) == 1:
-                code.write_text('#include "asset.h"\n' + source.replace("<= 30", "<= LIMIT"))
-            return reply
-
-        with patch.object(control.session_host.Host, "_run", side_effect=dispatch):
-            result = auto.execute(follow)
+        result = follow(options, refreshed)
         self.assertEqual(result["session"]["stop"], "done")
         self.assertEqual(result["build"]["verdict"], "pass")
         self.assertEqual((result["build"]["selected"], result["build"]["suites"]), (1, 1))
@@ -275,6 +284,61 @@ class Builds(Operator):
         for prompt in self.prompts():
             self.assertIn("sum.c. Prior edits at approval in asset.h. Preserve them.", prompt)
             self.assertNotIn("#error incomplete asset", prompt)
+        self.assertEqual(header.read_text(), "#error incomplete asset\n")
+        self.assertIn("<= LIMIT", code.read_text())
+        self.assertEqual(runner.git(self.repo, "show", ":sum.c"), source.encode())
+
+        # Pin the measured artifact. The new suite also checks the actual
+        # snapshot header every time, including on an artifact cache hit.
+        original = runner.status(self.case.operator, ticket_file.read_text().strip())
+        self.spec["build"]["sha256"] = original["receipt"]["artifactSha256"]
+        self.spec.update(cacheWorkingFiles=True, buildCacheSeconds=600)
+        self.spec["suites"].append(dict(
+            name="asset-limit", paths=["sum.c"], seconds=5, memoryMiB=128,
+            argv=["/usr/bin/python3", "-ISB", "-c", "with open('asset.h') as f: print(f.read(), end='')"],
+            stdoutSha256=runner._sha(b"#define LIMIT 30\n")))
+        self.save()
+        self.click("phases")
+        self.click("extend", "Recheck the shared game")
+        self.click("add", "Build the selected game changes")
+        self.click("approve")
+        ticket = self.gate(2)
+        files = selection.select(self.repo, head, ["sum.c"])
+        self.assertEqual(files, ["sum.c"])
+        built = self.measure(runner.Job(ticket, self.repo, head, self.recipe, base=head, files=tuple(files)))
+        self.assertIs(built["scope"]["cacheWorkingFiles"], True)
+        self.assertIsNone(built["scope"]["buildReuse"])
+        self.assertEqual(built["scope"]["selection"], original["scope"]["selection"])
+        self.assertEqual([s["state"] for s in built["receipt"]["steps"]], ["passed"] * 3)
+        self.assertEqual(self.watch("done")["completed"], 2)
+
+        # A new --prior review needs clean outputs. The next Work recreates
+        # the same selected bytes while the unrelated draft stays untouched.
+        code.write_text(source)
+        self.click("phases")
+        self.click("extend", "Reproduce the game build")
+        self.click("add", "Apply the same asset limit")
+        self.click("approve")
+        next_file = self.case.root / "shared-recheck"
+        options = options_for(3, next_file)
+        plan = auto.execute(auto.parse(options))
+        self.assertIs(plan["scope"]["cacheWorkingFiles"], True)
+        self.assertEqual(plan["scope"]["buildCacheSeconds"], 600)
+        with patch.object(runner.sandbox, "execute", wraps=runner.sandbox.execute) as execute:
+            result = follow(options, plan["scopeSha256"])
+        self.assertEqual(result["session"]["stop"], "done")
+        self.assertIs(result["build"]["buildReused"], True)
+        self.assertEqual(result["build"]["verdict"], "pass")
+        self.assertEqual((result["build"]["selected"], result["build"]["suites"]), (1, 2))
+        calls = [c.args[2].get("name", "build") for c in execute.call_args_list if len(c.args) > 2]
+        self.assertEqual(calls, ["unit", "asset-limit"])
+        hit = runner.status(self.case.operator, next_file.read_text().strip())
+        self.assertIsNone(hit["scope"]["reuse"])
+        self.assertEqual(hit["scope"]["snapshotSha256"], original["scope"]["snapshotSha256"])
+        self.assertEqual(hit["receipt"]["artifactSha256"], self.spec["build"]["sha256"])
+        self.assertEqual(hit["scope"]["buildReuse"]["ticket"], ticket)
+        self.assertEqual(hit["scope"]["buildReuse"]["evidenceSha256"], built["evidenceSha256"])
+        self.assertEqual([s["state"] for s in hit["receipt"]["steps"]], ["reused", "passed", "passed"])
         self.assertEqual(header.read_text(), "#error incomplete asset\n")
         self.assertIn("<= LIMIT", code.read_text())
         self.assertEqual(runner.git(self.repo, "show", ":sum.c"), source.encode())

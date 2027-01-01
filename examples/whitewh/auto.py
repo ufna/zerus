@@ -189,6 +189,9 @@ def review(args):
                  base=job.base, full=job.full, workingPaths=args.path, recipe=args.recipe,
                  recipeSha256=sha, recipeFile=file_id, platformSha256=runner._digest(platform),
                  pool=args.pool, resource=resources, buildFile=str(ticket_file))
+    if args.path and recipe.get("cacheWorkingFiles"):
+        scope["cacheWorkingFiles"] = True
+        scope["buildCacheSeconds"] = recipe["buildCacheSeconds"]
     if args.prior:
         names = args.path + args.prior
         require(args.path and len(names) <= 16 and len(set(names)) == len(names)
@@ -248,13 +251,17 @@ def execute(args):
     current, _, gate = review(args)
     require(current == plan and gate is not None, "changed_plan")
     files = selection.select(job.repo, job.head, args.path) if args.path else []
-    job = replace(job, files=tuple(files), ticket=gate["ticket"])
+    # Only the reviewed working-file policy permits automatic reuse. Runs
+    # without --path always get a fresh measurement.
+    shared = bool(files) and scope.get("cacheWorkingFiles") is True
+    job = replace(job, files=tuple(files), ticket=gate["ticket"], fresh=not shared)
     with closing(control.session_host.Host(Path(args.operator), cli="/usr/bin/false")) as host:
         proposal = runner.plan(host, job)
         actual = proposal["scope"]
         require(all(actual[k] == value for k, value in gate.items())
                 and all(scope[k] == actual[k] for k in ("generation", "source", "admin", "recipeFile",
                                                         "recipeSha256", "base", "full"))
+                and actual.get("cacheWorkingFiles", False) is shared
                 and actual.get("resource") == scope["resource"], "changed_inputs")
 
         def recheck():
@@ -274,10 +281,12 @@ def execute(args):
                 os.close(directory)
             require(time.monotonic() < end and time.time() < args.until, "deadline")
 
-        result = runner.run(host, job, proposal["scopeSha256"], authorize=recheck)
+        result = runner.run(host, job, proposal["scopeSha256"], authorize=recheck, deadline=(args.until, end))
     summary = dict(task=args.task, attempt=args.attempt, status=result["status"],
                    selected=len(files), suites=len(actual["steps"]) - 1,
                    evidenceSha256=result.get("evidenceSha256"))
+    if shared:
+        summary["buildReused"] = actual["buildReuse"] is not None
     if result["status"] != "applied":
         return dict(session=report, measured=True, build=summary)
     summary["verdict"] = result["receipt"]["verdict"]
