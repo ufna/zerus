@@ -328,8 +328,9 @@ def include_timing(snapshot, checkpoint, program):
         busy_until = {}
         for i, (n, attempt, kind, slot, state, started, ended) in enumerate(rows):
             check(i < 1024 and 1 <= n <= len(tasks) and 1 <= attempt <= tasks[n - 1]["attempt"])
-            check(kind in ("work", "verify", "review", "test", "lead", "owner", "decide", "build", "land"))
-            check(0 <= slot <= len(snapshot["roles"]) and (slot == 0) == (kind in ("owner", "decide", "build", "land")))
+            gates = ("owner", "decide", "build", "land", "command")
+            check(kind in ("work", "verify", "review", "test", "lead", *gates))
+            check(0 <= slot <= len(snapshot["roles"]) and (slot == 0) == (kind in gates))
             check(re.fullmatch("[a-z]{1,16}", state) and type(started) is int)
             check(ended is None or type(ended) is int)
             item = results[n - 1]

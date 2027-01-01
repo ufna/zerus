@@ -32,8 +32,8 @@ checking again.
 ## Check a pending build
 
 With an active source installation you can bind the check to the current
-unreserved **Build** before planning a local run. Use the private ticket
-from **Workflow → Waiting for you**.
+unreserved **Build** before planning a local run. Obtain the
+[private ticket](control.md#build-handoff) through the source operator.
 
 ```sh
 python3 -IB examples/whitewh/tools.py --operator "$OPERATOR" --ticket "$TICKET" \
@@ -42,11 +42,12 @@ python3 -IB examples/whitewh/tools.py --operator "$OPERATOR" --ticket "$TICKET" 
 
 The check rereads the gate after examining the tools. It lists the task
 and attempt without printing the ticket. The owner can also [check directly
-from the queue](attention.md#inspect-local-build-prerequisites). Both paths
-inspect every recipe step, even if a future affected run skips some suites.
-Neither establishes which recipe a person will approve or which tools a
-remote worker has. After a system change, repeat the check and review the
-new build plan.
+from the queue](attention.md#inspect-local-build-prerequisites) or
+[display the check in Zerus](console.md#check-local-build-tools) without
+passing the ticket. Each check inspects every recipe step, even if a
+future affected run skips some suites. It cannot establish which recipe
+a person will approve or which tools a remote worker has. After a system
+change, repeat the check and review the new build plan.
 
 ## Use the report
 

@@ -32,6 +32,30 @@ def _action(key, label):
     return {"id": key, "label": label}
 
 
+def _tool_summary(report):
+    if report is None:
+        return "Check unavailable. Verify the pending Build and recipe, then restart the console."
+    missing = sum(item["status"] == "missing" for item in report["issues"])
+    rejected = len(report["issues"]) - missing
+    status = f"{missing} missing / {rejected} rejected" if report["issues"] else "File checks passed"
+    return f"Startup check for task #{report['task']} / attempt {report['attempt']} / {status}"
+
+
+def _tool_rows(report, page):
+    # Only the tool check's fixed dependencies, step numbers and advice are public.
+    rows = [_row("Local build tools", _tool_summary(report))]
+    if report is None:
+        return rows, False
+    rows.append(_row("Recipe SHA-256", report["recipeSha256"]))
+    rows.append(_row("Recipe steps", "Step 0 is the build. Test suite numbers start at 1 in recipe order."))
+    start = page * 9
+    for item in report["issues"][start:start + 9]:
+        label = "Step" if len(item["steps"]) == 1 else "Steps"
+        steps = ", ".join(map(str, item["steps"]))
+        rows.append(_row(f"{item['name']} / {item['status']}", f"{label} {steps}. {item['offer']}"))
+    return rows, len(report["issues"]) > start + 9
+
+
 def installation(owner, generation):
     require(owner.generation == generation, "different_installation")
     saved = owner.db.execute("SELECT * FROM whitewh_control WHERE generation=?", (generation,)).fetchone()
@@ -44,8 +68,10 @@ def installation(owner, generation):
 class Console:
     """One trusted source installation. The existing ticket ledger binds both pages separately."""
 
-    def __init__(self, owner, generation, *, gate=None, expected=None, snapshot=None):
+    def __init__(self, owner, generation, *, gate=None, expected=None, snapshot=None, tools=None):
         installation(owner, generation)
+        require(tools is None or (gate is None and expected is None), "separate_tool_check")
+        self.tools = console_gate.ToolCheck(owner, *tools) if tools else None
         self.owner, self.db, self.host = owner, owner.db, self
         self.generation = generation
         self.activation = PANEL + "/" + generation
@@ -99,6 +125,14 @@ class Console:
         # the pending token before the operator's reservation can commit.
         with self.owner._lock(seconds=1):
             self.owner._current()
+            if self.tools and req == dict(op="groups", provider=PANEL):
+                if not self.active(self.activation):
+                    return {"status": "unavailable"}
+                report = self.tools.current(self.owner)
+                notices = []
+                if report and report["issues"]:
+                    notices.append(_tool_summary(report) + ". Open Build tools.")
+                return dict(generation=self.generation, groups=[], notices=notices)
             report = self.panel.request(req)
         if (req.get("op") == "command" and req.get("id") == "start"
                 and report == {"status": "applied"}):
@@ -121,7 +155,7 @@ class Console:
         key = event["id"]
         if key == "start":
             return self.submit(event["request"])
-        if key in ("home", "history", "usage", "review"):
+        if key in ("home", "history", "usage", "review", "tools"):
             self.current_page, self.page = key, 0
         else:
             require(key in ("previous", "next"), "unsupported")
@@ -136,6 +170,9 @@ class Console:
         if self.current_page == "history":
             rows, more = console_history.rows(self.owner.root, self.page)
             title, actions = "Build history", [home]
+        elif self.current_page == "tools":
+            rows, more = _tool_rows(self.tools.current(self.owner), self.page)
+            title, actions = "Build tools", [home]
         elif self.current_page == "usage":
             members = self.snapshot["members"]
             more = len(members) > 10 * (self.page + 1)
@@ -156,6 +193,12 @@ class Console:
             rows = [_row("Team", "Open whitewh.teams to edit the plan and work with the team."),
                     _row("Remaining session operations", self.row("SELECT budget FROM installation")[0])]
             actions = [_action("history", "Build history")]
+            if self.tools:
+                report = self.tools.current(self.owner)
+                rows.append(_row("Local build tools", _tool_summary(report)))
+                if report:
+                    rows.append(_row("Recipe SHA-256", report["recipeSha256"]))
+                    actions.insert(0, _action("tools", "Build tools"))
             if self.snapshot:
                 actions.append(_action("usage", "Session usage"))
             if self.proposal:
@@ -236,6 +279,8 @@ def parse(argv):
     parser.add_argument("--generation", required=True)
     parser.add_argument("--socket")
     parser.add_argument("--usage", action="store_true")
+    parser.add_argument("--tools", nargs=2, action="append", metavar=("RECIPE", "SHA256"),
+                        help="Check local prerequisites once for the current Build, without proposing a run")
     parser.add_argument("--expect")
     parser.add_argument("--until", type=int)
     for option in ("repo", "recipe", "build-file", "land-check"):
@@ -254,8 +299,15 @@ def execute(args):
     control.operator_database(root)
     fields = {key: getattr(args, key) for key in ("repo", "head", "until", "recipe", "base",
               "full", "fresh", "branch", "build_file", "land_check")}
+    proposing = any(v is not None and v is not False for v in fields.values())
+    tools = None
+    if args.tools:
+        require(len(args.tools) == 1 and args.action == "serve" and args.expect is None
+                and not proposing, "separate_tool_check")
+        recipe, digest = args.tools[0]
+        tools = (control.canonical(recipe), digest)
     gate = None
-    if any(v is not None and v is not False for v in fields.values()):
+    if proposing:
         require(args.until and args.repo and args.head and args.build_file, "incomplete_scope")
         gate = console_gate.Gate(root, **fields)
     if args.action == "review":
@@ -277,9 +329,10 @@ def execute(args):
             if target.get("alias") is None:
                 folder = Path(target["slots"][0]["folder"])
                 require(folder not in path.parents, "socket_in_worker_folder")
+                require(not tools or folder not in tools[0].parents, "recipe_in_worker_folder")
     snapshot = usage.collect(root, args.generation) if args.usage else None
     with closing(control.OperatorHost(root, cli="/usr/bin/false")) as owner:
-        console = Console(owner, args.generation, gate=gate, expected=args.expect, snapshot=snapshot)
+        console = Console(owner, args.generation, gate=gate, expected=args.expect, snapshot=snapshot, tools=tools)
         with gateway.serve_at(path) as server:
             server.settimeout(1)
             print('{"status":"ready"}', flush=True)

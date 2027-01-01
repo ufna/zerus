@@ -1,4 +1,4 @@
-"""Phase-local Designer calculations over an isolated WhiteWh projection."""
+"""Desktop and Designer timing comparisons over an isolated WhiteWh projection."""
 
 import json
 from pathlib import Path
@@ -23,6 +23,105 @@ class Profile(unittest.TestCase):
         data = self.fixture.export()
         designer.include_timing(data, self.fixture.path, designer.PROGRAM.read_bytes())
         return data
+
+    def page(self):
+        return self.fixture.request(dict(designer.PAGE, op="view"))["view"]
+
+    def compare(self):
+        self.fixture.click("workflow")
+        self.fixture.click("profile")
+        self.fixture.click("task-times")
+        return self.page()["rows"][1:]
+
+    def test_desktop_profiles_all_tasks_in_number_order_and_opens_last_card(self):
+        f = self.fixture
+        f.click("workflow")
+        f.click("profile")
+        self.assertNotIn("task-times", {a["id"] for a in self.page()["actions"]})
+        f.click("home")
+        for n in range(1, 65):
+            f.click("add", f"Task {n}")
+        self.compare()
+        seen = []
+        while True:
+            page = self.page()
+            rows = page["rows"][1:]
+            self.assertLessEqual(len(rows), whitewh.PAGE)
+            for row in rows:
+                self.assertIn("Draft", row["value"])
+                self.assertIn("Work — against 15 min planned", row["value"])
+                seen.append(row["label"])
+            if "next" not in {a["id"] for a in page["actions"]}:
+                break
+            f.click("next")
+        self.assertEqual(seen, [f"#{n} / Phase 1 / Task {n}" for n in range(1, 65)])
+        f.click("prev")
+        f.click("next")
+        self.assertEqual(self.page()["rows"][-1]["label"], seen[-1])
+        f.click("open", 64)
+        self.assertIn("Task 64", str(self.page()))
+        self.assertFalse(f.owner.requests)
+
+    def test_desktop_compares_work_across_phases_separately_from_checks_and_gates(self):
+        self.release()
+        rows = self.compare()
+        self.assertIn("#1 / Phase 1", rows[0]["label"])
+        self.assertIn("#2 / Phase 2", rows[1]["label"])
+        self.assertIn("Work 70s against 3 min planned (110s under)", rows[1]["value"])
+        self.assertIn("including 40s from earlier attempts", rows[1]["value"])
+        self.assertIn("Checks 20s, gates —", rows[1]["value"])
+        self.assertIn("Work 120s against 2 min planned (on estimate)", rows[2]["value"])
+        self.assertIn("Checks 20s, gates 60s", rows[3]["value"])
+        self.assertNotIn("2000000", str(rows))
+        self.fixture.click("profile")
+        members = self.page()["rows"][3:]
+        self.assertEqual([r["label"] for r in members], list(whitewh.ROLES))
+        self.assertIn("17 min planned, Work 300s", members[1]["value"])
+        self.assertIn("5 min planned, Work 110s", members[2]["value"])
+        with whitewh.store(self.fixture.path) as db:
+            db.execute("UPDATE stage_run SET ended=started+130 WHERE id='work-3-1'")
+        self.fixture.click("task-times")
+        self.assertIn("10s over", self.page()["rows"][3]["value"])
+
+    def test_desktop_distinguishes_pending_reversed_and_zero_duration(self):
+        f = self.fixture
+        f.click("add", "In progress")
+        f.owner.hold.add("review-1-1")
+        f.click("approve")
+        for _ in range(10):
+            f.owner.reset()
+            if "review-1-1" in whitewh.native_step(f.path, f.owner)["pending"]:
+                break
+        with whitewh.store(f.path) as db:
+            db.execute("UPDATE stage_run SET ended=started WHERE kind='work'")
+        row, = self.compare()
+        self.assertIn("Work 0s", row["value"])
+        self.assertIn("1 pending", row["value"])
+        self.assertNotIn("under", row["value"])
+        f.owner.replies["review-1-1"]["result"] = 1
+        f.until("done")
+        self.assertIn("900s under", self.page()["rows"][1]["value"])
+        with whitewh.store(f.path) as db:
+            db.execute("UPDATE stage_run SET ended=started-1 WHERE kind='work'")
+        value = self.page()["rows"][1]["value"]
+        self.assertIn("Work —", value)
+        self.assertIn("Incomplete timing", value)
+        self.assertNotIn("under", value)
+        f.click("profile")
+        self.assertIn("— elapsed, incomplete timing", self.page()["rows"][4]["value"])
+        f.click("task-times")
+        f.click("open", 1)
+        f.click("history")
+        self.assertIn("Unavailable", self.page()["rows"][2]["value"])
+
+    def test_desktop_withholds_final_comparisons_for_incomplete_serial_history(self):
+        self.release()
+        with whitewh.store(self.fixture.path) as db:
+            db.execute("UPDATE stage_run SET started=started-1 WHERE id='review-1-1'")
+            db.execute("DELETE FROM stage_run WHERE id IN ('work-2-1','review-3-1')")
+        for row in self.compare()[:3]:
+            self.assertIn("Incomplete timing", row["value"])
+            self.assertNotIn("under", row["value"])
 
     def release(self):
         f = self.fixture

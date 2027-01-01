@@ -48,6 +48,7 @@ FILES = [
         "compile_units.py", "test_compile_units.py", "test_object_cache.py",
         "tools.py", "tools.md", "test_tools.py",
         "integration.py", "test_integration.py", "publication.md",
+        "command_stage.py", "command-stage.md", "test_command_stage.py",
         "assets.py", "assets.md", "test_assets.py",
         "candidate.py", "candidate.md", "test_candidate.py",
         "continuity.py", "continuity.md", "test_continuity.py", "test_seed.py",

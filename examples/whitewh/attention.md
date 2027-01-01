@@ -9,6 +9,16 @@ It selects that provider without sending a command. For a report, go to
 **Workflow**, then **Waiting for you** to inspect the attempt. Only the
 team's current controls can apply a decision.
 
+When a Lead request has been pending for **20 minutes or more**, **Needs
+attention** shows the count alongside any replies to review. This works
+with installed teams and teams connected through the [Linux console](console.md).
+Open **Workflow → Team operations → Lead inbox** to see which requests
+are still queued, starting or running. **Waiting for you** shows the count
+as well. The timer starts when the request is created and includes time
+spent queued, even while assignments are paused. The age alone cannot tell
+you whether the Lead has received the request or is busy. Reading the
+notice sends no message and changes no approvals.
+
 This list refreshes with session groups while the desktop is visible.
 Busy or unavailable providers may have no entries. The extension sees its
 own 128-operation ceiling. A smaller host grant can run out sooner.
@@ -82,7 +92,7 @@ The queue grants no authority.
 | `command`, `notification`, `delivery`, `missing`, `pending` | Look up the original private receipt. A pending reservation can be normal. Unknown delivery never authorizes replay. |
 | `decide` | [Review the report](decisions.md#decide-on-a-report) and the original work. Accept the current step, request a correction or leave it waiting. |
 | `owner`, `build`, `land`, `git_unknown` | Open **Waiting for you**. Inspect the [build](runner.md) or [Git decision](publication.md) for the exact attempt. Never repeat an uncertain branch update. |
-| `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. A delayed request has waited at least 20 minutes. |
+| `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. Each `delayed` entry uses the same 20-minute threshold as the desktop. |
 | `parked`, `budget` | Check the task's condition or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
 | `question` | In that team's **Plan**, open the task and choose **Read question**. [Answer the member or decline](findings.md#ask-the-owner). The queue omits the text and cannot resume this wait. |
 

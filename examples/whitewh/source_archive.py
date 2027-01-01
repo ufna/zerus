@@ -250,8 +250,12 @@ def check_commit(commit, source, *, edits=False, base=None):
                  and all(source[k] == commit[k] for k in ("head", "repository")), "different_review_commit")
 
 
-def _inspect(host, ticket, *, measured, allow_landing):
-    validate_ticket(ticket)
+def _inspect(host, ticket, *, measured, allow_landing, stage="build", expected_attempt=None):
+    _require(stage == "build" or (stage == "command" and not allow_landing), "wrong_stage")
+    if expected_attempt is None:
+        validate_ticket(ticket)
+    else:
+        _require(ticket is None and stage == "command", "wrong_stage")
     host._current()
     active = host.active(host.generation)
     _require(active and not session_update.pending(host) and not host.unsettled(), "inactive_operator")
@@ -268,24 +272,36 @@ def _inspect(host, ticket, *, measured, allow_landing):
         db.execute("BEGIN")
         team = checked_team(db, program)
         current = team["gate"]
-        _require(current and ((current["kind"] == "build" and current["ticket"] == ticket)
+        if expected_attempt is not None:
+            _require(current and current["kind"] == stage and
+                     (current["task"], current["ordinal"]) == expected_attempt, "stale_gate")
+            ticket = current["ticket"]
+            validate_ticket(ticket)
+        _require(current and ((current["kind"] == stage and current["ticket"] == ticket)
                               or (allow_landing and current["kind"] == "land")), "stale_gate")
         n, ordinal = current["task"], current["ordinal"]
-        key = f"build-{n}-{ordinal}"
+        key = f"{stage}-{n}-{ordinal}"
         run = db.execute("SELECT id,task,ordinal,kind,state FROM stage_run WHERE ticket=?", (ticket,)).fetchone()
         task = json.loads(db.execute("SELECT data FROM task WHERE number=?", (n,)).fetchone()[0])
-        waiting = current["kind"] == "build"
-        _require(run == (key, n, ordinal, "build", "gate" if waiting else "passed")
+        waiting = current["kind"] == stage
+        _require(run == (key, n, ordinal, stage, "gate" if waiting else "passed")
                  and current["id"] == f"{current['kind']}-{n}-{ordinal}"
                  and task["state"] == "gate" and task["ordinal"] == ordinal and task["run"] == current["id"],
                  "changed_gate")
         landing = "land" in pipeline_stages(team, task)
+        if stage == "command":
+            steps = pipeline_stages(team, task)
+            _require(1 <= task["index"] <= len(steps) <= 5 and steps[task["index"] - 1] == stage
+                     and len(set(steps)) == len(steps) and set(steps) <= {"review", "test", "lead", "verify", "command"}
+                     and not team["paused"] and not team["error"], "changed_gate")
         _require(not landing or measured, "need_full_committed_run")
         phase_build = task["pipeline"] == FREE_BUILD
         _require(not phase_build or measured, "need_fresh_phase_build")
     result = dict(installation=install[0]["generation"], project=install[0]["project"],
                   generation=host.generation, program=active["digest"], ticket=ticket,
                   task=n, attempt=ordinal, taskSha256=_sha(canonical(task)))
+    if stage == "command":
+        result["stages"] = steps
     if commit := commit_requirement(host, task):
         result["reviewCommit"] = commit
     if landing:

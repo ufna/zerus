@@ -57,7 +57,7 @@ def _inspect(root):
         os.close(fd)
 
 
-def _kind(host):
+def _pending(host):
     attention.stamp(host.state_dir, folder=True)
     checkpoint = host.state_dir / "checkpoint"
     attention.stamp(host.state_dir / "checkpoint.initialized", private=False)
@@ -69,7 +69,43 @@ def _kind(host):
         program = host.db.execute("SELECT program FROM installation").fetchone()[0]
         team = source.checked_team(store, program)
         _require(team["gate"] and not team["paused"] and not team["error"], "inactive_gate")
-        return team["gate"]["kind"]
+        return team["gate"], team["revision"]
+
+
+class ToolCheck:
+    """One advisory snapshot. Only the source operator supplies the recipe."""
+
+    def __init__(self, owner, recipe, expected):
+        self.recipe = recipe
+        try:
+            with _inspect(owner.root) as host:
+                _require(host.generation == owner.generation, "changed_operator")
+                control.operator(host)
+                gate, self.revision = _pending(host)
+                _require(gate["kind"] == "build", "inactive_gate")
+                self.pin = source.gate(host, gate["ticket"], measured=True)
+            # Hash local tools only at startup, outside the operator lease.
+            self.report = tools.current_gate(owner.root, self.pin["task"], self.pin["attempt"],
+                                             recipe, expected, generation=owner.generation,
+                                             revision=self.revision)
+        except _ERRORS:
+            raise control.Refused("check_build_and_recipe") from None
+
+    def current(self, owner):
+        """Under the panel lease, withdraw stale advice without probing any system tools."""
+        try:
+            control.operator(owner)
+            gate, revision = _pending(owner)
+            ticket = self.pin["ticket"]
+            if (revision != self.revision or gate["kind"] != "build" or gate["ticket"] != ticket
+                    or runner._row(owner.db, ticket) or source._row(owner.db, ticket)
+                    or source.gate(owner, ticket, measured=True) != self.pin):
+                return None
+            _, identity = tools._recipe(self.recipe, self.report["recipeSha256"], owner.root)
+            if identity == self.report["recipeFile"]:
+                return self.report
+        except _ERRORS:
+            return None
 
 
 class _BoundHost:
@@ -156,7 +192,7 @@ class Gate:
         ticket, pin = self._ticket()
         with host._lock(seconds=1):
             binding = control.operator(host)["binding"]
-            kind = _kind(host)
+            kind = _pending(host)[0]["kind"]
             expires = host.db.execute("SELECT expires FROM installation").fetchone()[0]
             _require(self.until <= expires, "invalid_deadline")
             source.exportable(host, ticket)
@@ -232,7 +268,7 @@ class Gate:
                              and runner._store_identity(host.root) == scope["operatorSha256"]
                              and control.operator(host)["binding"] == scope["binding"]
                              and self._ticket() == (ticket, scope["buildFileSha256"])
-                             and _kind(host) == scope["kind"], "changed_gate")
+                             and _pending(host)[0]["kind"] == scope["kind"], "changed_gate")
                     if not job:
                         _require(source.git(self.repo, "rev-parse", "--verify", "HEAD").strip().decode()
                                  == self.head, "changed_head")

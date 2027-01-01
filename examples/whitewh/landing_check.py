@@ -49,6 +49,10 @@ def _policy(root, path):
 def review(root, repo, scope, path):
     proof = scope["build"]
     _require("landing" in proof, "no_landing_gate")
+    return review_script(root, repo, proof, path)
+
+
+def review_script(root, repo, proof, path):
     policy, _, _ = _policy(root, path)
     # This one path is literal, is part of the measured commit and cannot be a link.
     entry = source.git(repo, "--literal-pathspecs", "ls-tree", "-z", proof["head"], "--", policy["script"])
@@ -57,12 +61,15 @@ def review(root, repo, scope, path):
     return policy
 
 
-@contextmanager
 def prepare(root, repo, scope, path):
+    return prepare_script(root, repo, scope["build"], path, scope["landCheck"])
+
+
+@contextmanager
+def prepare_script(root, repo, proof, path, expected):
     """Build a clean read-only tree outside the lock and check it against the original Build snapshot."""
     approved, step, platform = _policy(root, path)
-    _require(approved == scope["landCheck"], "changed_land_policy")
-    proof = scope["build"]
+    _require(approved == expected, "changed_land_policy")
     manifest, entries = source.manifest(repo, proof["head"], require_head=False)
     _require(all(manifest[k] == proof[k] for k in ("head", "tree", "repository")), "changed_land_source")
     workspace._paths(entries)

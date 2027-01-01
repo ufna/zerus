@@ -51,8 +51,9 @@ Open **Local providers**.
   A concurrent page read, including a CLI view, retires an older offer.
   Refresh before acting. The private build ticket stays in the kit.
 * **whitewh.operator** shows the remaining session budget, the latest 20
-  build reservations in pages of five, and an optional proposal. Use
-  **Refresh** to see a new result. New reservations can shift these pages.
+  build reservations in pages of five, and an optional tool check or
+  proposal. Use **Refresh** to see a new result. New reservations can
+  shift these pages.
   For older history, continue with the runner's `nextBefore` cursor.
 * Optionally start the console with `--usage` to read a private
   [usage snapshot](usage.md) from approved owners once at startup.
@@ -66,6 +67,35 @@ again with the **same socket path**. The app can reconnect with Refresh.
 Stopping this connection does not revoke the team. To close its authority
 use [the source operator's revoke command](control.md). Do not operate
 another team's installation from this console.
+
+## Check local build tools
+
+When the team is waiting for a **Build** that nobody has reserved, you
+can check a private recipe before preparing a proposal. [Review the recipe
+and its SHA-256](tools.md#review-and-check-one-recipe) on this Linux
+computer. Keep the recipe outside worker folders. Use the same `team`
+and `SOCKET` settings from [Connect](#connect). Start the console with
+
+```bash
+python3 -IB "$tool" serve "${team[@]}" --socket "$SOCKET" \
+  --tools "$RECIPE" "$RECIPE_SHA256"
+```
+
+In **whitewh.operator**, open **Build tools**. The startup check covers
+every recipe step, including suites an affected build might skip. Step 0
+is the build. Missing or rejected prerequisites also appear under **Needs
+attention**. Open the operator to see the affected steps and the suggested
+next action. The console keeps paths, commands and the Build ticket private.
+
+The check neither runs nor installs tools. It grants no permissions and
+offers no build or branch update. Prepare any proposal separately. The
+check is local to this computer and cannot verify a remote worker.
+
+**Refresh** checks whether the snapshot still applies. A changed recipe,
+team revision or reservation can withdraw the advice. After a repair,
+restart the console to check the tools again. If startup reports
+`check_build_and_recipe`, verify the current Build and run the [standalone
+check](tools.md) against the reviewed file.
 
 ## Prepare a build
 

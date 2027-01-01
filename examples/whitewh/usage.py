@@ -48,7 +48,7 @@ QUEUE = {
     "exhausted": "Grant limit reached", "held": "Held tasks", "files": "File reviews",
     "slot": "Unavailable slots", "question": "Member questions", "parked": "Waiting conditions",
     "build": "Build reviews", "phase_build": "Held phase builds",
-    "land": "Merge reviews", "owner": "Owner verdicts",
+    "land": "Merge reviews", "owner": "Owner verdicts", "command_check": "Command checks",
     "decide": "Self-checks", "recommendation": "Pipeline proposals", "inbox": "Lead inbox",
     "delayed": "Delayed requests", "budget": "Time limits reached", "plan": "Plan reviews",
     "draft": "Draft phases", "paused": "Team paused",

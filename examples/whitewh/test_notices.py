@@ -115,6 +115,55 @@ class Notices(unittest.TestCase):
         self.click("ack")
         self.assertEqual(self.read(), [])
 
+    def test_lead_request_age_includes_queue_and_startup_without_sending_a_reminder(self):
+        owner = self.app.owner
+        owner.hold.add("consult-0-1")
+        for key in ("workflow", "operations", "inbox"):
+            self.click(key)
+        with patch.object(w, "now", return_value=1000) as clock:
+            self.click("question", PRIVATE)
+            self.click("inbox")
+            for at in (999, 2199):
+                clock.return_value = at
+                self.assertEqual(self.read(), [])
+                self.assertNotIn("20 min", str(self.app.view()))
+            clock.return_value = 2200
+            labels = self.read()
+            self.assertEqual(len(labels), 1)
+            self.assertIn("Lead inbox / 1 pending 20 min or more", labels[0])
+            self.assertIn("Workflow / Team operations", labels[0])
+            self.assertIn("Queued / 20 min or more", str(self.app.view()))
+            self.assertFalse(owner.requests)
+            self.app.step()
+            self.assertIn("Starting / 20 min or more", str(self.app.view()))
+            self.assertEqual(self.read(), labels)
+            self.app.step()
+            self.assertIn("Running / 20 min or more", str(self.app.view()))
+            clock.return_value += 7200
+            self.assertEqual(self.read(), labels)
+            self.click("operations")
+            self.click("workflow")
+            self.click("waiting")
+            self.assertIn("1 pending (1 for 20 min or more)", str(self.app.view()))
+            owner.replies["consult-0-1"]["result"] = 1
+            self.app.state("draft")
+            self.assertNotIn("20 min", str(self.app.view()))
+            self.assertIn("Lead replies to review (1)", self.read()[0])
+            self.assertEqual(list(owner.requests), ["start-1", "consult-0-1"])
+
+    def test_only_old_pending_requests_count_across_the_whole_inbox(self):
+        states = ["queued", "starting", "running", "ready", "answered", "failed", "deferred", "read"]
+        with w.store(self.path) as db:
+            p = w.Project(db)
+            p.meta["inbox"] = [dict(id=i, state=state, created=1000, wire=PRIVATE)
+                               for i, state in enumerate(states * 4, 1)]
+            p.meta["inbox"][0]["created"] = 1001
+            p.save()
+        with patch.object(w, "now", return_value=2200):
+            labels = self.read()
+            self.assertEqual(len(labels), 1)
+            self.assertIn("11 pending 20 min or more / 8 to review", labels[0])
+
     def test_missing_receipt_and_private_error_are_not_repeated(self):
         self.click("add", PRIVATE)
         self.click("approve")
@@ -150,7 +199,8 @@ class Notices(unittest.TestCase):
         with w.store(self.path) as db:
             p = w.Project(db)
             p.meta.update(paused=True, unavailable=[3], effects=128, error=PRIVATE,
-                          inbox=[dict(state="ready", text=PRIVATE)], proposal=dict(state="ready"))
+                          inbox=[dict(state="ready", text=PRIVATE), dict(state="queued", created=1, text=PRIVATE)],
+                          proposal=dict(state="ready"))
             p.meta["phases"].append(w.phase(PRIVATE))
             for n, state in enumerate(("held", "parked", "queued"), 2):
                 p.tasks[n] = dict(p.tasks[1], n=n, state=state, phase=2 if state == "queued" else 1)
@@ -158,7 +208,8 @@ class Notices(unittest.TestCase):
             p.save()
         labels = self.read()
         self.assertEqual(len(labels), 8)
-        for hint in ("Manual build", "Blocked", "limit reached", "Held tasks", "Lead inbox", "Phases",
+        for hint in ("Manual build", "Blocked", "limit reached", "Held tasks", "Lead inbox",
+                     "1 pending 20 min or more / 1 to review", "Phases",
                      "paused", "Designer"):
             self.assertIn(hint, str(labels))
 

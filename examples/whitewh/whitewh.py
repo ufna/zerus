@@ -27,7 +27,7 @@ ROLES = ("Lead", *("Worker " + chr(63 + i) for i in WORKERS), "Reviewer")
 CHECKS = ("review", "test", "lead")
 INBOX_LIMIT = 32
 RECOMMENDATIONS = {1: "code", 2: "docs", 3: "check"}
-GATES = ("build", "owner", "decide", "land")
+GATES = ("build", "owner", "decide", "land", "command")
 PUBLICATION = ["review", "test", "build", "lead", "land"]
 # Pipeline names created by the user are lowercase slugs. Keep this
 # operator-only route outside the editable catalog and every intake grant.
@@ -166,13 +166,13 @@ def checkpoint_version(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version not in (1, 2, 101, 102, 201, 202, 301, 302, 401, 402, 501, 502, 601, 602, 701, 702, 801, 802,
                        901, 902, 1001, 1002, 1101, 1102, 1201, 1202, 1301, 1302, 1401, 1402, 1501, 1502,
-                       1601, 1602, 1701, 1702):
+                       1601, 1602, 1701, 1702, 1801, 1802, 1901, 1902):
         raise ValueError("Unsupported WhiteWh checkpoint")
     return version
 
 
 def has_text(version):
-    return version // 100 in (10, 11, 13, 15, 17)
+    return version // 100 in (10, 11, 13, 15, 17, 19)
 
 
 def enable_planning(db):
@@ -257,6 +257,7 @@ def migrate(path, event):
         new = event["to"]
         require(type(new) is int and old == event["from"] and (old, new) in ((1, 2), (2, 1)))
         m = team(db)
+        require(not m["gate"] or m["gate"]["kind"] != "command")
         if version >= 200:
             for record, in db.execute("SELECT data FROM task LIMIT 64"):
                 item = json.loads(record)
@@ -723,7 +724,7 @@ class Project:
         stage = self.stages(task)[task["index"]]
         if state == "gate":
             return {"build": "Broker evidence", "owner": "Build review", "decide": "Your decision",
-                    "land": "Waiting for Git"}[stage]
+                    "land": "Waiting for Git", "command": "Waiting for command"}[stage]
         if state == "running":
             row = self.pending[task["run"]]
             return stage.title() if row["state"] == "delivered" else f"{stage.title()} / {row['state']}"
@@ -1602,6 +1603,14 @@ def native_step(path, call):
         return p.report()
 
 
+def hold_command(p, evidence):
+    gate = p.meta["gate"]
+    require(gate and gate["kind"] == "command")
+    end_run(p, gate, "blocked", 2, evidence)
+    p.meta["gate"] = None
+    advance(p, gate, 2)
+
+
 def resolve_gate(p, passed, evidence):
     gate = p.meta["gate"]
     task = p.tasks[gate["task"]]
@@ -1770,6 +1779,18 @@ def attest(p, event):
         return "stale"
     if value.startswith("baseline "):
         return baseline(p, value)
+    if value.startswith("command "):
+        match = re.fullmatch(r"command ([0-9a-f]{32}) (accepted|returned|held) ([0-9a-f]{64})", value)
+        require(match)
+        ticket, outcome, digest = match.groups()
+        gate = p.meta["gate"]
+        if not gate or gate["kind"] != "command" or gate["ticket"] != ticket:
+            return "stale"
+        if outcome == "held":
+            hold_command(p, digest)
+        else:
+            resolve_gate(p, outcome == "accepted", digest)
+        return "applied"
     if value.startswith("land "):
         match = re.fullmatch(r"land ([0-9a-f]{32}) (confirmed|cancelled) ([0-9a-f]{64})", value)
         require(match)
@@ -1932,7 +1953,8 @@ def notices(p):
     gate = m["gate"]
     if gate:
         action = {"decide": "Decision needed", "owner": "Manual build review",
-                  "build": "Operator build needed", "land": "Git update pending"}[gate["kind"]]
+                  "build": "Operator build needed", "land": "Git update pending",
+                  "command": "Command check needed"}[gate["kind"]]
         n = gate["task"]
         require(type(n) is int and n in tasks and 1 <= n <= TASKS and tasks[n]["state"] == "gate")
         labels.append(f"{action} for task #{n}. Open Workflow / Waiting for you.")
@@ -1956,8 +1978,11 @@ def notices(p):
         if files:
             counts.append(f"File reviews ({files})")
         labels.append(", ".join(counts) + ". Open Workflow / Waiting for you.")
-    review = sum(i["state"] in ("ready", "answered") for i in inbox)
-    if review:
+    review, _, delayed = inbox_counts(inbox, now())
+    if delayed:
+        replies = f" / {review} to review" if review else ""
+        labels.append(f"Lead inbox / {delayed} pending 20 min or more{replies}. Open Workflow / Team operations.")
+    elif review:
         labels.append(f"Lead replies to review ({review}). Open Workflow / Team operations / Lead inbox.")
     phases = {t["phase"] for t in tasks.values()}
     drafts = [i for i, phase in enumerate(m["phases"], 1) if not phase["released"]
@@ -2033,7 +2058,7 @@ def route(p, task, kind):
     slot = executor(task, kind)
     return f"{kind.title()} / {p.role(slot)}" if slot else {
         "build": "Broker build", "owner": "Manual build", "decide": "Your decision",
-        "land": "Git / Verified local branch"}[kind]
+        "land": "Git / Verified local branch", "command": "Command / Operator verdict"}[kind]
 
 
 def stage_graph(p, task):
@@ -2063,11 +2088,22 @@ def waiting_letter(p):
         item.get("auto_budget") and item["state"] == "starting" for item in p.meta.get("inbox", []))
 
 
-def inbox_summary(m):
-    items = m.get("inbox", [])
+def delayed_request(item, at):
+    # Age starts at creation, including time queued before a possible send.
+    return item["state"] in ("queued", "starting", "running") and at - item["created"] >= 20 * 60
+
+
+def inbox_counts(items, at):
     review = sum(item["state"] in ("ready", "answered") for item in items)
     active = sum(item["state"] in ("queued", "starting", "running") for item in items)
-    return f"{review} waiting for you, {active} with the Lead, {len(items)} of {INBOX_LIMIT} requests"
+    return review, active, sum(delayed_request(item, at) for item in items)
+
+
+def inbox_summary(m, *, at=None):
+    items = m.get("inbox", [])
+    review, active, delayed = inbox_counts(items, now() if at is None else at)
+    age = f" ({delayed} for 20 min or more)" if delayed else ""
+    return f"{review} waiting for you, {active} pending{age}, {len(items)} of {INBOX_LIMIT} requests"
 
 
 def can_consult(p):
@@ -2414,6 +2450,8 @@ class Page:
     def operator_issue(self, task):
         # A display can edit and preview any draft. Only the source operator
         # can deliver the trusted inputs needed to finish these stages.
+        if not self.source_operator and "command" in self.p.stages(task):
+            return "Command requires a reviewed Linux source operator. Choose a different pipeline here."
         if not self.source_operator and any(k in ("build", "land") for k in self.p.stages(task)):
             return ("Build and Land require the Linux source operator. "
                     "Choose a different pipeline here or use desktop for manual build review.")
@@ -2756,6 +2794,8 @@ def plan(ui):
             ui.row("Before approval", issue)
         elif any("land" in p.stages(t) for t in tasks):
             ui.row("Local Git release", "A trusted operator must run the full build and confirm the local branch update.")
+        elif any("command" in p.stages(t) for t in tasks):
+            ui.row("Command", "A trusted operator must check a committed script and its exit codes.")
         elif any("build" in p.stages(t) for t in tasks):
             ui.row("Broker required", "Build stages require a trusted operator. For manual evidence choose desktop.")
         if len(p.tasks) < TASKS:
@@ -2801,6 +2841,8 @@ def intake(ui):
     worker = str(task["owner"]) if not choices else ("2 or 3" if TARGET_COUNT == 4 else "pool")
     steps = m["catalog"][task["pipeline"]]
     note = "  /  Trusted build operator required" if "build" in steps else ""
+    if "command" in steps:
+        note = "  /  Trusted command operator required"
     assignees = slot_list([task["owner"], *choices])
     ui.row("Next job", f"{flow(steps)}  /  {task['rounds']} attempts{note}  /  "
            f"{task.get('work_role', 'Worker')} slots {assignees}  /  Close intake in Phases")
@@ -3082,9 +3124,17 @@ def palette(ui):
         if not set(steps).intersection(GATES):
             def gate(value):
                 require(value in GATES and value != "land")
+                if value == "command":
+                    # The draft itself must be unreadable by programs that would
+                    # treat an unfamiliar gate as a manual owner decision.
+                    version = checkpoint_version(p.db)
+                    level = 1900 if has_text(version) else 1800
+                    if version < level:
+                        p.db.execute(f"PRAGMA user_version={level + version % 100}")
                 steps.append(value)
-            ui.action("append-gate", "Add gate", gate, "decide, owner (manual build) or build (broker)",
-                      options=[("decide", "Owner decision"), ("owner", "Manual build"), ("build", "Build broker")],
+            ui.action("append-gate", "Add gate", gate, "decide, owner, build or command",
+                      options=[("decide", "Owner decision"), ("owner", "Manual build"), ("build", "Build broker"),
+                               ("command", "Command exit code")],
                       caption="Required evidence")
     if steps:
         ui.action("undo", "Undo last stage", steps.pop)
@@ -3816,7 +3866,8 @@ def preview(ui):
         ui.row(f"Attempt {cursor['ordinal']}", route(p, task, kind))
         if kind in GATES:
             ui.row("Evidence", {"build": "Operator ticket and SHA-256", "owner": "Manual SHA-256",
-                                "decide": "Your decision", "land": "Confirmed local Git update"}[kind])
+                                "decide": "Your decision", "land": "Confirmed local Git update",
+                                "command": "Measured exit code and SHA-256"}[kind])
         else:
             item = dict(task, ordinal=cursor["ordinal"], note=cursor.get("note", ""))
             if cursor["index"] or cursor["ordinal"] > 1:
@@ -3846,28 +3897,86 @@ def preview(ui):
     ui.action("task", "End preview")
 
 
+def profile_runs(p, numbers, *, slots=False):
+    """Only timings for the visible tasks or slots, in reservation order."""
+    groups = {n: [] for n in numbers}
+    if groups:
+        field = "slot" if slots else "task"
+        # As in the Designer export, bound even a damaged checkpoint. The
+        # 128 operations and their gates fit well below this many stages.
+        rows = p.db.execute(f"""SELECT task,slot,ordinal,kind,state,started,ended FROM stage_run
+                               WHERE {field} BETWEEN ? AND ? AND kind!='start'
+                               ORDER BY rowid LIMIT 1025""", (min(groups), max(groups)))
+        for i, row in enumerate(rows):
+            require(i < 1024)
+            groups[row[field]].append(row)
+    return groups
+
+
+def recorded_seconds(run):
+    if run["ended"] is not None and run["ended"] >= run["started"]:
+        return run["ended"] - run["started"]
+
+
+def elapsed_text(seconds):
+    return f"{sum(seconds)}s" if seconds else "—"
+
+
+def task_timing(p, task, runs):
+    work, earlier, checks, gates = [], [], [], []
+    pending = 0
+    incomplete = False
+    last = None
+    for run in runs:
+        if last is not None and run["started"] < last:
+            incomplete = True
+        last = run["ended"]
+        seconds = recorded_seconds(run)
+        if last is None:
+            pending += 1
+        elif seconds is None:
+            incomplete = True
+        elif run["kind"] == "work":
+            work.append(seconds)
+            if run["ordinal"] < task["ordinal"]:
+                earlier.append(seconds)
+        elif run["kind"] in GATES:
+            gates.append(seconds)
+        else:
+            checks.append(seconds)
+    text = f"Work {elapsed_text(work)} against {task['minutes']} min planned"
+    if task["state"] == "accepted":
+        passed = [r["kind"] for r in runs if r["ordinal"] == task["ordinal"] and r["state"] == "passed"]
+        attempts = {r["ordinal"] for r in runs if r["kind"] == "work"}
+        if passed != p.stages(task) or len(attempts) != task["ordinal"] or pending:
+            incomplete = True
+        if not incomplete:
+            delta = sum(work) - task["minutes"] * 60
+            text += f" ({abs(delta)}s {'over' if delta > 0 else 'under'})" if delta else " (on estimate)"
+    if earlier:
+        text += f", including {elapsed_text(earlier)} from earlier attempts"
+    text += f". Checks {elapsed_text(checks)}, gates {elapsed_text(gates)}."
+    if pending:
+        text += f" {pending} pending."
+    if incomplete:
+        text += " Incomplete timing."
+    return text
+
+
 def history(ui):
     p, m = ui.p, ui.m
     n = m["focus"]
     ui.row(f"Task #{n}", p.tasks[n]["text"])
-    elapsed = p.db.execute("""SELECT kind,ordinal,max(0,ended-started) FROM stage_run
-                              WHERE task=? AND kind!='start' AND ended IS NOT NULL LIMIT 71""",
-                           (n,)).fetchall()
     task = p.tasks[n]
-    finished = [seconds for kind, _, seconds in elapsed if kind == "work"]
-    work = f"{sum(finished)}s" if finished else "No completed work"
-    prior = sum(seconds for kind, attempt, seconds in elapsed if kind == "work" and attempt < task["ordinal"])
-    checks = sum(seconds for kind, _, seconds in elapsed if kind != "work" and kind not in GATES)
-    gates = sum(seconds for kind, _, seconds in elapsed if kind in GATES)
-    ui.row("Elapsed time", f"{work} against {task['minutes']} min planned. Earlier attempts account for {prior}s of work. "
-           f"Checks {checks}s, gates {gates}s. Finished stages only, including waits.")
+    ui.row("Elapsed time", task_timing(p, task, profile_runs(p, [n])[n]) + " Finished stages only, including waits.")
     count = 3 if RESULT_TEXT_BYTES else PAGE
     rows = p.db.execute("""SELECT * FROM stage_run WHERE task=? AND kind!='start'
                            ORDER BY rowid LIMIT ? OFFSET ?""", (n, count + 1, m["page"] * count)).fetchall()
     for r in rows[:count]:
         name = p.role(r["slot"]) if r["slot"] else "Gate"
         outcome = r["result"] if r["result"] is not None else "Waiting"
-        elapsed = f"{max(0, r['ended'] - r['started'])}s" if r["ended"] else "Pending"
+        seconds = recorded_seconds(r)
+        elapsed = "Pending" if r["ended"] is None else "Unavailable" if seconds is None else f"{seconds}s"
         ui.row(f"{r['id']}  /  {r['state']}", f"{name}  /  {elapsed}  /  {outcome}  {r['evidence'] or ''}")
         if RESULT_TEXT_BYTES and r["result_text"] is not None:
             ui.full_text(f"{r['id']}  /  Untrusted text", r["result_text"])
@@ -3940,7 +4049,8 @@ def operations(ui):
 def inbox(ui):
     p, m = ui.p, ui.m
     items = m.get("inbox", [])
-    ui.row("Lead inbox", inbox_summary(m))
+    at = now()
+    ui.row("Lead inbox", inbox_summary(m, at=at))
     automatic = p.automatic(selected=True)
     approval = ("Auto-accept ON for new validated task additions. Other changes need your approval." if automatic
                 else "Only you can approve a proposed change. Paused teams keep new messages queued.")
@@ -3975,8 +4085,8 @@ def inbox(ui):
     order = {"ready": 0, "answered": 0, "running": 1, "starting": 1, "queued": 1}
     for item in ui.window(sorted(items, key=lambda x: (order.get(x["state"], 2), -x["id"])), 8):
         status = item["state"].title()
-        if item["state"] in ("running", "starting", "queued") and now() - item["created"] >= 1200:
-            status += " / Over 20 min"
+        if delayed_request(item, at):
+            status += " / 20 min or more"
         ui.row(f"#{item['id']}  {item['kind'].title()}  /  {status}", item["wire"])
     if items:
         def select(value):
@@ -4205,6 +4315,10 @@ def waiting(ui):
         elif kind == "build":
             ui.row("Trusted operator required", "Only the operator can attest this build. Verify the task and attempt first.")
             ui.row("Build ticket", gate["ticket"])
+        elif kind == "command":
+            ui.row("Trusted operator required", "Review the commit, script and exit codes in the Linux kit.")
+            ui.row("Lost result", "Holding closes this check without credit. Any running script can finish offline.")
+            ui.action("hold-command", "Hold and discard this result", lambda: hold_command(p, "Closed by operator"))
         elif kind == "owner":
             ui.row("Manual build", "Check the build output yourself. Record the SHA-256 digest of the evidence.")
             for key, label in (("pass", "Record passed build"), ("fail", "Record failed build")):
@@ -4346,13 +4460,42 @@ def profile(ui):
     depth, minutes, chain = waves(p)
     ui.row("Critical path", f"{minutes} min estimated, {max(depth.values(), default=0)} waves")
     ui.row("Dependency chain", numbers(chain))
-    ui.row("Time accounting", "Elapsed seconds from reservation to result, including waiting. Estimates cover work only.")
-    for slot in ui.window(SLOTS, 8):
+    ui.row("Time accounting", "Plans cover Work for the current owner. Elapsed time follows the slot that handled each "
+           "finished stage, including checks and waits. A dash means no valid measurement.")
+    for slot, runs in profile_runs(p, ui.window(SLOTS, 8), slots=True).items():
         estimate = sum(t["minutes"] for t in p.tasks.values() if t["owner"] == slot)
-        count, seconds = p.db.execute("""SELECT count(*),coalesce(sum(max(0,ended-started)),0)
-            FROM stage_run WHERE slot=? AND kind!='start' AND ended IS NOT NULL""", (slot,)).fetchone()
-        ui.row(p.role(slot), f"{estimate} min planned, {count} finished stages, {seconds}s elapsed")
+        count = sum(r["ended"] is not None for r in runs)
+        seconds = [s for r in runs if (s := recorded_seconds(r)) is not None]
+        work = [s for r in runs if r["kind"] == "work" and (s := recorded_seconds(r)) is not None]
+        stages = "stage" if count == 1 else "stages"
+        text = (f"{estimate} min planned, Work {elapsed_text(work)}, "
+                f"{count} finished {stages}, {elapsed_text(seconds)} elapsed")
+        if count != len(seconds):
+            text += ", incomplete timing"
+        if count < len(runs):
+            text += f", {len(runs) - count} pending"
+        ui.row(p.role(slot), text)
+    if p.tasks:
+        ui.action("task-times", "Compare task estimates")
     ui.action("layers", "Dependency waves")
+    ui.action("workflow", "Workflow")
+    ui.home()
+
+
+def task_times(ui):
+    p = ui.p
+    pages = (len(p.tasks) + PAGE - 1) // PAGE
+    ui.row(f"Page {ui.m['page'] + 1} of {pages}",
+           "Finished stages include waits from reservation to result. A dash means no valid measurement. "
+           "Only accepted tasks with complete timing show a difference against planned Work.")
+    # Task numbers are append-only, including across phases and returns.
+    for n, runs in profile_runs(p, ui.window(list(p.tasks))).items():
+        task = p.tasks[n]
+        state = "Draft" if p.draft(task) else task["state"].title()
+        ui.row(f"#{n} / Phase {task['phase']} / {task['text']}",
+               f"{state} / Attempt {task['ordinal']} / " + task_timing(p, task, runs))
+    ui.open()
+    ui.action("profile", "Back to member profile")
     ui.action("workflow", "Workflow")
     ui.home()
 
@@ -4506,6 +4649,7 @@ PAGES = {
     "preview": ("Preview", preview), "history": ("Attempts", history), "workflow": ("Workflow", workflow),
     "waiting": ("Waiting for you", waiting), "board": ("Board", board), "layers": ("Layers", board),
     "profile": ("Profile", profile), "builds": ("Tests and builds", builds),
+    "task-times": ("Task estimates", task_times),
 }
 
 

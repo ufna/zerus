@@ -5,6 +5,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import select
 import subprocess
 import sys
 import threading
@@ -16,7 +17,9 @@ import console
 from console import control, gateway
 import test_console_gate
 import test_control
+import test_queue_tools
 import test_runner
+import test_tools
 
 
 PAGE = dict(provider=console.PANEL, surface="page", selection=None)
@@ -28,6 +31,165 @@ def click(display, action):
     if result != {"status": "applied"}:
         raise AssertionError((action, result))
     return page["token"]
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux source operator")
+class ConsoleTools(unittest.TestCase):
+    def setUp(self):
+        fixture = self.fixture = test_queue_tools.QueueTools()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.owner = control.OperatorHost(fixture.case.root, cli="/usr/bin/false")
+        self.addCleanup(self.owner.close)
+        self.recipe = fixture.recipe
+        self.tools = console.console_gate.tools
+        self.source = fixture.case.source
+        self.before = list(self.source.calls)
+
+    def display(self):
+        return console.Console(self.owner, self.owner.generation, tools=(self.recipe, self.fixture.digest))
+
+    def page(self, display):
+        return display.request(dict(PAGE, op="view"))["view"]
+
+    def notices(self, display):
+        reply = display.request(dict(op="groups", provider=console.PANEL))
+        self.assertEqual(reply, dict(generation=self.owner.generation, groups=[], notices=reply["notices"]))
+        self.assertTrue(all(0 < len(value) <= 96 for value in reply["notices"]))
+        return reply["notices"]
+
+    def test_missing_and_rejected_tools_only_offer_fixed_advice(self):
+        def binary(path):
+            if path.name == "bwrap":
+                raise FileNotFoundError("private-path")
+            raise PermissionError("private-diagnostic")
+
+        before = self.fixture.case.team.path.read_bytes()
+        with patch.object(subprocess, "Popen", side_effect=AssertionError), \
+                patch.object(self.tools.sandbox, "_binary", side_effect=binary) as check:
+            display = self.display()
+            notices = self.notices(display)
+            self.assertEqual(len(notices), 1)
+            self.assertIn("1 missing / 1 rejected", notices[0])
+            home = self.page(display)
+            self.assertEqual([a["id"] for a in home["actions"]], ["tools", "history"])
+            click(display, "tools")
+            page = self.page(display)
+            self.assertEqual([a["id"] for a in page["actions"]], ["home"])
+            self.assertIn(self.fixture.digest, str(page))
+            self.assertIn("bwrap / missing", str(page))
+            self.assertIn("python3 / rejected", str(page))
+            self.assertIn("Steps 0, 1. Ask for the approved Bubblewrap runtime.", str(page))
+            self.assertEqual(self.notices(display), notices)
+            self.assertEqual(check.call_count, 2)
+        for secret in (self.fixture.ticket, str(self.source.root), "private-", "private.py",
+                       test_queue_tools.test_attention.PRIVATE, display.tools.report["recipeFile"],
+                       *self.source.secrets):
+            self.assertNotIn(secret, json.dumps([notices, home, page]))
+        self.assertEqual(self.source.calls, self.before)
+        self.assertEqual(self.fixture.case.team.path.read_bytes(), before)
+        self.assertFalse(self.owner._has("whitewh_runs"))
+        self.assertIsNone(display.job)
+
+    def test_tools_available_is_advisory_and_recipe_replacement_withdraws_snapshot(self):
+        with patch.object(self.tools.sandbox, "_binary", return_value="b" * 64):
+            display = self.display()
+        self.assertEqual(self.notices(display), [])
+        self.assertIn("File checks passed", str(self.page(display)))
+        action = dict(PAGE, op="command", token=display.request(dict(PAGE, op="view"))["token"])
+        with self.assertRaises(control.channel.ProtocolError):
+            display.request(dict(action, id="start"))
+        raw = self.recipe.read_bytes()
+        self.recipe.rename(self.recipe.with_suffix(".old"))
+        self.recipe.write_bytes(raw)
+        self.recipe.chmod(0o600)
+        self.assertEqual(display.request(dict(action, id="tools")), dict(status="stale"))
+        self.assertIn("Check unavailable", str(self.page(display)))
+        self.assertNotIn(self.fixture.digest, str(self.page(display)))
+
+    def test_reservation_and_revision_changes_retire_notice_and_details(self):
+        with patch.object(self.tools.sandbox, "_binary", side_effect=FileNotFoundError):
+            display = self.display()
+        self.assertTrue(self.notices(display))
+        click(display, "tools")
+        with self.owner.db as db:
+            db.execute("CREATE TABLE whitewh_runs(ticket TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO whitewh_runs VALUES(?)", (self.fixture.ticket,))
+        self.assertEqual(self.notices(display), [])
+        self.assertIn("Check unavailable", str(self.page(display)))
+        with self.owner.db as db:
+            db.execute("DELETE FROM whitewh_runs")
+        self.fixture.case.click("workflow")
+        self.assertEqual(self.notices(display), [])
+        self.assertNotIn(self.fixture.digest, str(self.page(display)))
+
+    def test_all_fifteen_issues_fit_two_bounded_pages(self):
+        recipe = test_tools._Recipe()
+        self.addCleanup(recipe.doCleanups)
+        recipe.setUp()
+        recipe.save(sorted(self.tools.sandbox.TOOLS))
+        with patch.object(self.tools.sandbox, "_binary", side_effect=FileNotFoundError), \
+                patch.object(self.tools.sandbox, "_trusted", side_effect=FileNotFoundError):
+            display = console.Console(self.owner, self.owner.generation, tools=(recipe.path, recipe.digest))
+        expected = 15 if Path("/usr/libexec").is_dir() else 14
+        self.assertIn(f"{expected} missing", self.notices(display)[0])
+        click(display, "tools")
+        first = self.page(display)
+        self.assertEqual(len(first["rows"]), 12)
+        click(display, "next")
+        last = self.page(display)
+        self.assertEqual(len(last["rows"]), expected - 9 + 3)
+        self.assertEqual([a["id"] for a in last["actions"]], ["home", "previous"])
+        issues = first["rows"][3:] + last["rows"][3:]
+        self.assertEqual(len({row["label"] for row in issues}), expected)
+        self.assertNotIn("private-", str(issues))
+        click(display, "previous")
+        self.assertEqual(self.page(display), first)
+
+    def test_private_socket_exposes_only_the_requested_check(self):
+        directory = self.source.root / "console"
+        directory.mkdir(mode=0o700)
+        path = directory / "view"
+        command = [sys.executable, "-IB", str(Path(console.__file__).resolve()), "serve", "--operator",
+                   str(self.owner.root), "--generation", self.owner.generation, "--socket", str(path),
+                   "--tools", str(self.recipe), self.fixture.digest]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
+            try:
+                self.assertTrue(select.select([server.stdout], [], [], 10)[0])
+                self.assertEqual(json.loads(server.stdout.readline()), {"status": "ready"})
+                frame = gateway.connect(path, dict(PAGE, op="view"))
+                self.assertEqual([a["id"] for a in frame["view"]["actions"]], ["tools", "history"])
+                request = dict(PAGE, op="command", id="tools", token=frame["token"])
+                self.assertEqual(gateway.connect(path, request), {"status": "applied"})
+                view = gateway.connect(path, dict(PAGE, op="view"))["view"]
+                self.assertIn(self.fixture.digest, str(view))
+                self.assertNotIn(str(self.recipe), str(view))
+                self.assertNotIn(self.fixture.ticket, str(view))
+                groups = gateway.connect(path, dict(op="groups", provider=console.PANEL))
+                self.assertEqual(groups["groups"], [])
+                self.assertEqual(len(groups["notices"]), int(len(view["rows"]) > 3))
+                self.source.cli("revoke")
+                self.assertEqual(server.wait(timeout=5), 0)
+                self.assertFalse(path.exists())
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                    server.wait(timeout=5)
+
+    def test_private_recipe_and_one_separate_opt_in_required(self):
+        args = ["serve", "--generation", self.owner.generation, "--operator", str(self.owner.root),
+                "--socket", str(self.source.root / "display")]
+        check = ["--tools", str(self.recipe), self.fixture.digest]
+        with patch.object(self.tools.sandbox, "_binary", side_effect=AssertionError), \
+                patch.object(gateway, "serve_at", side_effect=AssertionError):
+            for extra in (check + check, check + ["--expect", self.fixture.digest], check + ["--full"],
+                          [*check[:2], "0" * 64]):
+                with self.assertRaises(control.Refused):
+                    console.execute(console.parse(args + extra))
+            self.recipe.chmod(0o644)
+            with self.assertRaisesRegex(control.Refused, "check_build_and_recipe"):
+                self.display()
+        self.assertEqual(self.source.calls, self.before)
 
 
 @test_runner.isolated
