@@ -42,6 +42,121 @@ class Decisions(unittest.TestCase):
     def resolve(self, proposal, **options):
         return decisions.resolve(self.operator, proposal, proposal["scopeSha256"], **options)
 
+    def drafts(self):
+        self.click("add", "Prepare documentation")
+        self.click("open", "1")
+        self.click("settings")
+        self.click("output", "guide")
+        self.click("home")
+        self.click("phases")
+        self.click("extend", "After review")
+        for n in range(2, 10):
+            self.click("add", f"[1] Review part {n}")
+
+    def released(self):
+        return [p["released"] for p in json.loads(self.team.sql("SELECT data FROM team")[0][0])["phases"]]
+
+    def test_whole_review_restarts_at_first_page_and_binds_prior_offer_history(self):
+        self.drafts()
+        self.click("prev")
+        self.click("review-plan")
+        self.click("next")
+        proposal = self.review("plan", "approve-plan")
+        scope = proposal["scope"]
+        self.assertEqual(self.released(), [False, False])
+        self.assertEqual([p["phase"] for p in scope["phases"]], [1, 2])
+        self.assertEqual(scope["assignments"][0]["output"], "guide")
+        self.assertEqual(scope["assignments"][-1]["deps"], [1])
+        self.assertEqual(scope["authority"]["onePass"], 21)
+        self.assertEqual(scope["authority"]["remaining"], 64)
+        self.assertEqual((scope["authority"]["limit"], scope["authority"]["perOwnerHour"]), (64, 64))
+        self.assertGreater(len(scope["pages"]), 2)
+        self.assertEqual(scope["pages"][-1], scope["view"])
+        self.assertTrue(scope["pages"][0]["rows"][0]["label"].startswith("Page 1 of "))
+        for secret in [str(self.queue.root), str(self.queue.source.folder), *self.queue.source.secrets]:
+            self.assertNotIn(secret, str(proposal))
+        for key in ("pages", "assignments", "phases", "authority"):
+            changed = deepcopy(proposal)
+            part = changed["scope"][key]
+            if key == "pages":
+                part[0]["rows"][-1]["value"] = "Misleading review"
+            elif key == "authority":
+                part["slots"][0]["existing"] = False
+            else:
+                part.pop()
+            changed["scopeSha256"] = decisions.digest(changed["scope"])
+            with self.subTest(key=key), self.assertRaisesRegex(control.Refused, "different_review"):
+                self.resolve(changed)
+        self.assertEqual(self.released(), [False, False])
+        with self.lost(committed=True):
+            self.assertEqual(self.resolve(proposal), {"status": "unknown"})
+        with self.assertRaisesRegex(control.Refused, "different_review"):
+            self.resolve(changed, outcome=True)
+        self.assertEqual(self.resolve(proposal, outcome=True), {"status": "applied"})
+        with self.assertRaisesRegex(control.Refused, "different_review"):
+            self.resolve(changed, outcome=True)
+        self.assertEqual(self.released(), [True, True])
+        self.assertFalse(self.team.owner.requests)
+
+    def test_only_the_selected_standard_phase_releases_on_its_last_card_page(self):
+        self.drafts()
+        report = attention.report(self.queue.inputs)
+        index = next(i for i, row in enumerate(report["rows"], 1)
+                     if row["kind"] == "draft" and row["phase"] == 2)
+        proposal = decisions.review(self.queue.inputs, report["queueSha256"], index, "approve")
+        scope = proposal["scope"]
+        self.assertEqual(len(scope["pages"]), 2)
+        self.assertEqual(scope["phases"], [dict(phase=2, name="After review", barrier=True, released=False)])
+        self.assertEqual([t["n"] for t in scope["assignments"]], list(range(2, 10)))
+        self.assertNotIn("Prepare documentation", str(proposal))
+        self.assertEqual(self.released(), [False, False])
+        self.assertEqual(self.resolve(proposal), {"status": "applied"})
+        self.assertEqual(self.released(), [False, True])
+        self.assertFalse(self.team.owner.requests)
+
+    def test_approval_scope_cannot_narrow_to_a_different_guest_action_or_open_free_intake(self):
+        self.click("add", "One task")
+        with self.assertRaisesRegex(control.Refused, "unsupported_decision"):
+            self.review("draft", "approve-plan")
+        with self.assertRaisesRegex(control.Refused, "unexpected_note"):
+            self.review("draft", "approve", "extra")
+        review = self.review("draft", "approve")
+        self.assertEqual(self.resolve(review, outcome=True), {"status": "stale"})
+        self.assertEqual(self.resolve(review), {"status": "stale"})
+        self.click("phases")
+        self.click("mode")
+        with self.assertRaisesRegex(control.Refused, "unsupported_decision"):
+            self.review("draft", "approve")
+        self.assertEqual(self.released(), [False])
+
+    def test_recheck_remaining_authority_under_the_final_command_lease(self):
+        self.click("add", "One task")
+        proposal = self.review("draft", "approve")
+        ticket = decisions._ticket
+
+        def raced(host, scope):
+            row = ticket(host, scope)
+            with host.db:
+                host.db.execute("UPDATE installation SET budget=1")
+            return row
+
+        with patch.object(decisions, "_ticket", raced), self.assertRaisesRegex(control.Refused, "changed_installation"):
+            self.resolve(proposal)
+        with self.assertRaisesRegex(control.Refused, "insufficient_budget"):
+            self.review("draft", "approve")
+        self.assertEqual(self.released(), [False])
+
+    def test_interruption_after_pinning_never_submits_the_bound_approval_again(self):
+        self.click("add", "One task")
+        review = self.review("draft", "approve")
+        with patch.object(control.session_views.views.Views, "request", side_effect=InterruptedError):
+            self.assertEqual(self.resolve(review), {"status": "unknown"})
+        with self.assertRaisesRegex(control.Refused, "stale_offer"):
+            self.resolve(review)
+        self.assertEqual(self.resolve(review, outcome=True), {"status": "stale"})
+        self.assertEqual(self.released(), [False])
+        self.assertEqual(self.resolve(self.review("draft", "approve")), {"status": "applied"})
+
     def test_multi_team_cli_correct_operator_only_and_hidden_tokens(self):
         self.park()
         token = self.task()["park"]["token"]
@@ -252,7 +367,9 @@ class Decisions(unittest.TestCase):
         ticket = decisions._ticket
         with closing(sqlite3.connect(self.queue.root / "operator.db")) as db, db:
             db.execute("CREATE TABLE whitewh_land(state TEXT)")
+            db.execute("CREATE TABLE whitewh_switch(confirmed INTEGER)")
         for sql in ("INSERT INTO whitewh_land VALUES('unknown')",
+                    "INSERT INTO whitewh_switch VALUES(NULL)",
                     "INSERT INTO effects(state) VALUES('unknown')",
                     "INSERT INTO effects(state) VALUES('declining')",
                     "INSERT INTO effects(delivery) VALUES('unknown')"):
@@ -268,6 +385,7 @@ class Decisions(unittest.TestCase):
             self.assertEqual(self.task()["state"], "parked")
             with closing(sqlite3.connect(self.queue.root / "operator.db")) as db, db:
                 db.execute("DELETE FROM whitewh_land")
+                db.execute("DELETE FROM whitewh_switch")
                 db.execute("DELETE FROM effects")
         self.assertEqual(self.resolve(proposal), {"status": "applied"})
 

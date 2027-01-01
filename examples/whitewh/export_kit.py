@@ -50,7 +50,7 @@ FILES = [
         "control.py", "test_control.py", "control.md",
         "recovery.py", "recovery.md", "test_recovery_flow.py", "test_reassign.py",
         "test_park.py", "conditions.py", "test_conditions.py", "conditions.md",
-        "attention.py", "test_attention.py", "attention.md",
+        "attention.py", "test_attention.py", "attention.md", "test_queue_plans.py",
         "selection.py", "test_selection.py", "selection.md",
         "auto.py", "test_auto.py", "auto.md",
         "guide.md", "test_guide.py",

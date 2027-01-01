@@ -52,6 +52,120 @@ class Queue(unittest.TestCase):
     def kinds(self):
         return {r["kind"]: r for r in attention.report(self.inputs)["rows"]}
 
+    def two_phases(self):
+        self.click("add", PRIVATE)
+        self.click("add", "[1] First follow-up")
+        self.click("phases")
+        self.click("extend", PRIVATE)
+        self.click("add", "[1,2] Last task")
+
+    def test_whole_plan_and_individual_drafts_follow_exact_guest_review_without_exposing_details(self):
+        self.two_phases()
+        files = [self.root / "operator.db", self.team.path]
+        before = [f.read_bytes() for f in files]
+        with patch.object(attention.control.session_host.Host, "__init__", side_effect=AssertionError), \
+                patch.object(subprocess, "Popen", side_effect=AssertionError):
+            report = attention.report(self.inputs)
+        self.assertEqual([f.read_bytes() for f in files], before)
+        self.assertEqual([r["kind"] for r in report["rows"]], ["plan", "draft", "draft"])
+        whole, first, last = report["rows"]
+        self.assertEqual((whole["phases"], whole["tasks"]), (2, 3))
+        self.assertEqual([(r["phase"], r["tasks"], r["mode"]) for r in (first, last)],
+                         [(1, 2, "standard"), (2, 1, "standard")])
+        pin = whole["draftSha256"]
+        self.assertRegex(pin, "^[0-9a-f]{64}$")
+        self.assertEqual({r["draftSha256"] for r in report["rows"]}, {pin})
+        for private in (PRIVATE, "First follow-up", "Last task", *self.source.secrets, *self.team.owner.targets):
+            self.assertNotIn(private, json.dumps(report))
+
+        self.click("review-plan")
+        self.assertEqual(self.kinds()["plan"], whole)
+        self.click("next")
+        self.assertIn("approve-plan", self.team.offers())
+        self.assertEqual(self.kinds()["plan"], whole)
+        with self.assertRaisesRegex(attention.Invalid, "changed_queue"):
+            attention.report(self.inputs, expect=report["queueSha256"])
+        self.click("home")
+        self.click("phases")
+        self.click("select", "1")
+        self.click("open", "1")
+        self.click("home")
+        self.assertEqual(self.kinds()["plan"], whole)
+        self.click("approve")
+        rows = attention.report(self.inputs)["rows"]
+        self.assertEqual([(r["kind"], r["phase"]) for r in rows], [("draft", 2)])
+        self.assertNotEqual(rows[0]["draftSha256"], pin)
+        self.assertFalse(self.team.owner.requests)
+
+    def test_draft_digest_covers_phase_policies_and_same_revision_edits_in_other_phases(self):
+        self.two_phases()
+        pins = [self.kinds()["plan"]["draftSha256"]]
+        self.click("phases")
+        for action in ("balance", "barrier"):
+            self.click(action)
+            pins.append(self.kinds()["plan"]["draftSha256"])
+        before = attention.report(self.inputs)
+        with closing(sqlite3.connect(self.team.path)) as db:
+            task = json.loads(db.execute("SELECT data FROM task WHERE number=1").fetchone()[0])
+            for edit in (dict(criteria=PRIVATE), dict(owner=3), dict(model_routes={
+                    "review": {"slots": [4], "digest": "a"*64}})):
+                task.update(edit)
+                with db:
+                    db.execute("UPDATE task SET data=? WHERE number=1", (json.dumps(task),))
+                pins.append(attention.draft_sha(db))
+            settings = json.loads(db.execute("SELECT data FROM team").fetchone()[0])
+            settings["roles"][0] = PRIVATE
+            with db:
+                db.execute("UPDATE team SET data=?", (json.dumps(settings),))
+            pins.append(attention.draft_sha(db))
+        self.assertEqual(len(set(pins)), len(pins))
+        after = attention.report(self.inputs)
+        self.assertEqual(before["teams"], after["teams"])
+        self.assertEqual([r["draftSha256"] for r in after["rows"]], [pins[-1]] * 3)
+        self.assertNotIn(PRIVATE, json.dumps(after))
+        with self.assertRaisesRegex(attention.Invalid, "changed_queue"):
+            attention.report(self.inputs, expect=before["queueSha256"])
+
+    def test_free_intake_and_prior_attempts_never_appear_as_initial_standard_plans(self):
+        self.click("add", PRIVATE)
+        self.click("phases")
+        self.click("extend", "Intake")
+        self.assertNotIn("plan", self.kinds())
+        self.click("phases")
+        self.click("mode")
+        for size in (0, 1):
+            if size:
+                self.click("home")
+                self.click("add", PRIVATE)
+                self.click("phases")
+            rows = attention.report(self.inputs)["rows"]
+            self.assertEqual([(r["kind"], r["mode"], r["tasks"]) for r in rows],
+                             [("draft", "standard", 1), ("draft", "free", size)])
+        self.click("mode")
+        self.assertIn("plan", self.kinds())
+        with closing(sqlite3.connect(self.team.path)) as db, db:
+            db.execute("INSERT INTO attempt VALUES(1,1,2,'held',1,2,?)", (PRIVATE,))
+        self.assertNotIn("plan", self.kinds())
+        self.assertNotIn(PRIVATE, str(self.kinds()))
+
+    def test_plan_projections_bound_tasks_and_suppress_inactive_approvals(self):
+        self.two_phases()
+        deadline = self.source.cli("status")["expires"]
+        with patch.object(attention.time, "time", return_value=deadline):
+            self.assertNotIn("plan", self.kinds())
+        with closing(sqlite3.connect(self.team.path)) as db:
+            task = json.loads(db.execute("SELECT data FROM task WHERE number=3").fetchone()[0])
+            with db:
+                db.executemany("INSERT INTO task VALUES(?, ?)",
+                               ((i, json.dumps(dict(task, n=i))) for i in range(4, 65)))
+            self.assertEqual(self.kinds()["plan"]["tasks"], 64)
+            with db:
+                db.execute("INSERT INTO task VALUES(65, ?)", (json.dumps(dict(task, n=65)),))
+            with self.assertRaisesRegex(attention.Invalid, "size_limit"):
+                attention.draft_sha(db)
+        report = attention.report(self.inputs)
+        self.assertEqual((report["teams"][0]["reason"], report["rows"][0]["kind"]), ("size_limit", "unavailable"))
+
     def test_pinned_checkpoint_preserves_gate_read_without_exporting_objects(self):
         self.click("add", PRIVATE)
         self.team.use(1, "solo")

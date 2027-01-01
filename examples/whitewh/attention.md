@@ -38,7 +38,7 @@ input or a changed queue. Start again at offset zero after a change.
 
 ## Resolve an item
 
-For an explicit retry, resume or decision on a ready Lead proposal, use
+For plan or phase approval, a retry, a resume or a decision on a ready Lead proposal, use
 [the decision companion](decisions.md). The listing remains read-only.
 While the lead is deciding whether to retry a returned task, the queue
 suppresses the owner's retry action.
@@ -60,10 +60,12 @@ The queue grants no authority.
 
 | Row | Where to check |
 | --- | --- |
+| `plan` | Read [the complete initial Standard plan](decisions.md#release-a-plan-or-phase). One decision can release all its phases. |
+| `draft` | Review just the numbered phase. Only a Standard draft without balancing can use this queue action. Free intake requires its own separate review. |
 | `command`, `notification`, `delivery`, `missing`, `pending` | Look up the original private receipt. A pending reservation can be normal. Unknown delivery never authorizes replay. |
 | `owner`, `decide`, `build`, `land`, `git_unknown` | Open **Waiting for you**. Inspect the [build](runner.md) or [Git decision](publication.md) for the exact attempt. Never repeat an uncertain branch update. |
 | `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. A delayed request has waited at least 20 minutes. |
-| `parked`, `draft`, `budget` | Check the task's condition, draft phase or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
+| `parked`, `budget` | Check the task's condition or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
 
 ## Limits
 
