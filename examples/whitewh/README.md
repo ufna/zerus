@@ -11,11 +11,13 @@ Start with the [five WhiteWh scenarios](compatibility.md) and the
 [qualification guide](../../docs/whitewh-qualification.md). This port
 keeps scheduling in the extension and puts Git and build execution in
 separately reviewed tools. It has no CodeLore sync, automatic account
-switching or native workflow canvas.
+switching or native workflow canvas. [Session Workflow](workflow.md)
+provides a separate offline graph editor and a session provider in the kit.
 
 | What you need | Start here |
 | --- | --- |
 | Set up a local team and operate it graphically on Linux | [Open the desktop launcher](launcher.md) |
+| Draw a branching workflow, preview it and run it in one or more sessions | [Session Workflow](workflow.md) |
 | Create a draft from a template or a Lead's JSON proposal | [New team](new-team.md) |
 | Keep multiple teams with separate approvals in the app | [Named desktop installations](new-team.md#keep-several-teams-in-the-desktop) |
 | Ask a single Lead for a plan and return it for revision | [Planning rounds on Linux](planner.md) |
@@ -298,7 +300,8 @@ For a release that requires a confirmed branch update, add the
 It requires a full committed build. The ticket stays with the source
 operator through the final delivery.
 
-For a **single-session workflow**, start an empty phase, open **Designer →
+For **branches, loops or collections** use [Session Workflow](workflow.md).
+For a **linear workflow inside a team**, start an empty phase, open **Designer →
 Session Workflow**, choose a slot, and add steps. Each depends on the
 previous task in the phase by default. Edit links and preview as usual.
 After approval the same session works and self-checks each step. Open

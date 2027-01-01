@@ -10,6 +10,13 @@ can read selected history from an offline copy of the fork's store.
 The installed program has no database access to either the fork or
 the bundled Teams scheduler and Tasks.
 
+The separate [Session Workflow provider](../examples/whitewh/workflow.md)
+uses the same session API. Verify the one-slot installation with
+`ZERUS_TEST_BWRAP=1 HGS_TEST_BIN=/absolute/path/to/hgs python3 -B tests/test_whitewh_workflow.py -v`
+on Linux with tmux. This uses a real owner, a scripted agent and a second
+manager process for the review. Check that the run produces one delivery
+and that preview, enable and replay produce none.
+
 You can [assign an ordinary running Codex or Claude session](provider-sessions.md#use-an-existing-session)
 to a slot. Each selection identifies one live conversation on one computer.
 The session keeps its history, account and working directory.

@@ -26,6 +26,13 @@ selected recipe. A [Lead delay](attention.md) measures the age of a request,
 including paused time. It cannot infer inactivity. [Profile](designer.md)
 compares task estimates and elapsed Work across attempts.
 
+The kit also includes [Session Workflow](workflow.md). It reads the
+fork's schema 1 graphs, including decisions, nested loops and lists. It
+has its own installation, program digest and session assignments. The
+offline editor exchanges definitions with the provider. The provider
+uses the same engine for previews and real runs. It cannot reset a chat
+or execute commands from an imported graph.
+
 ## Five scenarios
 
 | Fork scenario and source | How to exercise it here | What differs |

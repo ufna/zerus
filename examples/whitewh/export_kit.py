@@ -7,6 +7,7 @@ import os
 import posixpath
 import re
 import subprocess
+import sys
 import zipfile
 
 
@@ -25,6 +26,8 @@ FILES = [
     )),
     *("examples/whitewh/" + name for name in (
         "whitewh.py", "README.md", "designer.css", "designer.html",
+        "flow_program.py", "flow_engine.py", "flow_provider.py", "flow-studio.html",
+        "workflow.md", "test_flow_engine.py", "test_flow_provider.py", "test-flow-studio.mjs",
         "designer.js", "designer.md", "designer.py", "profile.js", "test_profile.py", "source_archive.py",
         "guidebook.html", "guidebook.css", "guidebook.js", "test_standby.py", "test_standby_policy.py",
         "test_plan_approval.py", "test_plan_document.py", "test_notices.py",
@@ -131,6 +134,15 @@ def content(revision):
             raw = re.sub(r"\]\(([^ )]+)\)", link, raw.decode()).encode()
         data[path] = raw
     data["new-team.html"] = wizard(data)
+    # Only import our local packager. The pinned revision contributes data.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from flow_program import build
+    finally:
+        sys.path.pop(0)
+    sources = {f: data["examples/whitewh/" + f] for f in ("flow_engine.py", "flow_provider.py")}
+    for slots in (1, 4):
+        data[f"examples/whitewh/workflow-{slots}.py"] = build(slots, sources=sources)
     readme = git("cat-file", "blob", revision + ":examples/whitewh/handoff.md")
     data["README.md"] = (readme.replace(b"ZERUS_REVISION", revision.encode())
                         .replace(b"](../../docs/", b"](docs/")
