@@ -68,6 +68,12 @@ pub(super) struct Slot {
     expected_directory: Option<(u64, u64)>,
     pub(super) account: Option<String>,
     pub(super) model: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_level"
+    )]
+    pub(super) effort: Option<String>,
     /// Omission requests a fresh process. An explicit null must never do so.
     #[serde(
         default,
@@ -75,6 +81,14 @@ pub(super) struct Slot {
         deserialize_with = "attachment::present"
     )]
     existing: Option<Origin>,
+}
+
+// Omission keeps the byte representation of earlier approvals. In particular,
+// null or a malformed explicit choice must never select the account default.
+fn present_level<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(value).map(Some)
 }
 
 fn valid_target(target: &str) -> bool {
@@ -112,6 +126,13 @@ impl Slot {
                 .any(|c| c == std::path::Component::ParentDir)
             || self.account.as_deref().is_some_and(|s| !label(s))
             || self.model.as_deref().is_some_and(|s| !label(s))
+            || self.effort.as_deref().is_some_and(|level| {
+                self.account.is_none()
+                    || self.model.as_ref().is_none_or(|model| model.len() > 120)
+                    || self.existing.is_some()
+                    || !crate::providers::launch::get(&self.agent)
+                        .is_some_and(|codec| codec.valid_account_effort(level))
+            })
         {
             return Err("slot");
         }

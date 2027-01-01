@@ -112,7 +112,7 @@ configured defaults for the launch. Prefer explicit IDs. For remote targets
 also specify a trusted SSH `alias` configured on both the operator and Zerus.
 Verify the SSH host key, machine ID and installed CLI before enrollment.
 The operator uses the owner's local CLI via batch SSH. Never let a module
-choose an alias, path, executable, account or model.
+choose an alias, path, executable, account, model or effort.
 
 ### Choosing a model
 
@@ -142,6 +142,27 @@ used by `hgs inspect` with the pin and refuses conflicting journal evidence.
 Codex may first show the selected model at its empty prompt before its
 start hook runs. These are point-in-time checks. They do not prove which
 model a remote service actually runs or lock a person's model controls.
+
+### Choosing reasoning effort
+
+A new slot with both `account` and `model` may also pin `effort`, for
+example `"effort":"high"`. Select a level offered by that model on the
+chosen computer. Omit the field for the provider default. A literal
+`"none"`, where offered, is a specific choice. An existing session
+retains its own settings.
+
+An explicit level requires `sessionAuthority.observedEffort: true`
+and `expected_effort` on each action. Model-only requests retain their
+old format. The owner uses the agent's launch argument codec. At input
+admission it checks both values from one local observation, using the
+same terminal and history evidence as `hgs inspect`. A missing value can
+wait within the same first minute as the model. A different level refuses
+immediately. A terminal without a recognized indicator may only have
+the last recorded level, or none. These checks cover admission only.
+
+If a selected computer cannot check the settings, finish disabling the
+incomplete setup before trying again. Update Zerus there or explicitly
+choose the defaults. No fallback is automatic.
 
 ### Source example
 

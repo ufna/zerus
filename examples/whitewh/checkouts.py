@@ -114,7 +114,7 @@ class Batch:
         require(re.fullmatch("[a-z][a-z0-9-]{0,23}", self.name) and type(self.slots) is list
                 and 3 <= len(self.slots) <= 16, "invalid_batch")
         for slot in self.slots:
-            require(type(slot) is dict and set(slot) <= {"agent", "model", "account", "task", "placement"},
+            require(type(slot) is dict and set(slot) <= {"agent", "model", "effort", "account", "task", "placement"},
                     "invalid_slot")
             placement = slot.setdefault("placement", "worktree")
             require(placement in ("worktree", "shared", "read_only"), "invalid_slot")

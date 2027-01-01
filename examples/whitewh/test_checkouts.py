@@ -54,7 +54,8 @@ class Checkouts(unittest.TestCase):
         if argv[1:] == ["--expect-machine", self.data["machine"], "version"]:
             return b"hgs"
         if argv[1:] == ["extension", "provider", "--describe"]:
-            return control.encode(dict(sessionAuthority=dict(api="session.owner/1", maxTargets=16)))
+            return control.encode(dict(sessionAuthority=dict(api="session.owner/1", maxTargets=16,
+                                                              observedModel=True, observedEffort=True)))
         self.assertEqual(argv[1:], ["extension", "provider", "authorize", "--json"])
         grant = json.loads(stdin)
         slots = [target["slots"][0] for target in json.loads(self.config.read_bytes())["targets"]]
@@ -82,6 +83,26 @@ class Checkouts(unittest.TestCase):
 
     def create(self):
         return self.call("create", self.call("plan")["scopeSha256"])["controlScopeSha256"]
+
+    def test_selected_model_refuses_an_older_owner_before_contact(self):
+        approval = self.create()
+        original = self.owner
+
+        def older(argv, stdin):
+            if argv[-1] == "--describe":
+                return control.encode(dict(sessionAuthority=dict(api="session.owner/1", maxTargets=16)))
+            return original(argv, stdin)
+
+        with patch.object(control.session_host.Host, "_run", side_effect=older):
+            self.assertEqual(self.call("install", approval, fail=True), "owner_settings_unsupported")
+        self.assertNotIn("authorize", self.calls)
+
+    def test_worktree_install_keeps_effort_on_the_requested_account_and_model(self):
+        self.data["slots"][1].update(account="writer", effort="high")
+        self.spec.write_bytes(control.encode(self.data))
+        self.assertEqual(self.call("install", self.create())["status"], "active")
+        slots = [target["slots"][0] for target in json.loads(self.config.read_bytes())["targets"]]
+        self.assertEqual([s.get("effort") for s in slots], [None, "high", None, None])
 
     def mixed(self):
         git(self.repo, "switch", "base")

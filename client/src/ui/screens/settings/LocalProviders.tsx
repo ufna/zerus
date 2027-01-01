@@ -31,6 +31,7 @@ function providerError(reason: ProviderIssue) {
     case "invalid": return tr("Choose a valid Zerus provider file (.py).");
     case "destination": return tr("Check the selected computers, folders and sessions. Choose another session if its agent has restarted.");
     case "enrolling": return tr("Setup stopped before all computers confirmed access. Check their SSH connections and Zerus versions, then select Finish disabling.");
+    case "settings_unsupported": return tr("A selected computer cannot verify the model or effort. Select Finish disabling, then update Zerus on that computer or use account defaults.");
     case "closing": return tr("New work has stopped. Reconnect any offline computers and select Finish disabling to close access everywhere.");
     case "recovered": return tr("The change could not be confirmed directly. Check the refreshed access status before continuing.");
     case "duplicate": return tr("A provider with this ID is already installed.");

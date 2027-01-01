@@ -61,8 +61,10 @@ changes over HEAD. These tools stay outside the installed file.
    below or the 3–16 slots in your generated installation.
    Use Codex or Claude. For a new session, choose an
    account and the project folder. To request a particular model, select
-   an account on the chosen computer, choose a model from its list and
-   check the ID in the native approval dialog. **Account defaults**
+   an account on the chosen computer and choose a model from its list.
+   If the model offers several reasoning levels, select **Effort** or
+   keep the default. Check the ID and level in the native approval dialog.
+   **Account defaults**
    leaves this choice to that account. The same account can serve two
    slots with different models. New sessions share a folder per
    computer by default. To give two authors independent checkouts, prepare

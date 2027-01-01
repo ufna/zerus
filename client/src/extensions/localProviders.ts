@@ -29,7 +29,7 @@ type Inventory = {
 type Change = "enable" | "disable" | "remove";
 type Request = { op: "list" | "add" } | { op: Change; id: string; generation: string; targets?: SessionTarget[] };
 export type ProviderIssue = "invalid" | "destination" | "duplicate" | "limit" | "stale" | "busy" | "unavailable" |
-  "store" | "read" | "unknown" | "enrolling" | "closing" | "recovered";
+  "store" | "read" | "unknown" | "enrolling" | "closing" | "recovered" | "settings_unsupported";
 export const providerLimit = 4;
 
 // Pending activations and incomplete revocations share a single way out.
@@ -123,7 +123,7 @@ function scheduleExpiry(started: number) {
 }
 
 function problemFor(error: unknown, op: Request["op"]): ProviderIssue {
-  return error === "invalid" || error === "destination" || error === "duplicate" || error === "limit" ||
+  return error === "invalid" || error === "destination" || error === "settings_unsupported" || error === "duplicate" || error === "limit" ||
     error === "stale" || error === "busy" || error === "unavailable" || error === "store" ? error :
       op === "list" ? "read" : "unknown";
 }
@@ -148,7 +148,8 @@ async function send(request: Request) {
       const fresh = await read({ op: "list" }).catch(() => { throw "unknown"; });
       const phase = fresh.providers.find(item => item.id === request.id)?.session?.phase;
       const reason = problemFor(error, request.op);
-      if (phase === "enrolling" || phase === "closing") recovered = phase;
+      if (phase === "enrolling" && reason === "settings_unsupported") recovered = reason;
+      else if (phase === "enrolling" || phase === "closing") recovered = phase;
       else if ((request.op === "enable" && phase === "active") || (request.op === "disable" && phase === "ended") ||
           reason === "unknown") recovered = "recovered";
       else recovered = reason === "invalid" || reason === "unavailable" ? "destination" : reason;

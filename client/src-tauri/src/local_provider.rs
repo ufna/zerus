@@ -211,6 +211,7 @@ mod supported {
             Some("store") => "store",
             Some("unavailable") => UNAVAILABLE,
             Some("destination") => "destination",
+            Some("settings_unsupported") => "settings_unsupported",
             _ => missing,
         })
     }

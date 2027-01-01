@@ -14,6 +14,8 @@ struct Action {
     // Older owners reject this field before execution, including a
     // downgrade between enrollment and a later start or send.
     expected_model: Option<String>,
+    #[serde(default, deserialize_with = "present_level")]
+    expected_effort: Option<String>,
     origin: Option<Origin>,
     wire: Option<String>,
 }
@@ -246,6 +248,8 @@ fn reserve(
         || a.expected_model
             .as_ref()
             .is_some_and(|id| Some(id) != d.slot.model.as_ref())
+        || a.expected_effort != d.slot.effort
+        || (a.expected_effort.is_some() && a.expected_model.is_none())
     {
         return refused();
     }
@@ -430,9 +434,10 @@ pub(in super::super) fn dispatch(
     // Preserve the original fingerprint of pre-existing requests exactly.
     let fields = (op, &a.target, a.slot, &a.origin, &a.wire);
     let signature = hash(
-        &match &a.expected_model {
-            Some(model) => serde_json::to_string(&(fields, model)),
-            None => serde_json::to_string(&fields),
+        &match (&a.expected_model, &a.expected_effort) {
+            (model, Some(level)) => serde_json::to_string(&(fields, model, level)),
+            (Some(model), None) => serde_json::to_string(&(fields, model)),
+            (None, None) => serde_json::to_string(&fields),
         }
         .map_err(|_| "input")?,
     );

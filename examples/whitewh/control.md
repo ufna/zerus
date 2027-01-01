@@ -74,6 +74,11 @@ project UUID when applicable. The `0` expiry intentionally refuses installation.
   takes 3–16. Up to eight machines can participate. Verify `maxTargets`
   before using more than eight on a machine. Each agent is `codex` or
   `claude`. Set `account` and `model` inside a slot to pin those choices.
+  A new slot with both set can also pin `effort`, for example `"effort":"high"`.
+  If enrollment reports `owner_settings_unsupported`, the team cannot
+  run. Update the CLI on the selected computer before resuming enrollment.
+  If the approved CLI itself has changed, revoke with the verified new
+  CLI and review a fresh installation. The operator never drops a pin.
   Use an existing canonical folder. Local device and inode are pinned.
 * To reuse a session, require `existingSession` support and obtain
   `hgs extension provider origin NAME --json` on its owner. Verify all IDs,

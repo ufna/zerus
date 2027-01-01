@@ -40,7 +40,7 @@ class Operator(unittest.TestCase):
         if args[-1] == "version":
             return b"hgs"
         if args[-1] == "--describe":
-            return b'{"sessionAuthority":{"api":"session.owner/1","observedModel":true}}'
+            return b'{"sessionAuthority":{"api":"session.owner/1","observedModel":true,"observedEffort":true}}'
         if args[-2] == "caller":
             return b'{"status":"verified"}'
         if args[-2] == "authorize":
@@ -398,6 +398,30 @@ class Operator(unittest.TestCase):
             pending.enroll()
             self.assertEqual(pending._status(), "active")
 
+    def test_effort_requires_an_explicit_account_model_and_owner_support(self):
+        self.review["targets"] = self.review["targets"][:1]
+        slot = self.review["targets"][0]["slots"][0]
+        for extra in [dict(effort="high"), dict(effort="low", model="fixture"),
+                      dict(effort=None, model="fixture", account="personal"),
+                      dict(effort="persistent", account="personal", model="fixture", agent="claude")]:
+            with self.assertRaisesRegex(ValueError, "invalid launch slot"):
+                slot.update(extra)
+                host.Host.install(self.root, self.program, self.review, cli=self.cli)
+            self.assertFalse(self.calls)
+            self.assertFalse(self.root.exists())
+        slot.update(agent="codex", model="fixture", account="personal", effort="high")
+        with closing(host.Host.prepare(self.root, self.program, self.review, cli=self.cli)) as pending:
+            for flag in ({}, {"observedEffort": 1}, {"observedEffort": False}):
+                api = dict(sessionAuthority=dict(api="session.owner/1", observedModel=True, **flag))
+                with patch.object(pending, "_call", return_value=api), \
+                        patch.object(pending, "_provider") as contact, \
+                        self.assertRaisesRegex(host.UnsupportedSettings, "unsupported effort"):
+                    pending.enroll()
+                contact.assert_not_called()
+                self.assertEqual(pending.db.execute("SELECT attempted FROM owners").fetchone()[0], 0)
+            pending.enroll()
+            self.assertEqual(pending._status(), "active")
+
     def test_owner_gets_only_its_own_slots_and_secrets_travel_in_stdin(self):
         remote = str(uuid.uuid4())
         self.review["per_hour"] = 2
@@ -643,6 +667,29 @@ class Operator(unittest.TestCase):
         with patch.object(h, "_call", side_effect=[dict(snap, model="chosen"), api, before]):
             h.pump()
         self.assertEqual(h.audit(), [dict(first, state="confirmed")])
+
+    def test_effort_waits_for_observation_on_the_same_launch(self):
+        self.review["targets"][0]["slots"][0].update(model="chosen", account="fixture", effort="high")
+        h = self.install()
+        snap, api, before = self.fresh(h)
+        first, = h.audit()
+        snap.update(model="chosen", account_id="fixture")
+        with patch.object(h, "_call", side_effect=[snap, api, before]):
+            h.pump()
+        self.assertEqual(h.audit(), [first])
+        with patch.object(h, "_call", side_effect=[dict(snap, effort="high"), api, before]):
+            h.pump()
+        self.assertEqual(h.audit(), [dict(first, state="confirmed")])
+
+    def test_effort_mismatch_is_final_even_when_the_model_is_still_absent(self):
+        self.review["targets"][0]["slots"][0].update(model="chosen", account="fixture", effort="high")
+        h = self.install()
+        snap, api, before = self.fresh(h)
+        first, = h.audit()
+        snap.update(account_id="fixture", effort="low")
+        with patch.object(h, "_call", side_effect=[snap, api, before]):
+            h.pump()
+        self.assertEqual(h.audit(), [dict(first, state="refused", problem="effort_unconfirmed")])
 
     def test_absent_model_expires_without_default_or_repeat(self):
         self.review["targets"][0]["slots"][0]["model"] = "chosen"

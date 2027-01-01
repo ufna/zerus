@@ -14,6 +14,7 @@ pub(super) fn check_worker(slot: &Slot, wanted: &Origin) -> bool {
         &slot.folder,
         slot.account.as_deref(),
         slot.model.as_deref(),
+        slot.effort.as_deref(),
     )
 }
 
@@ -112,7 +113,12 @@ pub(super) fn start(
         args.extend(["--account".into(), account.clone()]);
     }
     if let Some(model) = &slot.model {
-        args.extend(["--".into(), "--model".into(), model.clone()]);
+        args.push("--".into());
+        args.extend(crate::providers::launch::model(model));
+        if let Some(level) = &slot.effort {
+            let codec = crate::providers::launch::get(&slot.agent).ok_or("slot")?;
+            args.extend(codec.effort(level));
+        }
     }
     let name = started(
         &invoke(args, &[], Guard::Launch(directory), None)?,

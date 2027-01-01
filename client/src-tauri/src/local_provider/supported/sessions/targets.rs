@@ -15,6 +15,7 @@ pub(super) struct Target {
     peer: Option<Peer>,
     account: Option<String>,
     model: Option<String>,
+    effort: Option<String>,
     selected: Option<Value>,
     binding: Option<Value>,
     separate: bool,
@@ -104,6 +105,16 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         {
             return Err("invalid");
         }
+        let effort = optional_identifier("effort")?;
+        if let Some(level) = effort.as_deref() {
+            let supported = matches!(
+                level,
+                "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
+            ) || (agent == "codex" && level == "persistent");
+            if model.is_none() || !supported {
+                return Err("invalid");
+            }
+        }
         // Renderer input is only a lookup key and refusal constraints.
         // Session label, account and directory come from the native mirror.
         let selection = fields.get("selected");
@@ -115,6 +126,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         if let Some(pin) = selection {
             if account.is_some()
                 || model.is_some()
+                || effort.is_some()
                 || fields.contains_key("folder")
                 || !pin.as_object().is_some_and(|v| v.len() == 4)
                 || !["launch_id", "session_id", "run_id", "conversation_id"]
@@ -128,6 +140,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         let width = fields.len()
             - usize::from(account.is_some())
             - usize::from(model.is_some())
+            - usize::from(effort.is_some())
             - usize::from(selection.is_some())
             - usize::from(separate);
         let peer = if alias.is_empty() {
@@ -171,6 +184,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             peer,
             account,
             model,
+            effort,
             selected: selection.cloned(),
             binding: None,
             separate,
@@ -371,6 +385,11 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
             let title = render(&text!("Model"));
             message.push_str(&format!("\n{title} — {model}"));
         }
+        if let Some(effort) = &target.effort {
+            targets[index]["effort"] = json!(effort);
+            let title = render(&text!("Effort"));
+            message.push_str(&format!("\n{title} — {effort}"));
+        }
         let dir = targets[index]["folder"].as_str().ok_or("invalid")?;
         message.push_str(&format!("\n{dir}"));
     }
@@ -485,8 +504,12 @@ mod tests {
         assert_eq!(entry["machine"], OTHER);
         assert_eq!(entry["folder"], row.cwd);
         assert!(entry.get("inode").is_none() && entry.get("model").is_none());
+        assert!(entry.get("effort").is_none());
         let mut forged = remote;
+        forged["account"] = json!("main");
         forged["model"] = json!("foreign");
+        assert!(parse(&json!([forged])).is_err());
+        forged["effort"] = json!("high");
         assert!(parse(&json!([forged])).is_err());
     }
 
@@ -561,9 +584,55 @@ mod tests {
         let mut slot = local();
         slot["model"] = json!("model-1");
         assert!(parse(&json!([slot])).is_err());
-        slot["account"] = json!("fixture");
-        slot["effort"] = json!("high");
-        assert!(parse(&json!([slot])).is_err());
+    }
+
+    #[test]
+    fn effort_requires_an_explicit_account_model_and_an_exact_agent_level() {
+        for mut slot in [local(), remote()] {
+            slot["effort"] = json!("high");
+            assert!(parse(&json!([slot])).is_err());
+            slot["account"] = json!("fixture");
+            assert!(parse(&json!([slot])).is_err());
+            slot["model"] = json!("model-1");
+            for level in [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max",
+                "ultra",
+                "persistent",
+            ] {
+                slot["effort"] = json!(level);
+                let codex_only = level == "persistent";
+                assert_eq!(
+                    parse(&json!([slot])).is_ok(),
+                    !codex_only || slot["agent"] == "codex",
+                    "{slot}"
+                );
+            }
+            for bad in [
+                Value::Null,
+                json!(false),
+                json!(1),
+                json!([]),
+                json!(""),
+                json!("High"),
+                json!("high "),
+                json!("high\n"),
+                json!("x-high"),
+                json!("off"),
+                json!("on"),
+            ] {
+                slot["effort"] = bad;
+                assert!(parse(&json!([slot])).is_err(), "{slot}");
+            }
+            slot["effort"] = json!("high");
+            slot["effort_options"] = json!(["high"]);
+            assert!(parse(&json!([slot])).is_err());
+        }
     }
 
     #[test]
@@ -572,12 +641,17 @@ mod tests {
         let mut first = local();
         first["model"] = json!(longest);
         first["account"] = json!("writer");
+        first["effort"] = json!("persistent");
         let mut last = remote();
         last["model"] = json!("9-Pro.v2_B");
         last["account"] = json!("second");
+        last["effort"] = json!("none");
         last["separateFolder"] = json!(true);
         last["folder"] = json!("/other");
-        let rows = json!([first, remote(), local(), remote(), last]);
+        let mut model_only = remote();
+        model_only["account"] = json!("writer");
+        model_only["model"] = json!("Claude-1");
+        let rows = json!([first, remote(), local(), model_only, last]);
         let request =
             json!({"op":"enable","id":"example.demo","generation":"c".repeat(32),"targets":rows});
         assert_eq!(super::super::super::validate(&request), Ok("enable"));
@@ -587,22 +661,25 @@ mod tests {
         assert_eq!(
             scope["targets"][0],
             json!({"agent":"codex","computer":"","folder":"/local",
-            "device":"7","inode":"22","account":"writer","model":longest})
+            "device":"7","inode":"22","account":"writer","model":longest,"effort":"persistent"})
         );
         assert_eq!(scope["targets"][1], remote());
         assert!(scope["targets"][2].get("model").is_none());
+        assert_eq!(scope["targets"][3], model_only);
         assert_eq!(scope["targets"][4], last);
         assert!(pages.len() >= 2);
         let label = render(&text!("Model"));
-        assert!(pages[0].contains(&format!("writer\n{label} — {longest}\n/local")));
+        let effort = render(&text!("Effort"));
+        assert!(pages[0].contains(&format!(
+            "writer\n{label} — {longest}\n{effort} — persistent\n/local"
+        )));
         let end = pages.last().unwrap();
         assert!(end.contains(&format!(
-            "5. Claude — studio — second\n{label} — 9-Pro.v2_B\n/other"
+            "5. Claude — studio — second\n{label} — 9-Pro.v2_B\n{effort} — none\n/other"
         )));
-        assert_eq!(
-            pages.join("\n").matches(&format!("\n{label} — ")).count(),
-            2
-        );
+        let text = pages.join("\n");
+        assert_eq!(text.matches(&format!("\n{label} — ")).count(), 3);
+        assert_eq!(text.matches(&format!("\n{effort} — ")).count(), 2);
     }
 
     #[test]

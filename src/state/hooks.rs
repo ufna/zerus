@@ -2666,6 +2666,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
                 "effort_source_offset",
                 "model_source_path",
                 "model_source_offset",
+                "switch_effort_offset",
             ] {
                 if key != "clear_context_request" || !clear_context::cleanup_pending(&record) {
                     record.as_object_mut().unwrap().remove(key);

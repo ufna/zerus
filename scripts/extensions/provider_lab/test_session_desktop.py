@@ -59,7 +59,7 @@ class Installed(unittest.TestCase):
         if argv[-2] == "caller":
             return b'{"status":"verified"}'
         if argv[-1].endswith("--describe"):
-            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true,"maxTargets":16,"observedModel":true}}'
+            return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true,"maxTargets":16,"observedModel":true,"observedEffort":true}}'
         if argv[0] == "/usr/bin/ssh":
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             route, op = argv[-2], argv[-1].split()[-2]
@@ -465,6 +465,42 @@ class Installed(unittest.TestCase):
                 self.assertNotIn("model", slots[1])
         self.assertEqual(len(self.grants), 2)
         self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+
+    def test_effort_stays_private_and_pinned_to_the_requested_new_slot(self):
+        targets = [dict(self.peer, account="remote", model="test", effort="persistent"),
+                   dict(self.local, model="fixture", effort="none"), self.peer]
+        active = self.configure(self.add(), targets)
+        for (_, route), approval in self.grants.items():
+            slots = approval["slots"]
+            self.assertEqual(slots[0]["effort"], "persistent" if route else "none")
+            if route:
+                self.assertNotIn("effort", slots[1])
+        self.assertNotIn("effort", json.dumps(active))
+        self.assertEqual(len(self.grants), 2)
+        self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+
+    def test_older_owner_gives_a_specific_recoverable_error(self):
+        targets = [dict(self.local, model="fixture", effort="high"), self.local, self.local]
+        with patch.object(manager.Host, "_call", return_value=dict(
+                sessionAuthority=dict(api="session.owner/1", observedModel=True))), \
+                self.assertRaisesRegex(manager.Failure, "settings_unsupported"):
+            self.configure(self.add(), targets)
+        self.assertFalse(self.grants)
+        incomplete, = self.request("list")["providers"]
+        self.assertEqual(incomplete["session"]["phase"], "enrolling")
+        self.assertEqual(self.change(incomplete, "disable")[0]["session"]["phase"], "ended")
+        self.assertFalse(self.calls)
+
+    def test_effort_requires_a_supported_level_for_a_new_model(self):
+        selected, _ = self.selected(self.local)
+        for row in [self.local, dict(selected, model="test"),
+                    dict(self.peer, model="example")]:
+            with self.assertRaises(manager.Failure):
+                manager._targets(dict(targets=[dict(row, effort="high")]), self.machine, 1)
+        for level in (None, False, [], "High", "high\n", "default", "--help", "", "persistent"):
+            with self.subTest(level=level), self.assertRaises(manager.Failure):
+                manager._targets(dict(targets=[dict(self.local, model="test", effort=level)]), self.machine, 1)
+        self.assertFalse(self.calls)
 
     def test_model_selection_needs_a_new_slot_and_an_exact_account(self):
         selected, _ = self.selected(self.local)

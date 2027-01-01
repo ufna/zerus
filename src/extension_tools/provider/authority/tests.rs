@@ -76,6 +76,54 @@ fn a_model_guard_cannot_be_added_to_a_default_slot_or_rewritten_on_retry() {
 }
 
 #[test]
+fn effort_is_an_exact_constraint_on_a_new_worker() {
+    let mut f = Fixture::new();
+    let slot = &mut f.approval["slots"][0];
+    slot["effort"] = json!("high");
+    let valid = |row: &Value| {
+        serde_json::from_value::<Slot>(row.clone()).is_ok_and(|s| s.directory().is_ok())
+    };
+    assert!(!valid(slot));
+    slot["model"] = json!("fixture");
+    assert!(!valid(slot));
+    slot["account"] = json!("fixture");
+    for level in [json!("high"), json!("persistent")] {
+        slot["effort"] = level;
+        assert!(valid(slot));
+    }
+    slot["agent"] = json!("claude");
+    assert!(!valid(slot));
+    for level in [
+        Value::Null,
+        json!(true),
+        json!(""),
+        json!("HIGH"),
+        json!("--help"),
+    ] {
+        slot["effort"] = level;
+        assert!(!valid(slot));
+    }
+    slot["effort"] = json!("high");
+    assert!(valid(slot));
+    let auth = f.grant();
+    for (model, level) in [(true, None), (false, Some("high")), (true, Some("low"))] {
+        let mut req = f.request(&auth);
+        if model {
+            req["expected_model"] = json!("fixture");
+        }
+        if let Some(level) = level {
+            req["expected_effort"] = json!(level);
+        }
+        for _ in 0..2 {
+            assert_eq!(f.call("start", &req).unwrap(), json!({"status":"refused"}));
+        }
+        req["expected_model"] = json!("fixture");
+        req["expected_effort"] = json!("high");
+        assert_eq!(f.call("start", &req), Err("conflict"));
+    }
+}
+
+#[test]
 fn sixteen_distinct_targets_keep_the_original_slot_and_grant_limits() {
     let mut f = Fixture::new();
     let slot = f.approval["slots"][0].clone();

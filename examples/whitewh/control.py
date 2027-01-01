@@ -182,6 +182,13 @@ def operator(host):
     return row
 
 
+def enroll(host):
+    try:
+        host.enroll()
+    except session_host.UnsupportedSettings as error:
+        raise Refused("owner_settings_unsupported") from error
+
+
 def install(root, scope, fingerprint):
     with closing(session_host.Host.prepare(root, scope["program"], scope["review"], cli=scope["cli"])) as host:
         with host.db:
@@ -190,7 +197,7 @@ def install(root, scope, fingerprint):
             pin = binding(host, host.cli, scope["cliSha256"], fingerprint)
             host.db.execute("INSERT INTO whitewh_control VALUES(?,?,?,?,?)",
                             (host.generation, host.cli, scope["cliSha256"], pin, fingerprint))
-        host.enroll()
+        enroll(host)
         return status(host)
 
 
@@ -510,7 +517,7 @@ def execute(args, *, before_pump=None):
         row = host.db.execute("SELECT program,digest,expires FROM installation").fetchone()
         require(recognized(row[0]) and digest(row[0]) == row[1] and row[2] > time.time(), "inactive")
         if action == "enroll":
-            host.enroll()
+            enroll(host)
             return status(host)
         if action == "run":
             host.report_commits()

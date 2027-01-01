@@ -112,8 +112,10 @@ prefixes `studio`, `zerus` and `review` are reserved.
    **Automatic at launch** follows the computer's current account settings
    and project priorities. Selecting a profile pins its ID. For a new
    session you can then keep **Account defaults** or choose a model
-   offered by that profile on the selected computer. Review the exact
-   model ID in the native dialog. A missing or changed choice needs a
+   offered by that profile on the selected computer. If the chosen
+   model offers [reasoning levels](provider-sessions.md#choosing-reasoning-effort),
+   choose one or keep **Default effort**. Review the exact model ID and
+   any explicit effort in the native dialog. A missing or changed choice needs a
    fresh selection. Existing sessions keep their own model settings.
    The [owner's model check](provider-sessions.md#choosing-a-model)
    can refuse a launch or a later message.
