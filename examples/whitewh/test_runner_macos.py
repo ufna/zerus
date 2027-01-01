@@ -3,7 +3,10 @@
 from copy import deepcopy
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +21,32 @@ TEST = dict(name="arithmetic", paths=["sum.c"], argv=["/artifact"], seconds=5, m
 
 
 class Restrictions(unittest.TestCase):
+    @unittest.skipUnless(sys.platform in ("darwin", "linux"), "Unix process monitor")
+    def test_monitor_reaps_its_sleeping_child_on_deadline_or_operator_exit(self):
+        spawned = []
+        popen = subprocess.Popen
+
+        def launch(*args, **kwargs):
+            child = popen(*args, **kwargs)
+            spawned.append(child)
+            return child
+
+        for owner_exits in (False, True):
+            owner = os.getppid()
+            started = time.monotonic()
+            # The operator disappears after sandbox launch. A sleeping
+            # process never exhausts its CPU allowance.
+            with self.subTest(owner_exits=owner_exits), patch.object(mac, "_resident", return_value=0), \
+                    patch.object(subprocess, "Popen", launch), patch.object(os, "getppid", return_value=owner) as parent:
+                if owner_exits:
+                    parent.side_effect = [owner, owner, -1]
+                with self.assertRaises(TimeoutError):
+                    mac._run([sys.executable, "-ISB", "-c", "import time; time.sleep(10)"],
+                             "/usr/bin", {}, TEST, bytearray(), bytearray(),
+                             started + (5 if owner_exits else .2), owner)
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertEqual(spawned[-1].returncode, -signal.SIGKILL)
+
     def test_committed_script_is_read_only_without_artifact_or_output(self):
         argv = ["/usr/bin/python3", "-ISB", "ready.py", "7"]
         step = dict(TEST, argv=argv)

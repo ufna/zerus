@@ -327,8 +327,11 @@ def _send(plan, role, key, task):
 
 def _next(plan):
     crew = CREW + ((RELIEF,) if "evidence" in plan else ())
-    for role, index in crew:
+    for position, (role, group) in enumerate(crew):
         if role not in plan["sessions"]:
+            # The desktop approves one target per session. The standalone
+            # operator can group two and three slots under two targets.
+            index = group if len(plan["targets"]) == 2 else position
             key = LEAD_START if role == "lead" else "start-" + role
             return {"op": "start", "id": key, "target": plan["targets"][index]}
     if plan["total"] is None:
@@ -423,9 +426,9 @@ def native_step(path, call):
             return _report(plan)
         if "targets" not in plan:
             targets = call({"op": "targets"}).get("targets", [])
-            if (not isinstance(targets, list) or len(targets) != 2 or not all(map(_handle, targets))
-                    or targets[0] == targets[1]):
-                _block(plan, "Expected two session/1 targets")
+            if (not isinstance(targets, list) or len(targets) not in (2, 5) or not all(map(_handle, targets))
+                    or len(set(targets)) != len(targets)):
+                _block(plan, "Expected two grouped or five individual session targets")
                 _save(db, plan)
                 return _report(plan)
             plan["targets"] = targets

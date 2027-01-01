@@ -23,8 +23,8 @@ if __package__:
     from . import channel, desktop, session_views, views
     from .desktop import Failure, _check
     from .protocol import opaque
-    from .session_host import (Host, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id,
-                               _launch_effort, _session_identity, _session_limits)
+    from .session_host import (Host, UnsupportedSchema, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes,
+                               _existing_slots, _id, _launch_effort, _session_identity, _session_limits)
 else:
     import channel
     import desktop
@@ -32,8 +32,8 @@ else:
     import views
     from desktop import Failure, _check
     from protocol import opaque
-    from session_host import (Host, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes, _existing_slots, _id,
-                              _launch_effort, _session_identity, _session_limits)
+    from session_host import (Host, UnsupportedSchema, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes,
+                              _existing_slots, _id, _launch_effort, _session_identity, _session_limits)
 
 
 MAX_OWNERS = 4
@@ -52,19 +52,24 @@ PHASES = {"active": "active", "closing": "closing", "enrolling": "enrolling",
           "expired": "expired", "revoked": "ended", "removed": "ended"}
 
 
-def _upgrade_registry(db, sql):
-    # SQLite stores CREATE TABLE without IF NOT EXISTS. Rebuild only the
-    # exact old session table, under the registry lock and one transaction.
-    # Keep both the installation and the separate reservations unchanged.
+def _legacy_schema(db, sql, error):
+    # SQLite stores CREATE TABLE without IF NOT EXISTS. Both supported
+    # schemas expose the same columns and differ only in their limits.
     def normalized(statement):
         return "".join(statement.replace("IF NOT EXISTS ", "").split()).lower()
 
     if normalized(sql) == normalized(TABLE):
-        return
+        return False
     _check(normalized(sql) == normalized(_table(65536, 4))
            and not db.execute("""SELECT 1 FROM sqlite_schema WHERE tbl_name='session_packages'
                                  AND type IN ('trigger','index') AND sql IS NOT NULL LIMIT 1""").fetchone(),
-           "store")
+           error)
+    return True
+
+
+def _upgrade_registry(db):
+    # Only the desktop can rebuild the exact old table. Keep the installation
+    # and its separate reservations unchanged under the registry lock.
     with db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("ALTER TABLE session_packages RENAME TO previous_session_packages")
@@ -332,7 +337,7 @@ def _entry(root, cli, row, db, *, inventory=False):
         phase = "unavailable"
     # UI pins change on every state transition. The operator owns its
     # separate UUID, which is not an identifier chosen by the renderer.
-    pin = sha256((row["installation"] + "/" + phase).encode()).hexdigest()[:32]
+    pin = _display_generation(row, phase)
     session = dict(targets=row["targets"], phase=phase, expires=expires)
     if result_limit:
         session["resultTextBytes"] = result_limit
@@ -378,10 +383,15 @@ def _enroll(root, db, cli, row, scope, targets):
         _check(changed.rowcount == 1, "stale")
 
 
-def _records(db):
+def _display_generation(record, phase):
+    return sha256((record["installation"] + "/" + phase).encode()).hexdigest()[:32]
+
+
+def _records(db, *, upgrade=True):
     schema = db.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='session_packages'").fetchone()
     if not schema:
         return {}
+    legacy = _legacy_schema(db, schema[0], "store" if upgrade else "unsupported")
     result = {}
     for row in db.execute("SELECT * FROM session_packages ORDER BY id LIMIT 5"):
         _check(len(result) < 4 and type(row["program"]) is bytes
@@ -390,8 +400,39 @@ def _records(db):
                and desktop._hex(row["installation"]) and desktop._hex(row["digest"], 64)
                and desktop._package(row["id"]), "store")
         result[row["id"]] = row
-    _upgrade_registry(db, schema[0])
+    if legacy and upgrade:
+        _upgrade_registry(db)
     return result
+
+
+def _tool_record(root, name, host=None):
+    # A kit carries its own SDK version. It may read a compatible registry
+    # but must never migrate the desktop's data.
+    with desktop._store(root, False, read_only=True) as db:
+        record = _records(db, upgrade=False).get(name) if db is not None else None
+        _check(record is not None, "stale")
+        if host is not None:
+            _check(record == host.record, "stale")
+            phase, _, placements = _verify(host, record)
+            _check(phase == "active" and (not placements or _reservations(db, host, record)), "stale")
+        return record
+
+
+def _tool_busy(error):
+    # Python 3.9 lacks sqlite_errorcode. Only the standard lock failures
+    # permit another admission attempt.
+    return (isinstance(error, BlockingIOError)
+            or isinstance(error, Failure) and str(error) == "busy"
+            or isinstance(error, sqlite3.OperationalError)
+            and str(error) in ("database is locked", "database table is locked"))
+
+
+def _wait_for_tool_lock(error, deadline):
+    if not _tool_busy(error):
+        raise error
+    remaining = deadline - time.monotonic()
+    _check(remaining > 0, "busy")
+    time.sleep(min(.05, remaining))
 
 
 class _ToolJournal(Host):
@@ -399,11 +440,15 @@ class _ToolJournal(Host):
 
     desktop_limits = True
 
-    def __init__(self, root, record):
+    def __init__(self, root, record, deadline):
         self.registry = root
         self.record = record
         self.settle_timeout = 0
-        super().__init__(_root(root, record), cli="/usr/bin/false")
+        try:
+            super().__init__(_root(root, record), cli="/usr/bin/false", upgrade=False)
+        except UnsupportedSchema:
+            raise Failure("unsupported") from None
+        self.review_wait = max(0, deadline - time.monotonic())
 
     def _no_owner(self, *args, **kwargs):
         raise Failure("unsupported")
@@ -415,41 +460,54 @@ class _ToolJournal(Host):
     def _lock(self, seconds=0):
         # A reviewed job may need to record its receipt behind a desktop
         # tick. Only retry lease acquisition, never the action under it.
-        until = time.monotonic() + max(seconds, 1, self.settle_timeout)
+        settling = bool(self.settle_timeout)
+        wait = min(100, max(seconds, self.settle_timeout)) if settling else self.review_wait
+        until = time.monotonic() + wait
         with ExitStack() as lease:
-            while True:
-                lease.enter_context(super()._lock(seconds=max(0, until-time.monotonic())))
-                try:
-                    with desktop._store(self.registry, False) as db:
-                        _check(db is not None and _records(db).get(self.record["id"]) == self.record, "stale")
-                        phase, _, placements = _verify(self, self.record)
-                        _check(phase == "active" and (not placements or _reservations(db, self, self.record)), "stale")
-                except Failure as err:
-                    if str(err) != "busy" or time.monotonic() >= until:
-                        raise
-                    lease.close()
-                    time.sleep(.05)
-                    continue
-                break
+            try:
+                while True:
+                    try:
+                        lease.enter_context(super()._lock(seconds=max(0, until-time.monotonic())))
+                        _tool_record(self.registry, self.record["id"], self)
+                        break
+                    except (Failure, BlockingIOError, sqlite3.OperationalError) as err:
+                        lease.close()
+                        _wait_for_tool_lock(err, until)
+            finally:
+                # Time spent computing the proposal, inside or outside the
+                # lease, never reduces the remaining lock wait.
+                if not settling:
+                    self.review_wait = max(0, until - time.monotonic())
             yield
 
 
 @contextmanager
-def local_tool(root, name, digest):
+def local_tool(root, name, digest, *, generation=None):
     """Bind a trusted, same-user SDK tool to an installed journal.
 
     This is not a request operation. The reviewed tool must bind its own
     proposed action to the returned generation and obtain separate consent.
+    Desktop companions pass the public generation seen in the active list.
+    Older terminal callers still bind their proposals to the private journal.
     Only the desktop drives ticks. The module receives ordinary notifications.
     """
     _check(isinstance(root, Path) and root.is_absolute() and root.resolve(strict=True) == root
            and desktop._package(name) and desktop._hex(digest, 64), "invalid")
-    with desktop._store(root, False) as db:
-        record = _records(db).get(name) if db is not None else None
-        _check(record and record["digest"] == digest and record["owner_generation"]
-               and sha256(record["program"]).hexdigest() == digest
-               and _manifest(record["program"].decode()) == (name, record["name"]), "stale")
-    with closing(_ToolJournal(root, record)) as host:
+    # Share one pre-approval budget across registry lookup, the initial
+    # lease and proposal reads. No consumer code runs in this loop.
+    deadline = time.monotonic() + 35
+    while True:
+        try:
+            record = _tool_record(root, name)
+            _check(record["digest"] == digest and record["owner_generation"]
+                   and (generation is None or generation == _display_generation(record, "active"))
+                   and sha256(record["program"]).hexdigest() == digest
+                   and _manifest(record["program"].decode()) == (name, record["name"]), "stale")
+            host = _ToolJournal(root, record, deadline)
+            break
+        except (Failure, BlockingIOError, sqlite3.OperationalError) as err:
+            _wait_for_tool_lock(err, deadline)
+    with closing(host):
         with host._lock():
             host._require()
         yield host
@@ -473,6 +531,44 @@ def _tick(host, root, row):
         return {"idle": step.get("idle") is True}
     finally:
         os.close(fd)
+
+
+def _remove_session(root, cli, db, row, phase):
+    # The caller holds the registry lock and has checked the exact public
+    # generation. The native child locks its reservation before entering the
+    # tool. Keep that inode locked until its name and the registration are
+    # gone so a delayed child must fail its own identity check.
+    pin = _display_generation(row, "active")
+    key = sha256(row["id"].encode()).hexdigest()
+    receipt = root / f"local-action-{key}.json"
+    with ExitStack() as locks:
+        try:
+            info = receipt.lstat()
+        except FileNotFoundError:
+            info = None
+        if info is not None:
+            desktop._private(info, stat.S_ISREG)
+            fd = os.open(receipt, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+            locks.callback(os.close, fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Failure("busy") from None
+            held = os.fstat(fd)
+            desktop._private(held, stat.S_ISREG)
+            _check(held.st_size <= 16384, "store")
+            _check(os.path.samestat(info, held) and os.path.samestat(receipt.lstat(), held), "stale")
+        if phase == "ended":
+            with closing(Host(_root(root, row), cli=cli)) as host:
+                host.remove()
+        if info is not None:
+            _check(os.path.samestat(receipt.lstat(), info), "stale")
+            receipt.unlink()
+        (root / f"local-tool-{pin}.json").unlink(missing_ok=True)
+        with db:
+            if "/" in (row["owner_generation"] or "") and _progress(db, row):
+                db.execute("DELETE FROM session_reservations WHERE installation=?", (row["installation"],))
+            db.execute("DELETE FROM session_packages WHERE installation=?", (row["installation"],))
 
 
 def dispatch(root, req, *, cli):
@@ -549,13 +645,7 @@ def dispatch(root, req, *, cli):
                 _check(phase == "ready" and req["digest"] == row["digest"], "stale")
             elif op == "remove":
                 _check(phase in ("ready", "ended"), "stale")
-                if phase == "ended":
-                    with closing(Host(_root(root, row), cli=cli)) as host:
-                        host.remove()
-                with db:
-                    if "/" in (row["owner_generation"] or "") and _progress(db, row):
-                        db.execute("DELETE FROM session_reservations WHERE installation=?", (row["installation"],))
-                    db.execute("DELETE FROM session_packages WHERE installation=?", (row["installation"],))
+                _remove_session(root, cli, db, row, phase)
             elif op == "disable":
                 _check(phase in ("active", "enrolling", "expired", "closing"), "stale")
                 if "/" in row["owner_generation"]:

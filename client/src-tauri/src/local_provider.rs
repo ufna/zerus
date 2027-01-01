@@ -66,6 +66,7 @@ mod supported {
     const PYTHON: &str = "/usr/bin/python3";
 
     mod sessions;
+    mod tools;
 
     fn directory(app: &AppHandle) -> PathBuf {
         crate::data_dir(app).join("local-providers-v1")
@@ -376,6 +377,9 @@ mod supported {
     }
 
     pub(super) async fn manage(app: AppHandle, mut request: Value) -> Result<Value> {
+        if request["op"] == "tool" {
+            return tools::manage(app, request).await;
+        }
         let op = validate(&request)?.to_owned();
         let _dialog = match op.as_str() {
             "add" | "enable" | "remove" => Some(DIALOG.try_acquire().map_err(|_| "busy")?),

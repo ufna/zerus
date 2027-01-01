@@ -29,7 +29,7 @@ function id(value: unknown): value is string {
 // Allow astral characters. Reject lone surrogates, including escaped ones from JSON.
 const hidden = /[\p{Cs}\u061C\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/u;
 
-function text(value: unknown, limit: number): value is string {
+export function validLine(value: unknown, limit: number): value is string {
   return typeof value === "string" && value.length <= limit * 2 &&
     !/\p{Cc}/u.test(value) && !hidden.test(value) && [...value].length <= limit;
 }
@@ -45,7 +45,7 @@ export function validDocument(value: unknown, limit: number): value is string {
 
 export const inputLimit = 96;
 export function validInput(value: unknown, edit?: InputEdit): value is string {
-  return text(value, edit?.max ?? inputLimit) && value.length > 0 &&
+  return validLine(value, edit?.max ?? inputLimit) && value.length > 0 &&
     !/^\p{White_Space}|\p{White_Space}$/u.test(value) && (!edit || !/(?! )[\p{C}\p{Z}]/u.test(value));
 }
 
@@ -115,7 +115,7 @@ export function validView(value: unknown, surface: "page" | "tab" = "page"): val
       !validInput(value.title) || !Array.isArray(value.rows) || value.rows.length > 12 ||
       !Array.isArray(value.actions) || value.actions.length > 8) return false;
   for (const row of value.rows) {
-    if (!exact(row, "label", "value") || !validInput(row.label) || !text(row.value, 256)) return false;
+    if (!exact(row, "label", "value") || !validInput(row.label) || !validLine(row.value, 256)) return false;
   }
   const ids = new Set<string>();
   const inputs = new Set<string>();

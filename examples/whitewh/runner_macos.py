@@ -183,7 +183,7 @@ def _resident(pid):
     return info[1] if count == ctypes.sizeof(info) else None
 
 
-def _run(command, source, env, step, out, err, end):
+def _run(command, source, env, step, out, err, end, owner):
     """Bound both pipes and elapsed time, sample RSS and check Darwin's peak bytes at exit."""
     import resource
 
@@ -193,19 +193,19 @@ def _run(command, source, env, step, out, err, end):
                              (resource.RLIMIT_FSIZE, sandbox.MAX_ARTIFACT), (resource.RLIMIT_CPU, step["seconds"] + 1)):
             resource.setrlimit(limit, (value, value))
 
-    if time.monotonic() >= end:
+    if time.monotonic() >= end or os.getppid() != owner:
         raise TimeoutError
     memory = step["memoryMiB"] << 20
     missing_since = None
     with subprocess.Popen(command, cwd=source, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, start_new_session=True, preexec_fn=limits) as child:
+                          stderr=subprocess.PIPE, preexec_fn=limits) as child:
         try:
             with selectors.DefaultSelector() as streams:
                 streams.register(child.stdout, selectors.EVENT_READ, out)
                 streams.register(child.stderr, selectors.EVENT_READ, err)
                 while streams.get_map() or child.returncode is None:
                     remaining = end - time.monotonic()
-                    if remaining <= 0:
+                    if remaining <= 0 or os.getppid() != owner:
                         raise TimeoutError
                     if child.returncode is None:
                         resident = _resident(child.pid)
@@ -239,6 +239,46 @@ def _run(command, source, env, step, out, err, end):
                 child.kill()
 
 
+def _monitor():
+    """Own and reap the sandbox process even if the invoking operator exits abruptly."""
+    if sys.platform != "darwin":
+        raise ReviewError("unsupported_host")
+    owner, platform, source, step, artifact, probe, remaining, until = json.loads(sys.stdin.buffer.read(262145))
+    # The operator and this interpreter can have different monotonic origins.
+    # Charge startup against the budget and never extend it on a wall clock change.
+    end = time.monotonic() + min(remaining, until - time.time(), step["seconds"])
+    if source is not None:
+        source = Path(source)
+    if artifact is not None:
+        artifact = Path(artifact)
+    try:
+        with tempfile.TemporaryDirectory(prefix="whitewh-step-", dir="/private/tmp") as tmp:
+            root = Path(tmp)
+            scratch = root / "tmp"
+            scratch.mkdir()
+            if probe:
+                source = root / "src"
+                source.mkdir()
+                (source / "input").write_bytes(b"fixture")
+                (root / "private").write_bytes(b"hidden")
+            env = dict(PATH="/usr/bin:/bin", HOME=str(root / "home"), TMPDIR=str(scratch), LC_ALL="C",
+                       TZ="UTC", SOURCE_DATE_EPOCH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+            out, err = bytearray(), bytearray()
+            for argv, output in _commands(platform, step, scratch, artifact):
+                command = _command(platform, argv, source, scratch, artifact, output)
+                code, overflow, exhausted = _run(command, source, env, step, out, err, end, owner)
+                if code or overflow or exhausted:
+                    break
+            row, data = sandbox.outcome(step, out, err, overflow, code, scratch)
+            if exhausted:
+                # The process can exit before the sampler detects a short
+                # peak. Preserve its actual exit while failing the step.
+                row["state"], data = "crashed", b""
+    except TimeoutError:
+        row, data = dict(state="timeout"), b""
+    sys.stdout.buffer.write(json.dumps(row).encode() + b"\n" + data)
+
+
 def execute(platform, source=None, step=None, artifact=None, *, deadline=None, check=False):
     if sys.platform != "darwin" or platform["missing"]:
         raise ReviewError("sandbox_unavailable")
@@ -260,36 +300,33 @@ def execute(platform, source=None, step=None, artifact=None, *, deadline=None, c
     if deadline is not None:
         end = min(end, deadline)
     try:
-        with tempfile.TemporaryDirectory(prefix="whitewh-step-", dir="/private/tmp") as tmp:
-            root = Path(tmp)
-            scratch = root / "tmp"
-            scratch.mkdir()
-            if probe:
-                source = root / "src"
-                source.mkdir()
-                (source / "input").write_bytes(b"fixture")
-                (root / "private").write_bytes(b"hidden")
-            env = dict(PATH="/usr/bin:/bin", HOME=str(root / "home"), TMPDIR=str(scratch), LC_ALL="C",
-                       TZ="UTC", SOURCE_DATE_EPOCH="1", PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
-            out, err = bytearray(), bytearray()
-            for argv, output in _commands(platform, step, scratch, artifact):
-                command = _command(platform, argv, source, scratch, artifact, output)
-                code, overflow, exhausted = _run(command, source, env, step, out, err, end)
-                if code or overflow or exhausted:
-                    break
-            row, data = sandbox.outcome(step, out, err, overflow, code, scratch)
-            if exhausted:
-                # The process can exit before the sampler detects a short
-                # peak. Preserve its actual exit while failing the step.
-                row["state"], data = "crashed", b""
-            if probe:
-                if row["state"] != "passed" or data != b"ready":
-                    raise ReviewError("sandbox_unavailable")
-                return
-    except TimeoutError:
+        # sandbox-exec denies fork. The only possible project process is
+        # the monitor's own child. Keep both in a private session outside
+        # the desktop helper group so its teardown cannot remove the timer.
+        python = Path(sys.base_prefix) / "Resources/Python.app/Contents/MacOS/Python"
+        if str(python) != platform["tools"]["python"][0]:
+            raise ReviewError("apple_python_required")
+        command = [str(python), "-ISB", "-c",
+                   "import sys; sys.path.insert(0,sys.argv[1]); import runner_macos; runner_macos._monitor()",
+                   str(Path(__file__).resolve().parent)]
+        remaining = end - time.monotonic()
+        request = [os.getpid(), platform, source and str(source), step, artifact and str(artifact),
+                   probe, remaining, time.time() + remaining]
+        payload = json.dumps(request, ensure_ascii=False, allow_nan=False).encode()
+        if len(payload) > 262144:
+            raise ReviewError("invalid_macos_inputs")
+        with subprocess.Popen(command, cwd="/usr/bin", env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              start_new_session=True) as monitor:
+            reply, _ = monitor.communicate(payload)
+        header, separator, data = reply.partition(b"\n")
+        if monitor.returncode or not separator or len(header) > 1024 or len(data) > sandbox.MAX_ARTIFACT:
+            raise ReviewError("sandbox_unavailable")
+        row = json.loads(header)
         if probe:
-            raise ReviewError("sandbox_unavailable") from None
-        row, data = dict(state="timeout"), b""
+            if row["state"] != "passed" or data != b"ready":
+                raise ReviewError("sandbox_unavailable")
+            return
     except (OSError, ValueError, subprocess.SubprocessError):
         raise ReviewError("sandbox_unavailable") from None
     row["durationMs"] = int(1000 * (time.monotonic() - started))

@@ -39,6 +39,9 @@ class SourceKit(unittest.TestCase):
         self.assertIn("examples/whitewh/console.py", files)
         self.assertIn("scripts/extensions/provider_lab/session_desktop.py", files)
         self.assertIn("new-team.html", files)
+        for name in ("tool.json", "tool.py"):
+            self.assertEqual(files[name], (ROOT / "examples/whitewh" / name).read_bytes())
+        self.assertIn("examples/whitewh/test_tool.py", files)
 
 
 if __name__ == "__main__":

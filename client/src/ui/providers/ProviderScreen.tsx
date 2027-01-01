@@ -10,6 +10,7 @@ import { pageHidden } from "../../store/visibility";
 import { Icon } from "../lib/icons";
 import { ConsoleHeader } from "./ProviderConsole";
 import { ProviderSurface } from "./ProviderSurface";
+import { ProviderTools } from "./ProviderTools";
 import { validProviderId, type Binding } from "./provider";
 
 function Providers(props: { session?: string }) {
@@ -116,6 +117,8 @@ function Providers(props: { session?: string }) {
       <Show when={target()} keyed>{item =>
         <ProviderSurface binding={item.binding} current={() => target() === item} pageChannel={item.console?.channel}
           follow={item.installation?.session || item.console ? () => !pageHidden() : undefined}
+          hostControls={refresh => item.binding.surface === "page" && item.installation?.session &&
+            <ProviderTools installation={item.installation} current={() => target() === item} refresh={refresh} />}
           tr={tr} refreshIcon={<Icon name="refresh-cw" size={14} />} />
       }</Show>
     </div>

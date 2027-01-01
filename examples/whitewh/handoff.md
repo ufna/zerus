@@ -70,8 +70,13 @@ on each owner before using more than eight there. Use a host supporting
 creates a new private installation file.
 
 For measured checks, [attach the matching kit](examples/whitewh/console.md#use-tools-with-an-installed-team)
-**before approving the phase**. Verify the SHA-256 of the file you
-installed. Review each proposed check and Git update separately.
+**before approving the phase**. In the active team's **Companion tools**,
+choose **Connect kit…** and select **SHA256SUMS** in this folder.
+Verify both versions before trusting the kit to run with your computer
+account permissions. Once the team is initialized, choose
+**Attach tools → Review action…** and confirm the installation. Use
+**Recover attachment** if that step is interrupted. Review each proposed
+check and Git update separately.
 If a result is missing, [check its status](examples/whitewh/console.md#recover-a-tool-result)
 on that same installation. Never repeat an uncertain Git update.
 
@@ -132,6 +137,7 @@ For complete coverage, use the same kit for the remaining checks.
   ```sh
   ZERUS_TEST_MACOS_BUILD=1 /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_runner_macos.py -v
   ZERUS_TEST_MACOS_BUILD=1 /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_installed_tools.py -v
+  ZERUS_TEST_MACOS_BUILD=1 /usr/bin/python3 -B -m unittest discover -s examples/whitewh -p test_tool.py -v
   ```
 
 * The [SSH round trip](examples/whitewh/sync.md#disposable-checks) sends

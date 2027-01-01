@@ -3,6 +3,7 @@ from contextlib import closing, ExitStack
 from pathlib import Path
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -125,6 +126,12 @@ class Installed(unittest.TestCase):
             self.fail()
         active = self.configure(row, self.plan)
         before = self.calls.copy()
+        for pin in (row["generation"], "", "a" * 32):
+            with self.assertRaisesRegex(manager.Failure, "stale"), manager.local_tool(
+                    self.root, row["id"], row["digest"], generation=pin):
+                self.fail()
+        with manager.local_tool(self.root, row["id"], row["digest"], generation=active["generation"]) as companion:
+            self.assertEqual(companion.record["id"], row["id"])
         with self.assertRaises(manager.Failure), attach("c"*64):
             self.fail()
         with attach() as tool:
@@ -142,16 +149,191 @@ class Installed(unittest.TestCase):
         with self.assertRaises(manager.Failure), attach():
             self.fail()
 
-    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
-    def test_local_tool_verifies_a_foundry_build_without_contacting_owners(self):
+    def test_local_tool_reads_compatible_schemas_without_registry_writes(self):
+        active = self.configure(self.add(), self.plan)
+        registry = self.root / "registry.db"
+
+        def attach():
+            return manager.local_tool(self.root, active["id"], active["digest"], generation=active["generation"])
+
+        def check_read_only():
+            before = registry.read_bytes()
+            with manager.desktop._store(self.root, False, read_only=True) as db:
+                self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+                with self.assertRaises(manager.sqlite3.OperationalError):
+                    db.execute("DELETE FROM session_packages WHERE 0")
+            with patch.object(manager, "_upgrade_registry", side_effect=AssertionError("kit migration")), \
+                    attach() as host, host._lock():
+                self.assertEqual(host.record["digest"], active["digest"])
+            self.assertEqual(registry.read_bytes(), before)
+
+        check_read_only()
+        with manager.desktop._store(self.root, False) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ALTER TABLE session_packages RENAME TO fresh")
+            db.execute(manager._table(65536, 4))
+            db.execute("INSERT INTO session_packages SELECT * FROM fresh")
+            db.execute("DROP TABLE fresh")
+        check_read_only()
+        with manager.desktop._store(self.root, False) as db, db:
+            db.execute("ALTER TABLE session_packages ADD COLUMN future TEXT")
+        before = registry.read_bytes()
+        with self.assertRaisesRegex(manager.Failure, "unsupported"), attach():
+            self.fail()
+        self.assertEqual(registry.read_bytes(), before)
+
+    def test_local_tool_refuses_an_unknown_registry_version(self):
+        active = self.configure(self.add(), self.plan)
+        registry = self.root / "registry.db"
+        with manager.desktop._store(self.root, False) as db, db:
+            db.execute("PRAGMA user_version=2")
+        before = registry.read_bytes()
+        with self.assertRaisesRegex(manager.Failure, "unsupported"), \
+                manager.local_tool(self.root, active["id"], active["digest"]):
+            self.fail()
+        self.assertEqual(registry.read_bytes(), before)
+
+    def test_local_tool_never_repairs_or_upgrades_the_operator_journal(self):
+        active = self.configure(self.add(), self.plan)
+        path = self.path(active["id"])
+        journal = path / "operator.db"
+
+        def refused():
+            before = journal.read_bytes()
+            with self.assertRaisesRegex(manager.Failure, "unsupported"), \
+                    manager.local_tool(self.root, active["id"], active["digest"]):
+                self.fail()
+            self.assertEqual(journal.read_bytes(), before)
+
+        with closing(manager.Host(path, cli="/unused")) as host, host.db:
+            host.db.execute("ALTER TABLE owners DROP COLUMN pinned")
+            host.db.execute("ALTER TABLE effects DROP COLUMN result_text")
+        refused()
+        # A normal desktop open still upgrades the earlier journal.
+        with closing(manager.Host(path, cli="/unused")) as host, host.db:
+            host.db.execute("SELECT pinned FROM owners")
+            host.db.execute("SELECT result_text FROM effects")
+            host.db.execute("DROP TABLE control")
+        refused()
+        with closing(manager.Host(path, cli="/unused")) as host, host.db:
+            host.db.execute("ALTER TABLE effects ADD COLUMN future TEXT")
+        refused()
+
+    def test_local_tool_waits_only_for_admission_under_one_review_budget(self):
+        active = self.configure(self.add(), self.plan)
+        before = self.calls.copy()
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if now >= release:
+                locks.close()
+
+        # Hold real directory locks but advance a test clock for each wait.
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as owner, ExitStack() as locks, \
+                patch.object(manager.time, "monotonic", lambda: now), patch.object(manager.time, "sleep", sleep):
+            release = 12
+            locks.enter_context(manager.desktop._store(self.root, False))
+            with manager.local_tool(self.root, active["id"], active["digest"]) as host:
+                self.assertGreaterEqual(now, 12)
+                release = 30
+                locks.enter_context(owner._lock())
+                with host._lock(seconds=1):
+                    self.assertGreaterEqual(now, 30)
+                    now += 60  # Computing a plan under the lease costs no wait budget.
+                release = 170
+                locks.enter_context(owner._lock())
+                with self.assertRaisesRegex(manager.Failure, "busy"), host._lock():
+                    self.fail()
+                self.assertAlmostEqual(now, 95, delta=.06)
+                host.settle_timeout = 100
+                actions = []
+                with self.assertRaisesRegex(manager.Failure, "busy"), host._lock():
+                    actions.append(now)
+                    raise manager.Failure("busy")
+                self.assertEqual(actions, [now])
+                self.assertAlmostEqual(now, 170, delta=.06)
+        self.assertEqual(self.calls, before)
+
+    def test_explicit_remove_forgets_exact_tool_and_action_before_id_reuse(self):
+        active = self.configure(self.add(), self.plan)
+        key = manager.sha256(active["id"].encode()).hexdigest()
+        receipt = self.root / f"local-action-{key}.json"
+        binding = self.root / f"local-tool-{active['generation']}.json"
+        other = self.root / ("local-action-" + "0"*64 + ".json")
+        source = self.root.parent / "SHA256SUMS"
+        for path in (receipt, binding, other, source):
+            path.write_text("keep")
+            path.chmod(0o600)
+        with self.assertRaisesRegex(manager.Failure, "stale"):
+            self.change(active, "remove")
+        stopped, = self.change(active, "disable")
+        self.assertTrue(receipt.is_file() and binding.is_file())
+        with receipt.open("rb") as running:
+            manager.fcntl.flock(running, manager.fcntl.LOCK_EX | manager.fcntl.LOCK_NB)
+            with self.assertRaisesRegex(manager.Failure, "busy"):
+                self.change(stopped, "remove")
+            with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+                self.assertEqual(host._status(), "revoked")
+            self.assertTrue(receipt.is_file() and binding.is_file())
+        # A child which opened the receipt but has not locked it yet must
+        # find that its reservation is no longer current after removal.
+        remove = manager.Host.remove
+        with receipt.open("rb") as delayed:
+            def while_removing(host):
+                with self.assertRaises(BlockingIOError):
+                    manager.fcntl.flock(delayed, manager.fcntl.LOCK_EX | manager.fcntl.LOCK_NB)
+                remove(host)
+
+            with patch.object(manager.Host, "remove", while_removing):
+                self.assertEqual(self.change(stopped, "remove"), [])
+            manager.fcntl.flock(delayed, manager.fcntl.LOCK_EX | manager.fcntl.LOCK_NB)
+            self.assertEqual(os.fstat(delayed.fileno()).st_nlink, 0)
+        self.assertFalse(receipt.exists())
+        self.assertFalse(binding.exists())
+        self.assertEqual((other.read_text(), source.read_text()), ("keep", "keep"))
+        successor = self.configure(self.add(), self.plan)
+        successor_binding = self.root / f"local-tool-{successor['generation']}.json"
+        self.assertNotEqual(binding, successor_binding)
+        successor_binding.write_text("new")
+        receipt.write_text("new")
+        self.change(successor, "disable")
+        with self.assertRaisesRegex(manager.Failure, "stale"):
+            self.change(stopped, "remove")
+        self.assertEqual((successor_binding.read_text(), receipt.read_text()), ("new", "new"))
+
+    def test_remove_preserves_an_unsafe_tool_receipt_for_review(self):
+        active = self.configure(self.add(), self.plan)
+        stopped, = self.change(active, "disable")
+        key = manager.sha256(active["id"].encode()).hexdigest()
+        receipt = self.root / f"local-action-{key}.json"
+        other = self.root.parent / "other"
+        other.write_text("keep")
+        receipt.symlink_to(other)
+        with self.assertRaisesRegex(manager.Failure, "store"):
+            self.change(stopped, "remove")
+        self.assertTrue(receipt.is_symlink())
+        receipt.unlink()
+        receipt.write_text("keep")
+        receipt.chmod(0o644)
+        with self.assertRaisesRegex(manager.Failure, "store"):
+            self.change(stopped, "remove")
+        self.assertEqual((other.read_text(), receipt.read_text()), ("keep", "keep"))
+
+    def _foundry_with_pending_build(self):
         example = WORKROOM.parents[1] / "foundry"
         with patch.object(sys, "path", [str(example), *sys.path]):
             from test_foundry import Operator
 
-        # The source example needs only a desktop manifest. Use its scripted
-        # workers for the batch, leaving the real gate and checkpoint intact.
-        source = ('# zerus-provider: {"id":"example.foundry","name":"Foundry","api":"provider.session/1","targets":"2"}\n'
-                  + (example / "foundry.py").read_text())
+        # Install the exported example. Only its workers are scripted.
+        kit = self.root.parent / "kit"
+        subprocess.run(["/usr/bin/python3", "-ISB", example / "export_kit.py", kit],
+                       check=True, capture_output=True, timeout=10, cwd="/usr/bin", env={})
+        sums = "".join(f"{manager.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(kit).as_posix()}\n"
+                       for path in sorted(kit.rglob("*")) if path.is_file() and path.name != "SHA256SUMS")
+        self.assertEqual((kit / "SHA256SUMS").read_bytes(), sums.encode())
+        source = (kit / "foundry.py").read_text()
         ready, = self.request("add", source=source)["providers"]
         active, = self.change(ready, "enable")
         name, digest = active["id"], active["digest"]
@@ -160,38 +342,247 @@ class Installed(unittest.TestCase):
         def view():
             return self.request("display", request=dict(page, op="view"))
 
+        def companion(operation="status", values=None, **changes):
+            body = dict(version=1, registry=str(self.root), provider=name, generation=active["generation"],
+                        digest=digest, operation=operation, values=values or {}, expect=None)
+            env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL="en_US.UTF-8", TMPDIR=str(kit))
+            result = subprocess.run(["/usr/bin/python3", "-ISB", kit / "tool.py"], cwd="/usr/bin", env=env,
+                                    input=manager._bytes(dict(body, **changes)), capture_output=True,
+                                    check=True, timeout=15)
+            self.assertEqual(result.stderr, b"")
+            self.assertLessEqual(len(result.stdout), 8192)
+            return json.loads(result.stdout)
+
         for action in (dict(id="edit", value="1 7"), dict(id="begin")):
             command = dict(page, op="command", token=view()["token"], **action)
             self.assertEqual(self.request("display", request=command), {"status": "applied"})
         with closing(manager.Host(self.path(name), cli="/unused")) as host:
             host.desktop_limits = True
-            with host._lock(), host._worker() as worker, patch.object(host, "connect", return_value=Operator()):
+            targets = list(host.targets)
+            self.assertEqual(len(targets), 5)
+            operator = Operator(targets)
+            with host._lock(), host._worker() as worker, patch.object(host, "connect", return_value=operator):
                 for _ in range(80):
                     gate = worker.step(host, [], native=True)
                     if gate["status"] == "build":
                         break
                 self.assertEqual((gate["status"], gate["completed"]), ("build", 15))
+                self.assertEqual(operator.started, targets[:4])
+        return ready, active, kit, gate, operator, view, companion
 
-        request = uuid.uuid4().hex
-        evidence = manager.sha256(b"verified synthetic build").hexdigest()
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_local_tool_verifies_a_foundry_build_without_contacting_owners(self):
+        ready, active, kit, gate, operator, view, companion = self._foundry_with_pending_build()
+        name, digest, targets = active["id"], active["digest"], operator.targets
+        document = self.root.parent / "build.txt"
+        document.write_bytes(b"verified synthetic build")
+        evidence = manager.sha256(document.read_bytes()).hexdigest()
         value = gate["ticket"] + " " + evidence
+        fields = {"evidence": str(document)}
+        self.assertIn("Accepted 15 of 30 jobs", companion()["message"])
+        self.assertEqual(companion(generation=ready["generation"])["status"], "refused")
+        self.assertEqual(companion(provider="example.workroom")["status"], "refused")
+        alias = document.with_suffix(".link")
+        alias.symlink_to(document)
+        self.assertEqual(companion("attest", {"evidence": str(alias)})["status"], "refused")
+        journal = self.path(name) / "operator.db"
+        before = journal.read_bytes()
+        proposed = companion("attest", fields)
+        self.assertEqual(journal.read_bytes(), before)
+        self.assertEqual(proposed["status"], "review")
+        self.assertIs(proposed["unapplied"], True)
+        self.assertNotIn("lookupOnly", proposed)
+        self.assertIn(dict(label="Evidence SHA-256", value=evidence), proposed["review"])
+        self.assertNotIn(gate["ticket"], json.dumps(proposed))
+        pin = proposed["scopeSha256"]
+        document.write_bytes(b"changed")
+        self.assertEqual(companion("attest", fields, expect=pin)["status"], "refused")
+        document.write_bytes(b"verified synthetic build")
+        self.assertEqual(companion("attest", fields, expect="0"*64)["status"], "refused")
+        # An admission timeout can be treated as a refusal only if the
+        # exact request left no evidence. Exercise a separate proposal.
+        previous = document.with_name("previous.txt")
+        previous.write_bytes(document.read_bytes())
+        prior = dict(evidence=str(previous))
+        old = companion("attest", prior)["scopeSha256"]
+        with patch.dict(sys.modules):
+            exported = runpy.run_path(str(kit / "tool.py"))
+        sdk = exported["session_desktop"]
+        application = dict(version=1, registry=str(self.root), provider=name, generation=active["generation"],
+                           digest=digest, operation="attest", values=prior, expect=old)
+
+        def busy(response):
+            with patch.object(sdk._ToolJournal, "notify", side_effect=response) as send:
+                reply = exported["handle"](application)
+            send.assert_called_once()
+            return reply["status"]
+
+        self.assertEqual(busy(sdk.Failure("busy")), "refused")
         with self.assertRaisesRegex(manager.Failure, "stale"), manager.local_tool(self.root, name, "0"*64):
             self.fail()
         with patch.object(manager._ToolJournal, "_run", side_effect=AssertionError("owner call")) as owner, \
                 manager.local_tool(self.root, name, digest) as tool:
-            self.assertEqual(tool.notify(uuid.uuid4().hex, uuid.uuid4().hex + " " + evidence), {"status": "stale"})
+            def admitted(request, _):
+                tool.notify(request, uuid.uuid4().hex + " " + evidence)
+                raise sdk.Failure("busy")
+
+            self.assertEqual(busy(admitted), "unknown")
+            self.assertNotIn("unapplied", companion("attest", prior))
+            with tool.db:
+                tool.db.execute("DELETE FROM notifications WHERE request=?", (old[:32],))
+            self.assertNotIn("unapplied", companion("attest", prior))
+            with patch.object(sdk._ToolJournal, "notify") as duplicate:
+                self.assertEqual(exported["handle"](application)["status"], "unknown")
+            duplicate.assert_not_called()
+            self.assertIs(companion("attest", fields)["unapplied"], True)
             self.assertEqual(view()["view"]["rows"][0]["value"], "build  15/30")
-            self.assertEqual(tool.notify(request, value), {"status": "applied"})
+            self.assertEqual(companion("attest", fields, expect=pin)["status"], "done")
+            self.assertEqual(companion("attest", fields, expect=pin)["status"], "refused")
+            self.assertIn(evidence, companion()["message"])
+            request = pin[:32]
             self.assertEqual(tool.notify(request, value), {"status": "applied"})
             self.assertEqual(view()["view"]["rows"][0]["value"], "active  15/30")
+            with closing(manager.Host(self.path(name), cli="/unused")) as host:
+                host.desktop_limits = True
+                with host._lock(), host._worker() as worker, patch.object(host, "connect", return_value=operator):
+                    self.assertEqual(worker.step(host, [], native=True)["pending"], "start-worker-c")
+                    self.assertEqual(operator.started, targets)
             self.assertEqual(self.calls, ["authorize"])
             self.change(active, "disable")
+            self.assertEqual(companion()["status"], "refused")
             with self.assertRaises(manager.Failure):
                 tool.notify(request, value)
             owner.assert_not_called()
         with self.assertRaises(manager.Failure), manager.local_tool(self.root, name, digest):
             self.fail()
         self.assertEqual(self.calls, ["authorize", "revoke"])
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_foundry_recovers_only_the_original_interrupted_confirmation(self):
+        _, active, kit, gate, operator, _, companion = self._foundry_with_pending_build()
+        document = self.root.parent / "evidence"
+        evidence = b"reviewed build fixture"
+        digest = manager.sha256(evidence).hexdigest()
+        fields = {"evidence": str(document)}
+        calls = []
+
+        def execute(operation, pin, commit=False, lose_lookup=False):
+            # Interrupt the notification before or after a real guest
+            # commit. Also simulate losing the first outcome lookup.
+            with patch.dict(sys.modules):
+                tool = runpy.run_path(str(kit / "tool.py"))
+                worker = tool["channel"].Worker
+                invoke = worker.invoke
+
+                def interrupt(instance, host, method, event):
+                    calls.append((method, event["request"]))
+                    if operation == "attest":
+                        if commit:
+                            invoke(instance, host, method, event)
+                        raise TimeoutError("lost confirmation")
+                    reply = invoke(instance, host, method, event)
+                    if lose_lookup:
+                        raise TimeoutError("lost outcome")
+                    return reply
+
+                body = dict(version=1, registry=str(self.root), provider=active["id"],
+                            generation=active["generation"], digest=active["digest"], operation=operation,
+                            values=fields if operation == "attest" else {}, expect=pin)
+                with patch.object(worker, "invoke", interrupt):
+                    return tool["handle"](body)
+
+        self.assertEqual(companion("recover")["status"], "refused")
+        previous = None
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            host.desktop_limits = True
+            for commit in (False, True):
+                document.write_bytes(evidence)
+                approval = companion("attest", fields)
+                self.assertIs(approval["unapplied"], True)
+                self.assertNotIn("lookupOnly", approval)
+                pin = approval["scopeSha256"]
+                if previous:
+                    self.assertNotEqual(pin, previous)
+                    self.assertEqual(companion("attest", fields, expect=previous)["status"], "refused")
+                previous = pin
+                self.assertEqual(execute("attest", pin, commit)["status"], "unknown")
+                document.unlink()  # Recovery only needs the original saved evidence.
+                note, = host.db.execute("SELECT * FROM notifications WHERE status='unknown'")
+                guest = note["guest"]
+                self.assertEqual(note["request"], pin[:32])
+                self.assertEqual(calls, [("notify", guest)])
+                with self.assertRaisesRegex(ValueError, "unresolved input"):
+                    host.step()
+                proposal = companion("recover")
+                self.assertEqual(proposal["status"], "review")
+                self.assertNotIn("unapplied", proposal)
+                self.assertIs(proposal["lookupOnly"], True)
+                self.assertIn(dict(label="Evidence SHA-256", value=digest), proposal["review"])
+                for hidden in (gate["ticket"], note["request"], guest):
+                    self.assertNotIn(hidden, json.dumps(proposal))
+                scope = proposal["scopeSha256"]
+                with host.db:
+                    host.db.execute("UPDATE notifications SET guest=? WHERE request=?",
+                                    (uuid.uuid4().hex, note["request"]))
+                self.assertEqual(companion("recover", expect=scope)["status"], "refused")
+                with host.db:
+                    host.db.execute("UPDATE notifications SET guest=? WHERE request=?", (guest, note["request"]))
+                    host.db.execute("UPDATE foundry_confirmations SET evidence=? WHERE request=?",
+                                    ("0"*64, note["request"]))
+                self.assertEqual(companion("recover")["status"], "refused")
+                with host.db:
+                    host.db.execute("UPDATE foundry_confirmations SET evidence=? WHERE request=?",
+                                    (digest, note["request"]))
+                self.assertEqual(execute("recover", scope, lose_lookup=True)["status"], "unknown")
+                self.assertTrue(host.unsettled())
+                self.assertEqual(calls, [("notify", guest), ("outcome", guest)])
+                repeated = companion("recover")
+                self.assertEqual(repeated, proposal)
+                self.assertEqual(execute("recover", repeated["scopeSha256"])["status"], "done")
+                self.assertEqual(calls, [("notify", guest), ("outcome", guest), ("outcome", guest)])
+                calls.clear()
+                self.assertFalse(host.unsettled())
+                self.assertEqual(companion("recover", expect=scope)["status"], "refused")
+                with patch.object(host, "connect", return_value=operator):
+                    report = host.step()
+                if not commit:
+                    self.assertEqual(report["status"], "build")
+                    self.assertNotIn("evidence", report)
+                else:
+                    self.assertEqual((report["pending"], report["evidence"]), ("start-worker-c", digest))
+            outcomes = host.db.execute("SELECT status FROM notifications ORDER BY rowid").fetchall()
+            self.assertEqual([r[0] for r in outcomes], ["refused", "applied"])
+        self.assertEqual(self.calls, ["authorize"])
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_foundry_confirmation_stops_after_four_proven_refusals(self):
+        _, active, kit, _, _, _, companion = self._foundry_with_pending_build()
+        document = self.root.parent / "evidence"
+        document.write_bytes(b"reviewed build fixture")
+        fields = {"evidence": str(document)}
+        pins = set()
+        with patch.dict(sys.modules):
+            tool = runpy.run_path(str(kit / "tool.py"))
+            sdk = tool["session_desktop"]
+            for attempt in range(1, 5):
+                review = companion("attest", fields)
+                self.assertIn(dict(label="Confirmation attempt", value=f"{attempt} of 4"), review["review"])
+                pin = review["scopeSha256"]
+                self.assertNotIn(pin, pins)
+                pins.add(pin)
+                body = dict(version=1, registry=str(self.root), provider=active["id"],
+                            generation=active["generation"], digest=active["digest"], operation="attest",
+                            values=fields, expect=pin)
+                with patch.object(sdk._ToolJournal, "_worker", side_effect=TimeoutError):
+                    self.assertEqual(tool["handle"](body)["status"], "unknown")
+                self.assertEqual(companion("attest", fields)["status"], "refused")
+                recovery = companion("recover")
+                settled = companion("recover", expect=recovery["scopeSha256"])
+                self.assertEqual(settled["status"], "done")
+        exhausted = companion("attest", fields)
+        self.assertEqual(exhausted["status"], "refused")
+        self.assertIn("4 attempts", exhausted["message"])
+        self.assertEqual(settled["message"], exhausted["message"])
 
     def test_existing_kimi_keeps_the_native_conversation_on_remote_approval(self):
         ready = self.add()

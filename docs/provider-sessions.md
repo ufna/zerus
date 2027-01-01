@@ -470,9 +470,21 @@ or rolling back an installation. The page never receives operator credentials.
 
 ### Attach a reviewed local tool
 
-A trusted Linux companion can open
-`session_desktop.local_tool(registry, package_id, program_sha256)` as a
-context manager. This is same-user Python code with database access.
+On Linux and macOS, open the active provider page, select **Companion
+tools** and choose **Connect kit**. Select the unpacked kit's
+`SHA256SUMS`. Verify its digest against a trusted source before granting
+access. This is a separate decision for each installation and exact
+kit version. Opening the page and connecting only read the kit as data.
+Even previewing an action runs code with your account's file and network
+permissions. Disconnect before moving or replacing the kit. The desktop
+keeps scheduling the installation, including when no tool is connected.
+
+A trusted local companion can open
+`session_desktop.local_tool(registry, package_id, program_sha256, generation=generation)`
+as a context manager. Pass the public active generation from the
+[desktop protocol](provider-sdk.md#companion-tools). Reading an older or
+newer registry must never change its schema. Unsupported layouts refuse.
+This is same-user Python code with database access.
 Never pass that object to a module or the renderer. The registry must
 match an enabled installation. Each lease checks its record, generation,
 program and reservations. The desktop remains the sole scheduler. The
@@ -486,13 +498,30 @@ reservation. Allow enough time to save the receipt behind an active
 desktop tick. The Foundry and WhiteWh integration tests exercise separate
 protocols over this same attachment.
 
+**Last tool action** shows the latest approved action on the provider
+page and under **Settings** for the installation, including after expiry
+or disable. The desktop saves the operation, hashes and start time
+before launch. It records a bounded result when available. It never
+replays from this record. Check the original tool's journal when an
+outcome is unknown. A read-only status check leaves the record in place.
+A subsequent approved action replaces it. Removal clears both the
+connection and the last record. Disable closes scheduling immediately.
+It does not undo admitted work. An external process may finish without
+being able to deliver its result. Check the affected files and local
+refs before starting new work.
+
 An operator with independently verified evidence can call
 `host.notify(request, value)`. Persist a fresh random 32-character lowercase
 hex request and the exact printable payload (1 to 1,024 UTF-8 bytes)
 before admission. The operator gives the module a separate random request
 ID. The host checks neither the meaning nor the truth of the payload.
 There is no notification call on the worker or display ports. On a lost
-reply repeat the exact operator call. It looks up the outcome without
+reply, read the original admission and call
+`host.notify(request, value, lookup_guest=recorded_guest_id)` from the
+trusted operator. Pin all three values in the recovery review. This
+form requires the exact recorded generation, request, input digest and
+guest ID inside the transaction. It refuses a missing or changed row,
+including one removed after review. It looks up the outcome without
 delivering input again. Keep the original program until unknown outcomes
 are resolved. An explicit `refused` is terminal. A subsequent decision
 needs a new request. An installation accepts at most 10,000 notifications.

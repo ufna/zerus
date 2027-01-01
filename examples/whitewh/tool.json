@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "label": "WhiteWh Teams",
+  "actions": [
+    {
+      "id": "attach",
+      "label": "Attach tools",
+      "description": "Enable measured stages on this team before approving a phase. Each build, command and local Git update needs a separate review.",
+      "fields": []
+    },
+    {
+      "id": "recover-attach",
+      "label": "Recover attachment",
+      "description": "Look up the original Attach tools request after an interruption. This never sends a new request.",
+      "fields": []
+    },
+    {
+      "id": "build",
+      "label": "Run Build",
+      "description": "Measure the current Build attempt from a committed Git snapshot. Read the recipe before approving. Leave the commit blank to use HEAD.",
+      "fields": [
+        {"id": "repo", "label": "Git checkout", "kind": "folder", "optional": false},
+        {"id": "head", "label": "Full commit ID", "kind": "text", "optional": true},
+        {"id": "recipe", "label": "Build recipe", "kind": "file", "optional": false},
+        {"id": "recheck", "label": "Recheck quarantined suites with zero retries", "kind": "toggle", "optional": false}
+      ]
+    },
+    {
+      "id": "command",
+      "label": "Run Command",
+      "description": "Check a committed Python script for the current Command attempt. Read the script and policy before approving. Leave the commit blank to use HEAD.",
+      "fields": [
+        {"id": "repo", "label": "Git checkout", "kind": "folder", "optional": false},
+        {"id": "head", "label": "Full commit ID", "kind": "text", "optional": true},
+        {"id": "policy", "label": "Exit code policy", "kind": "file", "optional": false}
+      ]
+    },
+    {
+      "id": "land",
+      "label": "Update local branch",
+      "description": "Land the measured commit on an existing local branch. Leave the commit blank to use HEAD. Select a policy to check the script before the update. Nothing is pushed.",
+      "fields": [
+        {"id": "repo", "label": "Git checkout", "kind": "folder", "optional": false},
+        {"id": "head", "label": "Full commit ID", "kind": "text", "optional": true},
+        {"id": "branch", "label": "Local branch, e.g. refs/heads/integration", "kind": "text", "optional": false},
+        {"id": "policy", "label": "Pre-update check policy", "kind": "file", "optional": true}
+      ]
+    },
+    {
+      "id": "status",
+      "label": "Check status",
+      "description": "Read the recorded outcome for one stage, task and attempt. Check here first after an interruption.",
+      "fields": [
+        {"id": "stage", "label": "Stage", "kind": "choice", "optional": false, "choices": ["build", "command", "land"]},
+        {"id": "task", "label": "Task number (1–64)", "kind": "text", "optional": false},
+        {"id": "attempt", "label": "Attempt number (1–10)", "kind": "text", "optional": false}
+      ]
+    },
+    {
+      "id": "recover",
+      "label": "Recover result",
+      "description": "Look up a notification or deliver the saved result for this attempt. Recovery never repeats a build, script or Git write.",
+      "fields": [
+        {"id": "stage", "label": "Stage", "kind": "choice", "optional": false, "choices": ["build", "command", "land"]},
+        {"id": "task", "label": "Task number (1–64)", "kind": "text", "optional": false},
+        {"id": "attempt", "label": "Attempt number (1–10)", "kind": "text", "optional": false}
+      ]
+    },
+    {
+      "id": "cancel",
+      "label": "Cancel Land",
+      "description": "Return a pending Land attempt for correction without changing Git. A confirmed or uncertain update cannot be cancelled.",
+      "fields": [
+        {"id": "task", "label": "Task number (1–64)", "kind": "text", "optional": false},
+        {"id": "attempt", "label": "Attempt number (1–10)", "kind": "text", "optional": false}
+      ]
+    }
+  ]
+}

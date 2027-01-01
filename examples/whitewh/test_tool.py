@@ -1,0 +1,528 @@
+"""Desktop companion protocol with a real installation, runner and local Git."""
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import configure
+import control
+import integration
+import runner
+import test_installed_tools as installed
+import test_new_team
+
+HERE = Path(__file__).resolve().parent
+ENTRY = HERE / "tool.py" if (HERE / "tool.py").exists() else HERE.parents[1] / "tool.py"
+sys.path.insert(0, str(ENTRY.parent))
+try:
+    import tool
+finally:
+    sys.path.pop(0)
+
+
+def invoke(request):
+    raw = request if type(request) is bytes else json.dumps(request).encode()
+    env = dict(PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tempfile.gettempdir())
+    run = subprocess.run(["/usr/bin/python3", "-ISB", ENTRY], cwd="/usr/bin", env=env, input=raw,
+                         capture_output=True, check=True, timeout=60)
+    if run.stderr:
+        raise AssertionError("Unexpected diagnostics")
+    return json.loads(run.stdout)
+
+
+def previous(program):
+    # Reconstruct the prior release's three help strings. Verify the whole
+    # program against the actual historical pin without a Git checkout.
+    return (program.replace(b"Command requires a reviewed tool. Run console.py installed attach on Linux or macOS.",
+                            b"Command requires a reviewed Linux source operator. Attach the kit with console.py installed attach.")
+            .replace(b"Build and Land require the matching kit on Linux or macOS.",
+                     b"Build and Land require the Linux source operator.")
+            .replace(b"script and exit codes in the attached kit.", b"script and exit codes in the Linux kit."))
+
+
+@unittest.skipUnless(sys.platform in ("linux", "darwin"), "Local session providers")
+class Protocol(unittest.TestCase):
+    def test_isolated_entrypoint_refuses_malformed_input_without_diagnostics(self):
+        for raw in (b"{", b'{"a":1,"a":2}', b"x" * 65537, b"\xff"):
+            reply = invoke(raw)
+            self.assertEqual(set(reply), {"status", "message"})
+            self.assertEqual(reply["status"], "refused")
+
+    def test_pre_admission_lease_and_schema_errors_are_refusals(self):
+        request = dict(version=1, registry=str(HERE), generation="a"*32, provider="whitewh.teams",
+                       digest="1"*64, operation="attach", values={})
+        for error, advice in (("busy", "busy"), ("unsupported", "compatible")):
+            for expected in (None, "2"*64):
+                with patch.object(installed.manager, "local_tool", side_effect=installed.manager.Failure(error)):
+                    reply = tool.response(json.dumps(dict(request, expect=expected)).encode())
+                    self.assertEqual(reply["status"], "refused")
+                    self.assertIn(advice, reply["message"])
+
+    def test_descriptor_and_form_types(self):
+        actions = json.loads(ENTRY.with_suffix(".json").read_bytes())["actions"]
+        self.assertEqual([a["id"] for a in actions],
+                         ["attach", "recover-attach", "build", "command", "land", "status", "recover", "cancel"])
+        self.assertEqual(actions[1]["fields"], [])
+        self.assertTrue(all(0 < len(a["description"]) <= 240 for a in actions))
+        request = dict(version=1, registry=str(HERE), generation="a"*32, provider="whitewh.teams",
+                       digest="1"*64, operation="build", expect=None)
+        form = dict(repo=str(HERE), head="", recipe=str(ENTRY), recheck=False)
+        self.assertEqual(tool._arguments(dict(request, values=form)).recipe, ENTRY)
+        for change in (dict(repo="relative"), dict(head="\u202e"), dict(head="a"*241), dict(recheck=0),
+                       dict(recipe=None), dict(attempt="1"), dict(recipe=str(HERE))):
+            with self.assertRaises(control.Refused):
+                tool._arguments(dict(request, values=dict(form, **change)))
+
+    def test_longest_recipe_and_retries_fit_the_desktop_execution_window(self):
+        # A full recipe permits one build and eight suites, each up to 300 s.
+        # Two extra diagnostic executions share their suite's original deadline.
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            recipe = root / "long.json"
+            build = dict(output="program", argv=["/usr/bin/cc", "sum.c", "-o", "/tmp/program"],
+                         seconds=300, memoryMiB=512)
+            suites = [dict(name=f"suite-{i}", paths=["sum.c"], argv=["/artifact"],
+                           seconds=300, memoryMiB=128, retries=2) for i in range(8)]
+            recipe.write_bytes(runner.canonical(dict(version=1, cacheSeconds=0, build=build, suites=suites)))
+            recipe.chmod(0o600)
+            job = runner.Job("1"*32, root, "2"*40, recipe, full=True, fresh=True)
+            spec, digest, _ = runner._recipe(job, root / "operator")
+        steps = [dict(s, name=s.get("name", "build"), retries=s.get("retries", 0), tool="cc")
+                 for s in [spec["build"], *spec["suites"]]]
+        for step in steps[1:]:
+            deadlines = []
+
+            def failed(*, deadline):
+                deadlines.append(deadline)
+                return dict(state="failed", exit=1), b""
+
+            runner._attempts(step, failed)
+            self.assertEqual(len(deadlines), 3)
+            self.assertEqual(len(set(deadlines)), 1)
+        rows = {}
+        tool._build(rows, dict(steps=steps, recipeSha256=digest))
+        self.assertIn("2700 seconds", rows["Build"])
+        maximum = sum(s["seconds"] for s in steps)
+        self.assertEqual(maximum, 2700)
+        # Even counting each retry in full leaves 600 s for launch and settlement.
+        self.assertLessEqual(sum(s["seconds"] * (1 + s["retries"]) for s in steps) + 600, 8100)
+
+
+@installed.installed_tools
+class Companion(unittest.TestCase):
+    @contextmanager
+    def team(self, key=None, program=None):
+        f = self.fixture = installed.InstalledTools()
+        f.desktop_key = key
+        try:
+            if program is None:
+                f.setUp()
+            else:
+                with tempfile.TemporaryDirectory() as work:
+                    source = Path(work) / "provider.py"
+                    source.write_bytes(program)
+                    with patch.object(control, "BASE", source):
+                        f.setUp()
+            yield f
+        finally:
+            f.doCleanups()
+
+    def request(self, operation, **values):
+        f = self.fixture
+        return dict(version=1, registry=str(f.registry), provider=f.name, generation=f.row["generation"],
+                    digest=f.row["digest"], operation=operation, values=values, expect=None)
+
+    def check(self, request, status):
+        reply = invoke(request)
+        self.assertEqual(reply["status"], status, reply)
+        raw = json.dumps(reply)
+        self.assertNotIn(str(self.fixture.registry), raw)
+        self.assertNotIn("ticket", raw.lower())
+        for secret in self.fixture.case.secrets:
+            self.assertNotIn(secret, raw)
+        if status == "review":
+            fields = {"status", "scopeSha256", "review"}
+            if request["operation"] == "recover-attach":
+                self.assertIs(reply["lookupOnly"], True)
+                fields.add("lookupOnly")
+            elif "unapplied" in reply:
+                self.assertIs(reply["unapplied"], True)
+                self.assertIn(request["operation"], ("attach", "build", "command", "land"))
+                fields.add("unapplied")
+            self.assertEqual(set(reply), fields)
+            self.assertRegex(reply["scopeSha256"], "^[a-f0-9]{64}$")
+            self.assertLessEqual(len(reply["review"]), 24)
+            self.assertLessEqual(len(json.dumps(reply["review"], ensure_ascii=False).encode()), 6000)
+            for row in reply["review"]:
+                self.assertEqual(set(row), {"label", "value"})
+                for key, limit in (("label", 80), ("value", 2048)):
+                    self.assertTrue(row[key].isprintable() and row[key].strip() == row[key])
+                    self.assertTrue(0 < len(row[key]) <= limit)
+        else:
+            self.assertEqual(set(reply), {"status", "message"})
+            self.assertTrue(0 < len(reply["message"]) <= 480 and reply["message"].isprintable())
+        return reply
+
+    def review(self, request, *, unapplied=None):
+        result = self.check(request, "review")
+        if unapplied is None:
+            unapplied = request["operation"] in ("attach", "build", "command", "land")
+        self.assertEqual("unapplied" in result, unapplied)
+        return dict(request, expect=result["scopeSha256"]), {r["label"]: r["value"] for r in result["review"]}
+
+    def build(self, *, recheck=False):
+        f = self.fixture
+        return self.request("build", repo=str(f.repo), head="", recipe=str(f.fixture.recipe), recheck=recheck)
+
+    def attempt(self, action, stage, attempt="1"):
+        return self.request(action, stage=stage, task="1", attempt=attempt)
+
+    def test_review_has_no_writes_and_binds_the_exact_active_installation(self):
+        with self.team() as f:
+            def snapshot():
+                return {p: control.digest(p.read_bytes()) for p in f.registry.rglob("*") if p.is_file()}
+
+            attach = self.request("attach")
+            before = snapshot()
+            self.assertIn("initialize", self.check(attach, "refused")["message"])
+            self.assertEqual(before, snapshot())
+            f.tick()
+            before = snapshot()
+            apply, rows = self.review(attach)
+            self.assertEqual(rows["Team"], f.name)
+            self.assertEqual(rows["Program SHA-256"], f.row["digest"])
+            for bad in (dict(generation=rows["Installation"]), dict(generation=None), dict(digest="0"*64),
+                        dict(provider="whitewh.teams-other"), dict(values={"ignored": True})):
+                for req in (attach, apply):
+                    self.check(dict(req, **bad), "refused")
+            self.check(dict(apply, expect="0"*64), "refused")
+            self.assertEqual(before, snapshot())
+            disabled, = f.dispatch("disable", id=f.name, generation=f.row["generation"])["providers"]
+            self.check(attach, "refused")
+            self.check(apply, "refused")
+            f.dispatch("remove", id=f.name, generation=disabled["generation"])
+            f.install()
+            self.check(attach, "refused")
+            self.check(apply, "refused")
+            self.check(dict(apply, generation=f.row["generation"]), "refused")
+            self.assertFalse(f.case.messages)
+
+    def test_prior_default_and_named_plan_keep_the_same_journal_as_the_terminal(self):
+        self.assertEqual(control.digest(previous(configure.BASE.read_bytes())), configure.PREVIOUS_DESKTOP_SHA256)
+        task = test_new_team.task("Measure release", pipeline="release")
+        plan = dict(test_new_team.plan(), members=["Lead", "Writer", "Editor", "Reviewer"],
+                    phases=[dict(name="Publish", barrier=True, tasks=[task])])
+        for key in (None, "release-1"):
+            with self.subTest(key=key), self.team(key, previous(configure.render(4, plan=plan))) as f:
+                f.tick()
+                attach, rows = self.review(self.request("attach"))
+                self.assertEqual(rows["Team"], f.name)
+                self.check(attach, "done")
+                f.tool("attach", approve=True)
+                f.click("approve")
+                f.run_until("build")
+                apply, rows = self.review(self.build())
+                self.assertEqual(rows["Commit"], f.fixture.head)
+                self.assertIn("pass", self.check(apply, "done")["message"])
+                self.assertEqual(f.status("build")["status"], "applied")
+                self.assertEqual(len(f.case.keys), 1)
+                self.assertEqual(len(list(f.registry.glob("sessions-*"))), 1)
+
+    def test_recover_attachment_only_looks_up_the_original_input_before_or_after_guest_commit(self):
+        invoke_worker = installed.channel.Worker.invoke
+        for committed in (False, True):
+            with self.subTest(committed=committed), self.team("docs" if committed else None) as f:
+                f.tick()
+                attach = self.request("attach")
+                lookup = self.request("recover-attach")
+                self.check(lookup, "refused")
+                apply, _ = self.review(attach)
+                calls = []
+
+                def interrupted(worker, host, method, event):
+                    calls.append(method)
+                    if committed:
+                        self.assertEqual(invoke_worker(worker, host, method, event)["status"], "applied")
+                    raise TimeoutError
+
+                with patch.object(installed.channel.Worker, "invoke", interrupted):
+                    self.assertEqual(tool.handle(apply)["status"], "unknown")
+                self.assertEqual(calls, ["notify"])
+                with self.assertRaisesRegex(ValueError, "unresolved input"):
+                    f.tick()
+                self.assertIn("Recover attachment", self.check(attach, "refused")["message"])
+                self.check(apply, "refused")
+                recover, rows = self.review(lookup)
+                self.assertIn("without resending", rows["Effect"])
+                self.assertEqual(rows["Attachment attempt"], "1")
+                self.assertNotEqual(recover["expect"], apply["expect"])
+                self.check(dict(recover, expect=apply["expect"]), "refused")
+
+                def lost_lookup(worker, host, method, event):
+                    calls.append(method)
+                    result = invoke_worker(worker, host, method, event)
+                    calls.append(result["status"])
+                    raise TimeoutError
+
+                with patch.object(installed.channel.Worker, "invoke", lost_lookup):
+                    self.assertEqual(tool.handle(recover)["status"], "unknown")
+                self.assertEqual(calls, ["notify", "outcome", "applied" if committed else "absent"])
+                self.assertEqual(self.review(lookup)[0], recover)
+                reply = self.check(recover, "done" if committed else "refused")
+                self.check(recover, "refused")
+                self.assertIn("idle", f.tick())
+                with installed.manager.local_tool(f.registry, f.name, f.row["digest"]) as host:
+                    with host._lock(), tool.console_gate.attention.snapshot(host.state_dir / "checkpoint") as db:
+                        note, = host.db.execute("SELECT status,guest FROM notifications")
+                        self.assertEqual(note["status"], "applied" if committed else "refused")
+                        self.assertEqual(db.execute("SELECT count(*) FROM decision WHERE request=?",
+                                                    (note["guest"],)).fetchone()[0], int(committed))
+                        self.assertFalse(host.unsettled())
+                if committed:
+                    self.assertIn("attached", reply["message"])
+                    self.check(attach, "refused")
+                else:
+                    self.assertIn("Review Attach tools separately", reply["message"])
+                    fresh, rows = self.review(attach)
+                    self.assertEqual(rows["Attachment attempt"], "2")
+                    self.assertNotEqual(fresh["expect"], apply["expect"])
+                    self.check(apply, "refused")
+                    self.check(fresh, "done")
+                self.assertIn("idle", f.tick())
+
+    def test_attachment_lookup_cannot_admit_input_if_the_notification_is_lost_after_review(self):
+        with self.team() as f:
+            f.tick()
+            attach, _ = self.review(self.request("attach"))
+            with patch.object(installed.manager._ToolJournal, "_worker", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(attach)["status"], "unknown")
+            recover, _ = self.review(self.request("recover-attach"))
+            notify = installed.manager._ToolJournal.notify
+
+            def lost_row(host, request, value, **options):
+                with host._lock(), host.db:
+                    host.db.execute("DELETE FROM notifications WHERE request=?", (request,))
+                return notify(host, request, value, **options)
+
+            with patch.object(installed.manager._ToolJournal, "notify", lost_row), \
+                    patch.object(installed.channel.Worker, "invoke", side_effect=AssertionError) as invoked:
+                self.assertEqual(tool.handle(recover)["status"], "unknown")
+                invoked.assert_not_called()
+            self.check(self.request("recover-attach"), "refused")
+            self.check(self.request("attach"), "refused")
+            self.check(attach, "refused")
+
+    def test_failed_probe_proves_no_admission_and_needs_new_review(self):
+        with self.team() as f:
+            f.publish()
+            request = self.build()
+            apply, _ = self.review(request)
+            with patch.object(runner.backend(), "execute", side_effect=runner.ReviewError("sandbox_unavailable")):
+                reply = tool.handle(apply)
+            self.assertEqual(reply["status"], "refused")
+            self.assertIn("sandbox", reply["message"])
+            self.assertEqual(f.status("build")["status"], "missing")
+            fresh, _ = self.review(request)
+            self.assertEqual(fresh, apply)
+            self.assertIn("pass", self.check(fresh, "done")["message"])
+            self.check(request, "refused")
+
+    def test_interruption_after_build_reservation_cannot_prove_absence(self):
+        with self.team() as f:
+            f.publish()
+            request = self.build()
+            apply, _ = self.review(request)
+            with patch.object(runner, "_measure", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            self.assertEqual(f.status("build")["status"], "unconfirmed")
+            self.check(request, "refused")
+            self.check(apply, "refused")
+            self.check(self.attempt("recover", "build"), "refused")
+            status = self.check(self.attempt("status", "build"), "done")
+            self.assertIn("Do not repeat", status["message"])
+
+    def test_fresh_build_and_exact_local_branch_update(self):
+        with self.team() as f:
+            target, _ = f.publish()
+            request = self.build()
+            apply, rows = self.review(request)
+            self.assertEqual(rows["Commit"], f.fixture.head)
+            self.assertEqual(rows["Git checkout"], str(f.repo))
+            self.assertEqual(rows["Recipe SHA-256"], control.digest(f.fixture.recipe.read_bytes()))
+            self.assertIn("25 seconds", rows["Build"])
+            self.assertIn("unit", rows["Suite 1"])
+            self.assertIn("smoke", rows["Suite 2"])
+            self.assertEqual(f.status("build")["status"], "missing")
+            # A different form, even with the same resolved commit, needs a new review.
+            self.check(dict(apply, values=dict(apply["values"], head=f.fixture.head)), "refused")
+            f.fixture.spec["build"]["seconds"] += 1
+            f.fixture.save()
+            self.check(apply, "refused")
+            self.assertEqual(f.status("build")["status"], "missing")
+            apply, _ = self.review(request)
+            self.assertIn("pass", self.check(apply, "done")["message"])
+            self.check(apply, "refused")
+            f.run_until("land")
+            land = self.request("land", repo=str(f.repo), head=f.fixture.head, branch=target, policy=None)
+            apply, rows = self.review(land)
+            self.assertEqual((rows["Local branch"], rows["Previous commit"]), (target, f.fixture.base))
+            self.assertEqual(rows["Commit"], f.fixture.head)
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.base)
+            self.assertIn("confirmed", self.check(apply, "done")["message"])
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.head)
+            self.assertIn("confirmed", self.check(self.attempt("status", "land"), "done")["message"])
+            f.run_until(None)
+
+    def test_command_lost_reply_is_looked_up_on_the_named_installation(self):
+        with self.team("docs") as f:
+            _, repo, _, head, _, policy = f.command_inputs()
+            ask = self.request("command", repo=str(repo), head=head, policy=str(policy))
+            apply, rows = self.review(ask)
+            self.assertEqual(rows["Policy SHA-256"], control.digest(policy.read_bytes()))
+            self.assertEqual(rows["Committed script"], "ready.py")
+            self.assertIn("7 accepted", rows["Exit decisions"])
+            original = installed.channel.Worker.invoke
+
+            def lost_reply(worker, host, method, event):
+                result = original(worker, host, method, event)
+                if method == "notify":
+                    raise TimeoutError("private diagnostic")
+                return result
+
+            with patch.object(installed.channel.Worker, "invoke", lost_reply):
+                reply = tool.handle(apply)
+                self.assertEqual(reply["status"], "unknown")
+                self.assertNotIn("private diagnostic", str(reply))
+            self.check(apply, "refused")
+            status = self.attempt("status", "command")
+            self.assertIn("Recover result", self.check(status, "unknown")["message"])
+            recover, rows = self.review(self.attempt("recover", "command"))
+            self.assertIn("without resending", rows["Effect"])
+            self.assertIn("accepted", self.check(recover, "done")["message"])
+            self.assertIn("applied", self.check(status, "done")["message"])
+            self.check(recover, "refused")
+            f.run_until(None)
+
+    def test_saved_build_receipt_and_cancelled_land_cannot_replay(self):
+        with self.team() as f:
+            target, _ = f.publish()
+            apply, _ = self.review(self.build())
+            with patch.object(installed.manager._ToolJournal, "notify", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            self.check(apply, "refused")
+            saved = f.status("build")["scope"]
+            self.assertEqual(saved["outcome"], "unconfirmed")
+            recover, rows = self.review(self.attempt("recover", "build"))
+            self.assertEqual(rows["Evidence SHA-256"], saved["evidenceSha256"])
+            self.check(recover, "done")
+            self.assertEqual(f.status("build")["scope"]["evidenceSha256"], saved["evidenceSha256"])
+            f.run_until("land")
+            land = self.request("land", repo=str(f.repo), head="", branch=target, policy=None)
+            apply, _ = self.review(land)
+            with patch.object(integration, "advance", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            self.check(apply, "refused")
+            cancel, rows = self.review(self.request("cancel", task="1", attempt="1"))
+            self.assertEqual(rows["Recorded outcome"], "queued")
+            self.assertEqual(rows["Previous commit"], f.fixture.base)
+            self.assertIn("cancelled", self.check(cancel, "done")["message"])
+            self.check(cancel, "refused")
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.base)
+
+    def test_disabling_the_team_between_suites_blocks_launch_and_credit(self):
+        with self.team() as f:
+            target, _ = f.publish()
+            apply, _ = self.review(self.build())
+            with installed.manager.local_tool(f.registry, f.name, f.row["digest"]) as host:
+                root = host.root
+                with host._lock():
+                    ticket = tool.console_gate._pending(host)[0]["ticket"]
+            original = runner.backend().execute
+            launched = []
+
+            def disable(*args, **kwargs):
+                result = original(*args, **kwargs)
+                if len(args) > 2:
+                    launched.append(args[2].get("name", "build"))
+                    if launched[-1] == "unit":
+                        f.dispatch("disable", id=f.name, generation=f.row["generation"])
+                return result
+
+            with patch.object(runner.backend(), "execute", disable):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            self.assertEqual(launched, ["build", "unit"])
+            saved = runner.status(root, ticket)
+            self.assertEqual(saved["status"], "unconfirmed")
+            self.assertNotIn("receipt", saved)
+            self.check(apply, "refused")
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.base)
+
+    def test_quarantine_recheck_needs_a_new_attempt_and_shares_the_step_deadline(self):
+        with self.team() as f:
+            f.publish()
+            f.fixture.spec["suites"][0]["retries"] = 1
+            f.fixture.save()
+            self.check(self.build(recheck=True), "refused")
+            apply, rows = self.review(self.build())
+            self.assertIn("25 seconds", rows["Build"])
+            self.assertIn("retries 1", rows["Suite 1"])
+            execute = runner.backend().execute
+            calls = []
+
+            def flaky(*args, **kwargs):
+                result = execute(*args, **kwargs)
+                if len(args) > 2 and args[2].get("name") == "unit":
+                    calls.append(kwargs["deadline"])
+                    if len(calls) == 1:
+                        return dict(result[0], state="failed", exit=1), b""
+                return result
+
+            with patch.object(runner.backend(), "execute", flaky):
+                self.assertIn("fail", tool.handle(apply)["message"])
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0], calls[1])
+            f.run_until("build")
+            self.check(self.build(), "refused")
+            apply, rows = self.review(self.build(recheck=True))
+            self.assertEqual(rows["Release quarantine on pass"], "unit")
+            self.assertIn("attempt 2", rows["Action"])
+            self.assertIn("retries 0", rows["Suite 1"])
+            self.assertIn("pass", self.check(apply, "done")["message"])
+            self.assertIn("applied", self.check(self.attempt("status", "build", "2"), "done")["message"])
+
+    def test_uncertain_git_write_after_a_reviewed_policy_is_never_replayed(self):
+        with self.team() as f:
+            # Create an eligible direct child of the target with one check.
+            (f.repo / "ready.py").write_text("print('checked')\n", encoding="utf-8")
+            runner.git(f.repo, "add", "ready.py")
+            runner.git(f.repo, "commit", "--amend", "--no-edit")
+            f.fixture.head = runner.git(f.repo, "rev-parse", "HEAD").strip().decode()
+            policy = f.case.root / "land.json"
+            policy.write_bytes(runner.canonical(dict(installed.test_landing_check.policy(0), exits={"0": "accepted"})))
+            policy.chmod(0o600)
+            target, _ = f.publish()
+            self.check(self.review(self.build())[0], "done")
+            f.run_until("land")
+            land = self.request("land", repo=str(f.repo), head="", branch=target, policy=str(policy))
+            apply, rows = self.review(land)
+            self.assertEqual(rows["Committed script"], "ready.py")
+            self.assertEqual(rows["Policy SHA-256"], control.digest(policy.read_bytes()))
+            publish = integration._publish
+
+            def lose_confirmation(*args):
+                publish(*args)
+                raise TimeoutError
+
+            with patch.object(integration, "_publish", lose_confirmation):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.head)
+            self.check(apply, "refused")
+            self.check(self.attempt("recover", "land"), "refused")
+            self.check(self.request("cancel", task="1", attempt="1"), "refused")
+            self.assertIn("Do not repeat", self.check(self.attempt("status", "land"), "unknown")["message"])

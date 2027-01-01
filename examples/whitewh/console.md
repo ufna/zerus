@@ -11,6 +11,59 @@ source outside projects and agent folders. The attachment enables gate
 selection. Each actual build, command or Git change has a separate review.
 The desktop stays in charge of sessions. Do not start a second scheduler.
 
+### Use Companion tools in Zerus
+
+1. Extract the trusted ZIP and keep the `whitewh-teams` directory intact.
+   Open the active team on the providers page. Under **Companion tools**,
+   choose **Connect kit…** and select **SHA256SUMS** at the top of that
+   directory. Verify the source independently. The checksums detect
+   changes but cannot identify the author.
+2. Check the team ID, program digest, kit location and tool version.
+   Choose **Trust this version** only if you trust this kit to run with
+   your account permissions. Zerus remembers this version for the selected
+   installation. A named team uses its own ID automatically.
+3. Give Zerus time to initialize a newly enabled team. Before approving
+   the phase, select **Attach tools** and choose **Review action…**.
+   Check the installation, attempt number and expiry. Choose
+   **Apply this action** on the final review page. A team already attached
+   with the terminal uses the same journal and can skip this step.
+4. Approve the phase. When **Workflow → Waiting for you** names a stage,
+   select its action below. Choose **Review action…** and use the system
+   pickers for the checkout and files. Leave the commit blank to resolve
+   `HEAD`, or supply a full lowercase Git object ID. Review the resolved
+   commit, task and attempt before applying. A changed proposal requires
+   fresh review.
+
+| Action | What to check |
+| --- | --- |
+| **Run Build** | Read the [recipe](runner.md) and check its digest, suite names, retries and limits. This runs a fresh full build of committed files. To release quarantine, fix the failure first and select **Recheck quarantined suites with zero retries** on a new Build attempt. |
+| **Run Command** | Read the committed script and [policy](command-stage.md). Verify the script path, output digest, exit decisions and limits. |
+| **Update local branch** | For [Land](publication.md), verify the measured commit, Build evidence and previous tip. Enter the full local ref such as `refs/heads/integration`. The branch must be free of checkouts. Select **Pre-update check policy** to require an additional script. The operation never pushes. |
+
+If **Attach tools** was interrupted, choose **Recover attachment** on
+the same team. Review the original attachment attempt and confirm the
+lookup. It needs no task number and never sends another request. If
+the lookup itself is interrupted, review **Recover attachment** again.
+A confirmed result releases the waiting team. If the attachment did
+not take effect, review **Attach tools** separately for the next attempt.
+
+After an interrupted stage, choose **Check status** for the original stage,
+task and attempt. This reads the journal without applying a decision.
+Use **Recover result** to look up a notification or report a saved
+result. Recovery never repeats a build, script or Git write. **Cancel
+Land** can return a pending candidate for correction. An unknown Git
+outcome requires manual inspection of the branch and history. Never
+repeat that update. See [recovery details](#recover-a-tool-result).
+
+**Disconnect** removes the desktop's trust in the kit for this team.
+The installation, stage history and any actions already started remain.
+To use a different kit version, disconnect and review the new version.
+Keep the original kit while resolving outstanding actions. The desktop
+and terminal can inspect the same attempt. Each uses its own review
+and confirmation.
+
+### Use the terminal
+
 Run the following from the kit root. Set `PROGRAM_SHA256` to the reviewed
 digest of the exact installed file. Use the application ID reported by
 your desktop executable's `--build-info` under `CFBundleIdentifier`.

@@ -10,6 +10,7 @@ import type { Session } from "../ui/sessions/types";
 import { extensionsPaused } from "./diagnostics";
 import type { InstalledProvider } from "./localProviders";
 import { consolePanel, disconnectConsole } from "./providerConsole";
+import { retireProviderTools } from "./providerTools";
 
 const [names, setNames] = createSignal<string[]>([]);
 const [installed, setInstalled] = createSignal<InstalledProvider[]>();
@@ -51,7 +52,10 @@ export function publishInstalledProviders(next: InstalledProvider[]) {
   for (const id of installed()?.map(p => p.id) ?? names()) {
     const previous = activeProvider(id);
     const current = next.find(p => p.id === id);
-    if (!current || !sameInstallation(previous, current)) retireProvider(id);
+    if (!current || !sameInstallation(previous, current)) {
+      retireProvider(id);
+      retireProviderTools(id);
+    }
   }
   setInstalled(next);
 }

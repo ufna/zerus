@@ -9,7 +9,8 @@ whether to proceed. Land needs a receipt for the exact local fast-forward.
 The existing `release` pipeline still ends at Lead.
 
 For an installed team, [attach the kit](console.md#use-tools-with-an-installed-team)
-before approving the phase. Use its `build` and `land` commands.
+before approving the phase. Choose **Run Build** and **Update local
+branch** in Companion tools or use the kit's `build` and `land` commands.
 The low-level examples below use the [private operator](control.md). Keep one
 installation and one version for the whole attempt. Finish every queued
 update and deliver its receipt before changing the installation. Keep
