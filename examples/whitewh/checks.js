@@ -23,7 +23,7 @@ function checks(area) {
   filter.setAttribute("aria-label","Filter builds");
   const filters = [
     ["All", () => true], ["Needs attention",failed], ["Test retries",repeated],
-    ["Reused",b => b.verdict !== null && b.mode.endsWith("_reuse")], ["Separate worker",b => b.mode === "worker"]
+    ["Reused",b => b.verdict !== null && (b.mode.endsWith("_reuse") || b.reusedObjects > 0)], ["Separate worker",b => b.mode === "worker"]
   ];
   for (const [title,match] of filters) {
     const n = data.items.filter(match).length;
@@ -80,6 +80,9 @@ function checks(area) {
       const body = element(item,"div",undefined,"checks-body");
       for (const step of b.steps) row(body,step);
       const note = element(body,"div",undefined,"checks-note");
+      if (b.objectCount) element(note,"span",b.reusedObjects == null ?
+        "No completed link recorded." :
+        "Reused "+b.reusedObjects+" of "+b.objectCount+" objects. Linked again.");
       if (b.resourceWaitMs != null) element(note,"span","Queue wait "+duration(b.resourceWaitMs));
       if (b.mode === "verdict_reuse" && b.verdict !== null) element(note,"span","Cached verdict. No new test run.");
       if (b.status !== "applied") element(note,"span","No confirmation that the team applied this result.");

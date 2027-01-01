@@ -25,6 +25,7 @@ if sys.platform == "linux":
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     import assets
+    import compile_units
     import runner_sandbox as sandbox
     import source_archive as source
     import workspace
@@ -207,7 +208,7 @@ def _recipe(job, root):
     for i, step in enumerate([spec["build"], *spec["suites"]]):
         fields = {"argv", "seconds", "memoryMiB"} | ({"name", "paths"} if i else {"output"})
         pin_key = "stdoutSha256" if i else "sha256"
-        optional = {pin_key, "retries"} if i else {pin_key}
+        optional = {pin_key, "retries"} if i else {pin_key, "units"}
         _require(type(step) is dict and set(step) - optional == fields
                  and type(step["seconds"]) is int and 1 <= step["seconds"] <= 300
                  and type(step["memoryMiB"]) is int and 64 <= step["memoryMiB"] <= 2048,
@@ -222,6 +223,9 @@ def _recipe(job, root):
                       or (i and argv[0] == "/artifact")), "invalid_command")
         if not i:
             _require(_id(step["output"]) and step["output"] != "home", "invalid_output")
+            if "units" in step:
+                _require(not (lifetime or spec["cacheSeconds"]), "conflicting_caches")
+                compile_units.validate(step)
             continue
         _require(_id(step["name"]) and step["name"] not in names, "invalid_suite")
         names.add(step["name"])
@@ -293,6 +297,10 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
     # cannot be reused by an ordinary local job.
     platform = None if remote else sandbox.toolchain(steps)
     modules = [__file__, sandbox.__file__, source.__file__, workspace.__file__]
+    units = spec["build"].get("units")
+    if units:
+        _require(not remote and job.assets is None and not job.files, "local_committed_units_only")
+        modules.append(compile_units.__file__)
     if job.assets is not None:
         modules.append(assets.__file__)
     runtime = _digest([_sha(Path(p).read_bytes()) for p in modules])
@@ -304,7 +312,13 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
                  changed=len(changed), changedSha256=_digest(changed), recipeSha256=recipe, recipeFile=recipe_id,
                  output=spec["build"]["output"], platformSha256=_digest(platform), cacheSeconds=spec["cacheSeconds"],
                  buildCacheSeconds=spec.get("buildCacheSeconds", 0), steps=summary)
-    if scope["buildCacheSeconds"]:
+    if units:
+        # A reviewed recipe can change the expected final binary between
+        # commits. All other settings must still match for object reuse.
+        contract = dict(spec, build={k: v for k, v in spec["build"].items() if k != "sha256"})
+        scope.update(objectInputs=compile_units.identifiers(spec["build"], entries),
+                     objectContract=_digest(contract), objectSeconds=units["cacheSeconds"])
+    if scope["buildCacheSeconds"] or units:
         scope["buildStore"] = _store_identity(root)
     if job.pool is not None:
         scope["resource"] = pool_info(job.pool, count=job.slots, wait=job.wait)
@@ -318,7 +332,7 @@ def _inputs(job, root, approved_assets=None, *, remote=False):
 
 def _check_inputs(job, root, approved, steps, *, remote=False):
     """Recheck mutable inputs before launching any project tool or trusting a cached measurement."""
-    if approved["buildCacheSeconds"]:
+    if approved["buildCacheSeconds"] or "objectInputs" in approved:
         _require(_store_identity(root) == approved["buildStore"], "changed_build_store")
     if job.pool is not None:
         _require(pool_info(job.pool, count=job.slots, wait=job.wait) == approved["resource"], "changed_pool")
@@ -415,11 +429,90 @@ def _store_build(db, scope, record, raw):
         (SELECT rowid FROM whitewh_builds ORDER BY rowid DESC LIMIT ?)""", (BUILD_CACHE_SLOTS,))
 
 
+def _object_key(scope, index):
+    return _digest(["whitewh.object/1", scope["buildStore"], scope["installation"], scope["project"],
+                    scope["generation"], scope["program"], scope["source"]["repository"], scope["runner"],
+                    scope["platformSha256"], scope["objectContract"], index, scope["objectInputs"][index]])
+
+
+def _object_origin(db, scope, index, ticket):
+    # Read a first-generation receipt. Eviction cannot invalidate history.
+    prior = _read_result(db, ticket, original=True)
+    _require(prior["status"] == "applied" and prior["receipt"]["verdict"] == "pass"
+             and "objectInputs" in prior["scope"] and index < len(prior["scope"]["objectInputs"])
+             and _object_key(prior["scope"], index) == _object_key(scope, index), "invalid_object_origin")
+    return dict(ticket=ticket, measuredAt=prior["receipt"]["measuredAt"],
+                evidenceSha256=prior["evidenceSha256"], sha256=prior["receipt"]["objects"][index])
+
+
+@dataclass(frozen=True)
+class _ObjectBatch:
+    """Verified private copies. Eviction after admission cannot undo a test."""
+    admitted: int
+    data: dict
+
+
+def _objects(db, scope):
+    offers = [None] * len(scope["objectInputs"])
+    now = time.time()
+    objects = _ObjectBatch(int(now), {})
+    if scope["fresh"] or not _exists(db, "whitewh_objects"):
+        return offers, objects
+    for i in range(len(offers)):
+        row = db.execute("""SELECT ticket, CASE WHEN typeof(object)='blob' AND length(object)
+            BETWEEN 1 AND ? THEN object END FROM whitewh_objects WHERE key=?""",
+            (compile_units.MAX_OBJECT, _object_key(scope, i))).fetchone()
+        if row is None:
+            continue
+        ticket, raw = row
+        ref = _object_origin(db, scope, i, ticket)
+        if 0 <= now - ref["measuredAt"] <= scope["objectSeconds"]:
+            _require(raw and _sha(raw) == ref["sha256"], "corrupt_object")
+            offers[i], objects.data[i] = ref, raw
+    return offers, objects
+
+
+def _check_objects(db, scope, record, original):
+    rows = scope.get("objectReuse")
+    if "objectInputs" not in scope:
+        _require(rows is None and "objects" not in record, "invalid_object_evidence")
+        return
+    _require(type(rows) is list and 2 <= len(rows) == len(scope["objectInputs"]) <= 8
+             and not (scope["buildCacheSeconds"] or scope["cacheSeconds"])
+             and not (scope["selected"] or scope["reuse"] or scope.get("buildReuse") or "offload" in scope)
+             and (not any(rows) or not (original or scope["fresh"])), "invalid_object_reuse")
+    if "objects" in record or record["verdict"] == "pass":
+        values = record.get("objects")
+        _require(type(values) is list and len(values) == len(rows) and all(map(_hex, values)),
+                 "invalid_object_digests")
+    for i, row in enumerate(rows):
+        if row is None:
+            continue
+        _require(type(row) is dict and row and row == _object_origin(db, scope, i, row["ticket"])
+                 and 0 <= record["measuredAt"] - row["measuredAt"] <= scope["objectSeconds"]
+                 and ("objects" not in record or record["objects"][i] == row["sha256"]),
+                 "invalid_object_reuse")
+
+
+def _save_objects(db, scope, objects):
+    db.execute("""CREATE TABLE IF NOT EXISTS whitewh_objects(
+        key TEXT PRIMARY KEY, ticket TEXT NOT NULL, object BLOB NOT NULL)""")
+    for i in range(len(scope["objectInputs"])):
+        raw = objects[i]
+        _require(0 < len(raw) <= compile_units.MAX_OBJECT, "invalid_object_size")
+        db.execute("INSERT OR REPLACE INTO whitewh_objects VALUES(?,?,?)",
+                   (_object_key(scope, i), scope["ticket"], raw))
+    db.execute("""DELETE FROM whitewh_objects WHERE rowid NOT IN
+        (SELECT rowid FROM whitewh_objects ORDER BY rowid DESC LIMIT 16)""")
+
+
 def clear_build_cache(host):
     with host._lock(seconds=1), host.db:
         _store_identity(host.root)
         host.db.execute("BEGIN IMMEDIATE")
         count = host.db.execute("DELETE FROM whitewh_builds").rowcount if _exists(host.db, "whitewh_builds") else 0
+        if _exists(host.db, "whitewh_objects"):
+            count += host.db.execute("DELETE FROM whitewh_objects").rowcount
         return dict(cleared=count)
 
 
@@ -512,6 +605,7 @@ def _read_result(db, ticket, *, original=False):
              and proof["payload"] == f"{ticket} {record['verdict']} {evidence}", "changed_receipt")
     _check_worker(scope, record)
     _check_attempts(scope, record)
+    _check_objects(db, scope, record, original)
     build = scope.get("buildReuse")
     if build is not None:
         _require(not original and not scope["reuse"] and not scope["fresh"] and _cache_build(scope)
@@ -668,6 +762,8 @@ def _prepare(host, job, stack=None, *, remote=False):
             scope["suiteResets"] = resets
         scope["reuse"] = _reuse(host.db, scope)
         scope["buildReuse"], _ = _build_offer(host.db, scope)
+        if "objectInputs" in scope:
+            scope["objectReuse"], _ = _objects(host.db, scope)
     return dict(scope=scope, scopeSha256=_digest(scope)), gate, inputs, data, handles
 
 
@@ -682,10 +778,17 @@ def _reserve(host, scope, expected, gate):
         _require(source.gate(host, scope["ticket"], measured=True) == gate
                  and _reuse(host.db, scope) == scope["reuse"], "changed_gate")
         _check_suite_state(host.db, scope)
-        if scope["buildCacheSeconds"]:
+        if scope["buildCacheSeconds"] or "objectInputs" in scope:
             _require(_store_identity(host.root) == scope["buildStore"], "changed_build_store")
         offer, artifact = _build_offer(host.db, scope)
         _require(offer == scope["buildReuse"], "changed_build_cache")
+        if "objectInputs" in scope:
+            reuse, artifact = _objects(host.db, scope)
+            _require(reuse == scope["objectReuse"], "changed_object_cache")
+            if _exists(host.db, "whitewh_objects"):
+                for i, ref in enumerate(reuse):
+                    if ref is None:
+                        host.db.execute("DELETE FROM whitewh_objects WHERE key=?", (_object_key(scope, i),))
         host.db.execute("""CREATE TABLE IF NOT EXISTS whitewh_runs(
             ticket TEXT PRIMARY KEY, request TEXT UNIQUE NOT NULL, scope BLOB NOT NULL,
             approved TEXT NOT NULL, cache_key TEXT NOT NULL, measured INTEGER NOT NULL)""")
@@ -733,6 +836,8 @@ def _attempts(step, execute):
 def _measure(host, job, gate, inputs, data, cached, handles):
     entries, edits, steps, platform = data
     measured = dict(verdict="fail", steps=[], artifactSha256=None, artifactBytes=0, measuredAt=int(time.time()))
+    if "objectInputs" in inputs:
+        measured["measuredAt"] = cached.admitted
     with tempfile.TemporaryDirectory(prefix="whitewh-run-", dir="/tmp") as scratch:
         root = Path(scratch)
         tree, artifact = root / "source", root / "artifact"
@@ -755,25 +860,39 @@ def _measure(host, job, gate, inputs, data, cached, handles):
             os.utime(folder, (1, 1))
             pins[folder] = _pin(folder)
 
-        def execute(**options):
+        def verify():
             _check_inputs(job, host.root, inputs, steps)
             if handles:
                 assets.check(job.assets, inputs["assets"])
-                options["assets"] = handles
             with host._lock(seconds=1):
                 _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
+
+        def compile_one(folder, partial, deadline):
+            verify()
+            _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
+            return sandbox.execute(platform, folder, partial, deadline=deadline)
+
+        def execute(**options):
+            verify()
+            if handles:
+                options["assets"] = handles
             if i:
                 _require(_pin(artifact) == pins[artifact] and
                          _sha(_read(artifact, sandbox.MAX_ARTIFACT)) == measured["artifactSha256"], "changed_artifact")
             if hit:
                 result, output = dict(state="reused"), cached
+            elif not i and "units" in step:
+                result, output, objects = compile_units.build(step, tree, cached.data, compile_one)
+                if objects:
+                    measured["objects"] = [_sha(objects[j]) for j in range(len(inputs["objectInputs"]))]
+                    cached.data.update(objects)
             else:
                 result, output = sandbox.execute(platform, tree, step, artifact if i else None, **options)
             _require(all(_pin(p) == pin for p, pin in pins.items()), "changed_snapshot")
             return result, output
 
         for i, step in enumerate(steps):
-            hit = not i and cached is not None
+            hit = not i and cached is not None and "units" not in step
             result, output = _attempts(step, execute)
             result["name"] = step.get("name", "build")
             measured["steps"].append(result)
@@ -846,6 +965,8 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None):
             _require(_build_offer(host.db, scope)[0] == scope["buildReuse"], "changed_build_cache")
         elif _cache_build(scope) and record["verdict"] == "pass":
             _store_build(host.db, scope, record, output)
+        if "objectInputs" in scope and record["verdict"] == "pass" and not any(scope["objectReuse"]):
+            _save_objects(host.db, scope, cached.data)
         host.db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
         saved = _read_result(host.db, job.ticket)
         _require(saved["scope"] == scope and saved["receipt"] == record, "changed_reservation")
@@ -908,6 +1029,8 @@ def _report(db, ticket, *, detail=False, suite=None):
         row.update(held=held, clearedBy=resets, recipeSha256=scope["recipeSha256"],
                    snapshotSha256=scope["snapshotSha256"], artifactSha256=record.get("artifactSha256"),
                    reuse=scope["reuse"], buildReuse=scope.get("buildReuse"))
+        if "objectInputs" in scope:
+            row.update(objectReuse=scope["objectReuse"], objects=record.get("objects"))
     return row
 
 

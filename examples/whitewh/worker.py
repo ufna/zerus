@@ -186,6 +186,10 @@ def _check(job, scope, steps):
              "changed_inputs")
 
 
+def _supports_recipe(spec):
+    return not spec["cacheSeconds"] and not spec.get("buildCacheSeconds") and "units" not in spec["build"]
+
+
 def _prepare(job, tree=None):
     _require(sys.platform == "linux", "unsupported_host")
     worker = identity(job.root)
@@ -200,7 +204,7 @@ def _prepare(job, tree=None):
              "already_reserved")
     spec, recipe, _ = runner._recipe(job, job.root)
     _require(recipe == request["recipeSha256"], "changed_recipe")
-    _require(not spec["cacheSeconds"] and not spec.get("buildCacheSeconds"), "worker_cache_disabled")
+    _require(_supports_recipe(spec), "worker_cache_disabled")
     suites = [step for step in spec["suites"] if step["name"] in request["suites"]]
     _require([s["name"] for s in suites] == request["suites"], "invalid_suites")
     steps = [spec["build"], *suites]

@@ -47,16 +47,31 @@ def _binary(path):
     return digest.hexdigest()
 
 
+def _requirements(steps):
+    """One dependency map for the runner and advisory preflight, in recipe order."""
+    names, compiling, every = {}, [], []
+    for index, step in enumerate(steps):
+        every.append(index)
+        command = step["argv"][0]
+        if command == "/artifact":
+            continue
+        name = Path(command).name
+        names.setdefault(name, []).append(index)
+        if name in COMPILERS or name == "rustc":
+            compiling.append(index)
+    roots = {LIBRARIES: every}
+    if compiling:
+        roots[Path("/usr/include")] = compiling
+        if Path("/usr/libexec").is_dir():
+            roots[Path("/usr/libexec")] = compiling
+        names.update({"as": compiling, "ld": compiling})
+    names.update({"bwrap": every, "python3": every})
+    return names, roots
+
+
 def toolchain(steps):
     """Direct executables plus the local OS runtime generation used by this recipe."""
-    names = {Path(s["argv"][0]).name for s in steps if s["argv"][0] != "/artifact"}
-    roots = [LIBRARIES]
-    if names & (COMPILERS | {"rustc"}):
-        roots.append(Path("/usr/include"))
-        if Path("/usr/libexec").is_dir():
-            roots.append(Path("/usr/libexec"))
-        names.update({"as", "ld"})
-    names.update({"bwrap", "python3"})
+    names, roots = _requirements(steps)
     tools, missing = {}, []
     for name in sorted(names):
         try:
