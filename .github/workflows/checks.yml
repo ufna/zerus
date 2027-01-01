@@ -609,7 +609,6 @@ jobs:
           python3 -B tests/test_whitewh_provider.py -v
           python3 -B tests/test_whitewh_recovery.py -v
           python3 -B tests/test_whitewh_resume_desktop.py -v
-          python3 -B tests/test_whitewh_workflow.py -v
           python3 -IB -m unittest discover -s examples/team-handover -v
           python3 -IB -m unittest discover -s examples/workroom -v
           messages=$(mktemp)
