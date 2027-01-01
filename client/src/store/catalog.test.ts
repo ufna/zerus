@@ -207,6 +207,36 @@ describe("applyBatch", () => {
     });
   });
 
+  it("publishes stable arrival snapshots only on membership changes", () => {
+    createRoot(dispose => {
+      const { catalog, applyBatch, orderChange, plainRows } = createCatalog();
+      const a = row("run:a", "claude/p/a"), b = row("run:b", "claude/p/b");
+      const remote = row("run:m", "codex/p/m", {}, "mac");
+      const snapshots: string[][] = [];
+      const changes: number[][] = [];
+      createComputed(() => {
+        snapshots.push(catalog.order);
+        const { sequence, from } = orderChange();
+        changes.push([sequence, from]);
+      });
+      applyBatch(batchOf({ upserts: [a, a] }));
+      const first = catalog.order;
+      applyBatch(batchOf({ upserts: [row("run:a", a.row.name, { summary: "changed" })] }));
+      expect(catalog.order).toBe(first);
+      expect(plainRows()[0].summary).toBe("changed");
+      batch(() => {
+        applyBatch(batchOf({ upserts: [remote] }));
+        applyBatch(batchOf({ upserts: [b] }));
+      });
+      applyBatch(batchOf({ removes: [{ computer: "", key: a.key }, { computer: "", key: b.key }], upserts: [b] }));
+      const ids = [rowId("", a.key), rowId("mac", remote.key), rowId("", b.key)];
+      expect(snapshots).toEqual([[], ids.slice(0, 1), ids, ids.slice(1)]);
+      expect(changes).toEqual([[0, -1], [1, 0], [3, 2], [4, -1]]);
+      expect(plainRows().map(r => r.key)).toEqual(ids.slice(1));
+      dispose();
+    });
+  });
+
   it("replaces one computer's rows in one update without an empty list in between", () => {
     createRoot((dispose) => {
       const { catalog, applyBatch } = createCatalog();

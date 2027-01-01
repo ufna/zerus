@@ -268,7 +268,13 @@ const REPLACED_MS = 10_000;
 /** `marks` given: the catalog applies them and they refresh it. Without, rows get the app's overlay and nothing is attached. */
 export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void) {
   const marks = given ?? appMarks;
-  const [catalog, setCatalog] = createStore<CatalogState>({ rows: {}, order: [], computers: {} });
+  // The order contains only string keys and is published as an immutable
+  // snapshot. A store assignment recursively unwraps every earlier key on
+  // every page. The getter keeps normal store reads and array protection.
+  const [arrivalOrder, publishOrder] = createSignal<string[]>([]);
+  const [catalog, setCatalog] = createStore<CatalogState>({
+    rows: {}, get order() { return arrivalOrder(); }, computers: {},
+  });
   // Bumped with every change to the rows, their order or the computers, once
   // per batch: whole-catalog aggregates track this instead of each field of
   // every row (zerus-5wmh.66.50).
@@ -631,20 +637,19 @@ export function createCatalog(given?: RowMarks, onMachines?: (b: Batch) => void)
           forgetCurrent(id, catalog.rows[id]);
           appearedAfter.delete(id);
         }
-        setCatalog(produce((s) => {
+        if (gone.size) setCatalog(produce((s) => {
           for (const id of gone) delete s.rows[id];
-          // put inserts into rows immediately and records an id only on
-          // its first insertion. Deletions are deferred until this point.
-          // Keep the new order signal without re-indexing every prior page.
-          const order = unwrap(catalog.order);
-          orderStep = { sequence: orderStep.sequence + 1, from: gone.size ? -1 : order.length };
-          if (!gone.size) s.order = order.length ? order.concat(fresh) : fresh;
-          else {
-            const kept = order.filter(id => !gone.has(id));
-            for (const id of fresh) if (!gone.has(id)) kept.push(id);
-            s.order = kept;
-          }
         }));
+        // put records each id on first insertion. Removals are deferred
+        // until all replacements and upserts in this batch are known.
+        const order = untrack(arrivalOrder);
+        orderStep = { sequence: orderStep.sequence + 1, from: gone.size ? -1 : order.length };
+        if (!gone.size) publishOrder(order.length ? order.concat(fresh) : fresh);
+        else {
+          const kept = order.filter(id => !gone.has(id));
+          for (const id of fresh) if (!gone.has(id)) kept.push(id);
+          publishOrder(kept);
+        }
       }
       parents.publish();
       for (const [from, to] of resumed) {
