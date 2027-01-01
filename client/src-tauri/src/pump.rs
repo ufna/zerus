@@ -645,7 +645,13 @@ impl Inner {
         }
         self.mirror.observe(&change);
         self.grouping.observe(&change);
-        self.coalescer.push(change);
+        // The native observers already received this snapshot. Only its
+        // projection reaches the window, with headers and moves delivered
+        // together by Grouping. Queuing the raw snapshot as well would
+        // force every pending insert into that frame before discarding it.
+        if !matches!(change, Change::Organization { .. }) {
+            self.coalescer.push(change);
+        }
     }
 }
 
@@ -2687,6 +2693,94 @@ mod tests {
                 },
             )],
         }
+    }
+
+    #[test]
+    fn a_project_revision_keeps_the_insert_backlog_paged_and_moves_visible_rows_together() {
+        let pump = Pump::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        pump.tap(Box::new(move |change| {
+            if let Change::Organization {
+                update: OrganizationUpdate::State { digest, .. }, ..
+            } = change {
+                sender.send(digest.clone()).unwrap();
+            }
+        }));
+        pump.push(a_row());
+        present(&pump, &organization());
+        assert_eq!(pump.take(PARK).groups[0].group, "alpha");
+        for i in 0..512 {
+            pump.push(upsert(&format!("row{i:03}"), &format!("codex/example/{i}")));
+        }
+        let mut next = organization();
+        next["projects"][0]["sessions"] = serde_json::json!([]);
+        next["projects"].as_array_mut().unwrap().push(serde_json::json!({
+            "id": "beta", "name": "Beta", "sessions": ["workstation\nclaude/p/a"]
+        }));
+        let membership = Arc::new(zerus_client_core::swarm::members(&next));
+        pump.present(&next, membership.clone(), 2, SyncView::default());
+        pump.push(Change::Organization {
+            computer: local(),
+            update: OrganizationUpdate::State {
+                value: Arc::new(serde_json::json!({"organization": next})),
+                digest: "d2".into(),
+                membership,
+            },
+        });
+        pump.push(Change::Computer { computer: local(), status: ComputerStatus::Live });
+        assert_eq!(receiver.try_recv().unwrap(), "d2");
+        let mut keys = std::collections::HashSet::new();
+        let mut assigned = std::collections::HashSet::new();
+        for i in 0..4 {
+            let batch = pump.take_window(Duration::ZERO, 128, Instant::now);
+            assert_eq!(batch.upserts.len(), 128);
+            assert!(batch.organizations.is_empty());
+            assert_eq!(batch.computers.is_empty(), i != 3);
+            if i == 0 {
+                assert_eq!(batch.grouping.unwrap().headers.len(), 3);
+                assert!(batch.groups.iter().any(|g| g.key == "run:a" && g.group == "beta"));
+            }
+            assigned.extend(batch.groups.into_iter().map(|g| g.key));
+            for entry in batch.upserts {
+                assert!(assigned.contains(&entry.key));
+                assert!(keys.insert(entry.key));
+            }
+        }
+        assert_eq!(keys.len(), 512);
+    }
+
+    #[test]
+    fn project_events_preserve_journal_priority_and_real_removal_barriers() {
+        let pump = Pump::default();
+        for i in 0..512 {
+            pump.push(upsert(&format!("row{i:03}"), &format!("codex/example/{i}")));
+        }
+        pump.push(Change::Organization {
+            computer: local(),
+            update: OrganizationUpdate::Failed {
+                code: "organization_failed".into(),
+                message: "unavailable".into(),
+            },
+        });
+        pump.push_catalog(upsert("row511", "codex/example/updated"), true);
+        let first = pump.take_window(Duration::ZERO, 128, Instant::now);
+        assert_eq!(first.upserts.len(), 128);
+        assert_eq!(first.upserts[0].row.name, "codex/example/updated");
+
+        pump.push(Change::Remove {
+            computer: local(),
+            key: "row500".into(),
+            reason: Some("archived".into()),
+        });
+        pump.push(Change::Organization {
+            computer: local(),
+            update: OrganizationUpdate::Ended,
+        });
+        let rest = pump.take_window(Duration::ZERO, 128, Instant::now);
+        assert_eq!(rest.removes[0].key, "row500");
+        assert_eq!(rest.upserts.len(), 383);
+        assert!(!rest.upserts.iter().any(|row| row.key == "row500"));
+        assert!(rest.organizations.is_empty());
     }
 
     #[test]
