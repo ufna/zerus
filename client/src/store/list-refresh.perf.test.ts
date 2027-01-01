@@ -1,9 +1,9 @@
 import { batch, createMemo, createRoot } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
-import { filterCounts, groupMembers, membersByGroup, mergeRankedPage, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
+import { filterCounts, groupMembers, membersByGroup, mergeRankedPage, rerankOne, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
 import { applyBatch, catalog, computerFresh, orderedRows } from "./catalog";
-import { applyGrouping, defaultProject, groups } from "./organization";
+import { applyGrouping, createMembershipReader, defaultProject, groups } from "./organization";
 import { projectListFixture } from "./projectListFixture";
 import { counts, setAccountFilter, setCompactRows, setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
@@ -75,6 +75,78 @@ it.skipIf(!size)("measures one status change and one project filter in the sessi
   }
   node.process.stdout.write(JSON.stringify({ size, projects, updates, milliseconds: samples }) + "\n");
 }, 180_000);
+
+it("keeps a page incremental when a project revision sends assignments ahead of rows", () => {
+  const { initial, row } = projectListFixture(6, 2);
+  apply({ ...initial, replaces: [{ computer: "", rows: [row(0), row(1)] }], groups: initial.groups.slice(0, 2) });
+  setSelectedKey("\nrun:0");
+  const read = createMembershipReader();
+  read();
+  const future = Array.from({ length: 4200 }, (_, i) =>
+    ({ computer: "", key: "run:" + (i + 2), group: "p0", rank: i + 1025 }));
+  apply({ upserts: [row(2)], groups: future });
+  expect(read().from).toBe(2);
+  const before = membersByGroup();
+  apply({ groups: [{ ...future[1], rank: 1 }] });
+  apply({ removes: [{ computer: "", key: future.at(-1)!.key }] });
+  expect(groups["\n" + future.at(-1)!.key]).toBeUndefined();
+  expect(membersByGroup() === before).toBe(true);
+  apply({ upserts: [row(3)] });
+  expect(read().from).toBe(3);
+  const keys = () => membersByGroup().get("p0")!.map(s => s.key);
+  expect(keys()).toEqual(["\nrun:3", "\nrun:0", "\nrun:2"]);
+  expect(projectSessions().map(s => s.key)).toEqual(["\nrun:0", "\nrun:2", "\nrun:3"]);
+  // Even the last assignment can move an existing row. Its old project
+  // and the new one must both agree with a full pass.
+  apply({ upserts: [row(4)], groups: [...future.slice(3).map(g => ({ ...g, rank: 10 })),
+    { ...future[0], group: "p1", rank: 1 }] });
+  expect(read().from).toBe(0);
+  expect(keys()).toEqual(["\nrun:3", "\nrun:0", "\nrun:4"]);
+  expect(membersByGroup().get("p1")!.map(s => s.key)).toEqual(["\nrun:2", "\nrun:1"]);
+  expect(projectSessions().map(s => s.key)).toEqual(["\nrun:0", "\nrun:3", "\nrun:4"]);
+  setSelectedKey(undefined);
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  expect(groups["\nrun:5"]).toBeUndefined();
+});
+
+it("repositions one existing member without scanning ranks or mutating the old page", () => {
+  const rows = Array.from({ length: 10_000 }, (_, i) => ({ rank: i * 2 }));
+  const before = rows.slice();
+  for (const at of [0, 5000, 9999]) for (const value of [-1, 21, 10001, 19999]) {
+    let reads = 0;
+    rows[at].rank = value;
+    const sorted = rerankOne(rows, rows[at], row => { reads++; return row.rank; });
+    expect(reads).toBeLessThan(17);
+    const expected = before.slice().sort((x, y) => x.rank - y.rank);
+    expect(sorted?.length).toBe(expected.length);
+    expect(sorted?.every((row, i) => row === expected[i])).toBe(true);
+    expect(rows.every((row, i) => row === before[i])).toBe(true);
+    rows[at].rank = at * 2;
+  }
+  rows[200].rank = 2;
+  expect(rerankOne(rows, rows[200], row => row.rank)).toBeUndefined();
+  expect(rerankOne(rows, { rank: 1 }, row => row.rank)).toBeUndefined();
+});
+
+it("keeps late assignments, ties and mixed moves equal to the full stable sort", () => {
+  const { initial, row } = projectListFixture(12, 2);
+  const grouping = { ...initial.grouping, default_project: "p0" };
+  apply({ ...initial, grouping, replaces: [{ computer: "", rows: [row(0), row(2)] }], groups: [initial.groups[2]] });
+  const check = () => {
+    const full = groupMembers(catalog.order, catalog.rows, groups, defaultProject());
+    const keys = (m: typeof full) => Array.from(m, ([id, rows]) => [id, rows.map(s => s.key)]);
+    expect(keys(membersByGroup())).toEqual(keys(full));
+  };
+  apply({ upserts: [row(0, true), row(1)], groups: [initial.groups[0], initial.groups[1]] });
+  check();
+  apply({ upserts: [row(3)], groups: [{ ...initial.groups[0], rank: initial.groups[2].rank }, initial.groups[3]] });
+  check();
+  apply({ upserts: [row(4)], groups: [{ ...initial.groups[0], group: "p1" }, initial.groups[4]] });
+  check();
+  apply({ upserts: [row(5)], groups: [{ ...initial.groups[1], rank: 6000 },
+    { ...initial.groups[2], rank: 7000 }, initial.groups[5]] });
+  check();
+});
 
 it("keeps the page order in parts until a command requests the whole list", () => {
   const { initial, rows } = projectListFixture(400, 2);

@@ -908,8 +908,9 @@ impl Grouping {
     }
 
     pub fn set_sync(&mut self, sync: SyncView) {
+        // A status publication cannot move a row. Check it against the
+        // last sent view without forcing a flush of later pages.
         self.sync = sync;
-        self.headers_dirty = true;
     }
 
     /// A device-local default, as Qt's presentation overlay. Existing explicit
@@ -1170,7 +1171,7 @@ impl Grouping {
                 })
             })
             .collect();
-        (groups, None)
+        (groups, self.take_headers())
     }
 
     /// What changed since the last take.
@@ -1201,16 +1202,23 @@ impl Grouping {
                 }
             }
         }
-        let headers = if std::mem::take(&mut self.headers_dirty) {
-            let out = self.out();
-            (self.sent.as_ref() != Some(&out)).then(|| {
-                self.sent = Some(out.clone());
-                out
-            })
-        } else {
-            None
-        };
-        (groups, headers)
+        (groups, self.take_headers())
+    }
+
+    fn take_headers(&mut self) -> Option<GroupingOut> {
+        if !std::mem::take(&mut self.headers_dirty)
+            && self
+                .sent
+                .as_ref()
+                .is_some_and(|sent| sent.sync == self.sync)
+        {
+            return None;
+        }
+        let out = self.out();
+        (self.sent.as_ref() != Some(&out)).then(|| {
+            self.sent = Some(out.clone());
+            out
+        })
     }
 
     /// Empty renderer. Only mark placements as the corresponding rows
@@ -1452,6 +1460,79 @@ mod tests {
     }
 
     #[test]
+    fn sync_publications_keep_assignments_with_their_window_pages() {
+        let mut grouping = Grouping::default();
+        let org = organization(&[], &[]);
+        present(&mut grouping, &org, 1);
+        let (_, initial) = grouping.take();
+        let initial = initial.unwrap();
+        let mut pending = crate::Coalescer::new();
+        for i in 0..512 {
+            let change = upsert(
+                &format!("row{i:03}"),
+                "workstation",
+                &format!("claude/p/s{i}"),
+            );
+            grouping.observe(&change);
+            pending.push(change);
+        }
+        let busy = SyncView {
+            busy: true,
+            notice: Some("Sync in progress".into()),
+            ..initial.sync.clone()
+        };
+        let mut seen = HashSet::new();
+        for (page, sync) in [&initial.sync, &busy, &busy, &initial.sync]
+            .into_iter()
+            .enumerate()
+        {
+            present(&mut grouping, &org, 1);
+            grouping.set_sync(sync.clone());
+            let (batch, more) = pending.take_window(128, &[], &grouping);
+            let (groups, headers) = if more {
+                grouping.take_window(&batch.upserts)
+            } else {
+                grouping.take()
+            };
+            assert_eq!(groups.len(), 128);
+            let keys: HashSet<_> = batch.upserts.iter().map(|r| &r.key).collect();
+            for group in groups {
+                assert!(keys.contains(&group.key));
+                assert!(seen.insert(group.key));
+            }
+            assert_eq!(headers.is_some(), matches!(page, 1 | 3));
+            if let Some(out) = headers {
+                assert_eq!(out.headers, initial.headers);
+                assert_eq!(&out.sync, sync);
+            }
+        }
+        assert_eq!(seen.len(), 512);
+        assert_eq!(grouping.take(), (vec![], None));
+    }
+
+    #[test]
+    fn a_new_revision_still_flushes_moves_outside_the_window_page() {
+        let mut grouping = Grouping::default();
+        present(&mut grouping, &organization(&[], &[]), 1);
+        grouping.observe(&upsert("earlier", "workstation", "claude/p/old"));
+        let (groups, initial) = grouping.take();
+        assert_eq!(assigned(&groups), [("earlier", INBOX)]);
+
+        grouping.observe(&upsert("later", "workstation", "claude/p/new"));
+        present(
+            &mut grouping,
+            &organization(&["workstation\nclaude/p/old"], &[]),
+            2,
+        );
+        grouping.set_sync(initial.unwrap().sync);
+        // Header values can be equal across an actual membership change.
+        let (groups, headers) = grouping.take_window(&[]);
+        assert_eq!(assigned(&groups), [("earlier", "alpha"), ("later", INBOX)]);
+        assert!(headers.is_none());
+        assert_eq!(grouping.take(), (vec![], None));
+    }
+
+    #[test]
     fn rows_join_their_project_or_the_default_and_are_sent_when_that_changes() {
         let mut grouping = Grouping::new(Layout::default());
         grouping.observe(&upsert(
@@ -1528,9 +1609,8 @@ mod tests {
         }
         let (first, more) = pending.take_window(128, &[], &grouping);
         assert!(more);
-        assert_eq!(first.upserts[0].key, "row500");
-        for i in 1..=24 {
-            assert_eq!(first.upserts[i].key, format!("row{}", 500 - i));
+        for (i, entry) in first.upserts[..=24].iter().enumerate() {
+            assert_eq!(entry.key, format!("row{}", 500 - i));
         }
         let mut all = first.upserts;
         while !pending.is_empty() {
@@ -1606,7 +1686,7 @@ mod tests {
         );
         org["projects"].as_array_mut().unwrap().swap(0, 2);
         present(&mut grouping, &org, 2);
-        assert_eq!(lookup(&grouping), [last.clone()]);
+        assert_eq!(lookup(&grouping), std::slice::from_ref(&last));
 
         let mut projects = vec![json!({"id":"alpha"})];
         projects.extend((0..crate::batch::PAGE_TAIL).map(|i| json!({"id":format!("empty{i}")})));

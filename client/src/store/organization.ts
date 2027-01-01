@@ -1,4 +1,4 @@
-import { $TRACK, createMemo, createSignal, untrack } from "solid-js";
+import { createMemo, createSignal, untrack } from "solid-js";
 import { createStore, produce, unwrap } from "solid-js/store";
 import * as bridge from "../bridge";
 import { catalog, orderChange, rowId } from "./catalog";
@@ -41,8 +41,9 @@ export type Assignment = { group: string; rank: number };
 export function createOrganization(say: Say, unsay: (key: string) => void = () => {}, archived: (key: string) => string | undefined = () => undefined) {
   const [grouping, setGrouping] = createSignal<GroupingOut>(emptyGrouping());
   const [groups, setGroups] = createStore<Record<string, Assignment | undefined>>({});
-  let assignments: { sequence: number; ids?: string[]; projects?: Set<string>; unassigned?: boolean } = { sequence: 0 };
-  const assignmentChange = () => assignments;
+  const [assignmentChange, publishAssignments] = createSignal<{
+    sequence: number; ids?: string[]; projects?: Set<string>; unassigned?: boolean;
+  }>({ sequence: 0 });
   const defaultProject = createMemo(() => grouping().default_project);
   /** The hub's notice last shown; a view without one clears it. */
   let shownNotice: string | undefined;
@@ -53,7 +54,7 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
    * keeps the assignments of the rows it keeps (grouping does not resend
    * them) and drops the others of that computer; a remove drops its row's.
    */
-  function applyGrouping(b: Batch) {
+  function applyGrouping(b: Batch, loaded?: Record<string, Session>) {
     if (b.grouping) {
       // The Rust side resends a kept edit; once its status is no error any more, the sync notice it raised is stale.
       if (untrack(grouping).status_error && !b.grouping.status_error) unsay(SYNC_NOTICE);
@@ -76,21 +77,32 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
       // snapshots use the complete grouping rules.
       const ids: string[] = [];
       const projects = new Set<string>();
-      let unassigned = false;
+      let unassigned = false, changed = false;
       let reset = !!(b.removes.length || b.replaces.length);
+      const current = unwrap(groups);
+      const remove = (id: string) => {
+        if (current[id]) {
+          delete s[id];
+          changed ||= !loaded || !!loaded[id];
+        }
+      };
       for (const r of b.replaces) {
         const prefix = rowId(r.computer, "");
         const kept = new Set(r.rows.map((row) => rowId(r.computer, row.key)));
-        for (const id of Object.keys(s)) if (id.startsWith(prefix) && !kept.has(id)) delete s[id];
+        for (const id of Object.keys(s)) if (id.startsWith(prefix) && !kept.has(id)) remove(id);
       }
-      for (const k of b.removes) delete s[rowId(k.computer, k.key)];
-      // Replayed assignments must not invalidate the entire list. Write
-      // whole objects when they do change, as membersByGroup tracks this map.
-      const current = unwrap(groups);
+      for (const k of b.removes) remove(rowId(k.computer, k.key));
+      // Replayed assignments must not invalidate the entire list. Replace
+      // each changed value as a unit so direct readers see its new rank.
       for (const g of assigned) if (g.archive_request === undefined) {
         const id = rowId(g.computer, g.key), old = current[id];
         if (old?.group === g.group && old.rank === g.rank) continue;
         s[id] = { group: g.group, rank: g.rank };
+        // A project revision can include the entire native backlog.
+        // Keep the latest rank for future pages. Only loaded rows can
+        // invalidate membership or consume the bounded change set.
+        if (loaded && !loaded[id]) continue;
+        changed = true;
         if (ids.length >= 4096) reset = true;
         if (!reset) {
           ids.push(id);
@@ -99,7 +111,9 @@ export function createOrganization(say: Say, unsay: (key: string) => void = () =
           projects.add(g.group);
         }
       }
-      if (reset || ids.length) assignments = { sequence: assignments.sequence + 1, ...(!reset && { ids, projects, unassigned }) };
+      if (changed) publishAssignments(({ sequence }) => ({
+        sequence: sequence + 1, ...(!reset && { ids, projects, unassigned }),
+      }));
     }));
   }
 
@@ -175,7 +189,8 @@ let archivedGroup: (key: string) => string | undefined = () => undefined;
 export function bindArchivedGroups(lookup: (key: string) => string | undefined) { archivedGroup = lookup; }
 
 const app = createOrganization(notify, clearNotice, (key) => archivedGroup(key));
-export const { grouping, groups, defaultProject, applyGrouping, groupOf, fallbackGroup, headerOf, moveToProject, createProject,
+export const applyGrouping = (b: Batch) => app.applyGrouping(b, unwrap(catalog).rows);
+export const { grouping, groups, defaultProject, groupOf, fallbackGroup, headerOf, moveToProject, createProject,
                renameProject, setProjectColor, deleteProject, moveProject, sortProject, setProjectCollapsed, setDefaultProject, changeProjectFolder } = app;
 
 /** Project settings… asks the Projects screen to show this project. */
@@ -187,13 +202,17 @@ export function createMembershipReader() {
   let orderSeen = 0, groupsSeen = 0;
   let previousDefault: string | undefined;
   return () => {
-    Reflect.get(groups, $TRACK);
     const order = unwrap(catalog.order), fallback = defaultProject();
     const step = orderChange(), changes = app.assignmentChange();
     let append = step.sequence === orderSeen + 1 && step.from >= 0 && fallback === previousDefault;
+    let single: { id: string; from: number } | undefined;
     if (append && changes.sequence !== groupsSeen) {
       const fresh = new Set(order.slice(step.from));
-      append = changes.sequence === groupsSeen + 1 && !!changes.ids?.every(id => fresh.has(id));
+      const prior = changes.sequence === groupsSeen + 1 ? changes.ids?.filter(id => !fresh.has(id)) : undefined;
+      append = prior?.length === 0;
+      // The ranked view can verify a single late assignment against its
+      // previous membership. Other readers still get the full pass.
+      if (prior?.length === 1) single = { id: prior[0], from: step.from };
     }
     // With identical membership and fallback, a rank or project edit
     // invalidates only the source and destination projects.
@@ -204,6 +223,6 @@ export function createMembershipReader() {
     orderSeen = step.sequence;
     groupsSeen = changes.sequence;
     previousDefault = fallback;
-    return { order, from: append ? step.from : 0, affected, fallback, assigned: unwrap(groups) };
+    return { order, from: append ? step.from : 0, single, affected, fallback, assigned: unwrap(groups) };
   };
 }
