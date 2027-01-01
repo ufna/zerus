@@ -243,7 +243,7 @@ class Workflow(unittest.TestCase):
         self.tick()
         self.assertEqual([x["op"] for x in self.effects], ["start", "send"])
 
-    def test_zero_and_non_json_cannot_invent_an_outcome(self):
+    def test_zero_cannot_invent_an_outcome_and_prose_survives(self):
         self.begin()
         self.tick()
         self.tick()
@@ -253,10 +253,84 @@ class Workflow(unittest.TestCase):
         self.click("enable")
         self.click("run", "New")
         self.tick()
-        self.deliver(1, "{")
-        self.assertEqual(self.status(), "Needs attention")
+        self.deliver(1, "The calculation is correct.")
+        self.assertEqual(self.status(), "Waiting for you")
+        self.assertIn("The calculation is correct.", json.dumps(self.page()))
         self.click("end")
         self.assertTrue(self.tick()["idle"])
+
+    def test_review_comment_does_not_stop_a_list(self):
+        self.open(2)
+        graph = workflow("reviewer")
+        graph["nodes"][1]["parent"] = graph["nodes"][2]["parent"] = "each"
+        graph["nodes"].extend([
+            dict(id="load", kind=dict(type="command", command="Load", outcomes=["go"])),
+            dict(id="each", kind=dict(type="for_each", input="load", field="topics", max_items=8))])
+        graph["edges"][0]["to"] = "load"
+        next(edge for edge in graph["edges"] if edge["outcome"] == "yes")["to"] = "each"
+        graph["edges"].extend([{"from": a, "outcome": b, "to": c} for a, b, c in (
+            ("load", "go", "each"), ("each", "enter", "do"), ("each", "done", "finish"))])
+        self.begin(graph)
+        self.click("data", '{"topics":[6,7]}')
+        self.click("decide", "go")
+        for i in (6, 7):
+            if i == 6:
+                self.tick()
+            self.tick()
+            self.assertIn(f'"item":{i}', self.effects[-1]["text"])
+            self.deliver(1, json.dumps({"square": i*i}))
+            if i == 6:
+                self.tick()
+            self.tick()
+            self.deliver(1, f"The square of {i} is {i*i}.")
+        self.assertEqual(self.status(), "Finished")
+        self.assertEqual(len(self.effects), 6)
+
+    def test_automatic_dependencies_never_treat_bad_data_as_the_default(self):
+        graph = workflow()
+        graph["nodes"].append(dict(id="compare", kind=dict(
+            type="decision", otherwise="pass", rules=[dict(outcome="inspect", when=[
+                dict(input="do", field="errors", op=">", value=0)])])))
+        graph["edges"][1]["to"] = "compare"
+        graph["edges"].extend([{"from": "compare", "outcome": v, "to": t}
+                               for v, t in (("pass", "finish"), ("inspect", "check"))])
+        self.begin(graph)
+        self.tick()
+        self.tick()
+        self.assertIn('"errors":"number"', self.effects[-1]["text"])
+        self.deliver(1, "Zero errors")
+        self.assertEqual(self.status(), "Needs attention")
+        with self.app._store(self.path) as (_, state):
+            for bad in (None, "{}", '{"errors":true}', '{"errors":"0"}', '{"errors":null}', '{"errors":NaN}'):
+                with self.assertRaises(ValueError):
+                    self.app._report(state, bad)
+            self.assertEqual(self.app._report(state, '{"errors":0}'), {"errors": 0})
+            state["graph"]["nodes"][-1]["kind"]["rules"][0]["when"][0]["field"] = "metrics.errors"
+            with self.assertRaises(ValueError):
+                self.app._report(state, '{"metrics.errors":0}')
+            self.assertEqual(self.app._report(state, '{"metrics":{"errors":0}}'), {"metrics": {"errors": 0}})
+            state["graph"]["nodes"][-1]["kind"] = dict(type="for_each", input="do", field="topics")
+            for bad in (None, "Done", '{}', '{"topics":"one"}'):
+                with self.assertRaises(ValueError):
+                    self.app._report(state, bad)
+            self.assertEqual(self.app._report(state, '{"topics":[]}'), {"topics": []})
+
+    def test_incompatible_fields_are_refused_before_any_launch(self):
+        graph = workflow()
+        graph["nodes"][2]["parent"] = "each"
+        graph["nodes"].extend([
+            dict(id="filter", kind=dict(type="decision", otherwise="finish", rules=[
+                dict(outcome="next", when=[dict(input="do", field="size", op=">", value=0)])])),
+            dict(id="each", kind=dict(type="for_each", input="do", field="topics", max_items=8))])
+        graph["edges"][1]["to"] = "filter"
+        graph["edges"].extend([{"from": a, "outcome": b, "to": c} for a, b, c in (
+            ("filter", "next", "each"), ("filter", "finish", "finish"),
+            ("each", "enter", "check"), ("each", "done", "finish"))])
+        self.install(graph)
+        for field in ("size", "size.topics"):
+            graph["nodes"][-1]["kind"]["field"] = field
+            self.click("import", document=json.dumps(graph), status="refused")
+        self.assertFalse(self.effects)
 
     def test_edit_lost_response_stale_and_partial_loss(self):
         self.install()

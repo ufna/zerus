@@ -48,8 +48,13 @@ fallback path before using a workflow with missing values.
    specific request can begin live work. The workflow sends the request,
    current item, previous outcome and last result where available.
    A role receives its instructions and numbered choices starting at 1.
-   Result text is optional and must be a JSON value, for example
-   `{"files":["first","second"]}`. Treat all output as untrusted.
+   An agent may add a short comment. When a decision or list reads
+   this step, the result must include a JSON value with every referenced
+   numeric or array field, for example `{"files":["first","second"]}`.
+   Include these fields on every outcome, even when another route
+   uses them. For `metrics.errors`, send `{"metrics":{"errors":0}}`.
+   A missing or wrongly typed agent measurement holds the run.
+   Treat all output as untrusted.
    A session can access files according to its own account permissions.
    Never include secrets. Result data can reach later sessions.
 3. Open the provider from a participating session or the main page.
