@@ -17,12 +17,12 @@ import uuid
 
 if __package__:
     from . import control
-    from .whitewh import checkpoint_version
+    from .whitewh import checkpoint_version, initial_plan
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import control
-        from whitewh import checkpoint_version
+        from whitewh import checkpoint_version, initial_plan
     finally:
         sys.path.pop(0)
 
@@ -51,6 +51,7 @@ ACTIONS = {
     "inbox": "Open the numbered Lead inbox request and review its result.",
     "delayed": "Check this Lead request and its original session. It has waited at least 20 minutes.",
     "budget": "Review elapsed time and notices in Team operations / Time budgets.",
+    "plan": "Review all phases, routes and dependencies before approving the whole Standard plan.",
     "draft": "Inspect the draft, routes and dependencies in Phases before approval.",
     "paused": "Check the pause and outstanding work before resuming.",
 }
@@ -114,12 +115,35 @@ def one(db, sql):
     return rows[0]
 
 
-def checkpoint(db, team, targets, history, now, add):
+def _draft(db):
     try:
-        checkpoint_version(db)
+        version = checkpoint_version(db)
     except ValueError:
         raise Invalid("unsupported_checkpoint") from None
     data = json.loads(one(db, "SELECT data FROM team")[0], object_pairs_hook=control.unique)
+    tasks = {}
+    for n, (key, text) in enumerate(db.execute("SELECT number,data FROM task ORDER BY number LIMIT 65"), 1):
+        require(n <= 64 and len(text) <= 8192, "size_limit")
+        task = json.loads(text, object_pairs_hook=control.unique)
+        require(key == number(task["n"], 64) == n)
+        tasks[n] = task
+    return version, data, tasks
+
+
+def _draft_sha(version, data, tasks):
+    # Page navigation consumes revisions. Keep all execution settings, task
+    # details and routing decisions bound across the entire private review.
+    navigation = {"revision", "screen", "page", "focus", "selected", "plan_review"}
+    return digest([version, {k: v for k, v in data.items() if k not in navigation}, tasks])
+
+
+def draft_sha(db):
+    """Pin one bounded WhiteWh plan from an already open checkpoint snapshot."""
+    return _draft_sha(*_draft(db))
+
+
+def checkpoint(db, team, targets, history, now, add):
+    version, data, tasks = _draft(db)
     require(data.get("previous_team") == history, "different_history")
     team["revision"] = number(data["revision"], 2**53 - 1)
     slots, phases = len(targets), data["phases"]
@@ -179,17 +203,14 @@ def checkpoint(db, team, targets, history, now, add):
         if elapsed.get(slot, 0) >= 60 * minutes:
             add("budget", slot=slot, minutes=minutes, noticeRequested="notice" in limit)
 
-    drafts, active, gate = set(), False, data["gate"]
-    for n, (key, text) in enumerate(db.execute("SELECT number,data FROM task ORDER BY number LIMIT 65"), 1):
-        require(n <= 64 and len(text) <= 8192, "size_limit")
-        task = json.loads(text, object_pairs_hook=control.unique)
-        require(key == task["n"] == n)
+    drafts, active, gate = {}, False, data["gate"]
+    for n, task in tasks.items():
         phase = number(task["phase"], len(phases))
         attempt = number(task["ordinal"], 10)
         fields = dict(task=n, phase=phase, attempt=attempt, author=number(task["owner"], slots))
         state = task["state"]
         if not phases[phase-1]["released"]:
-            drafts.add(phase)
+            drafts[phase] = drafts.get(phase, 0) + 1
         active |= state != "accepted"
         if task.get("renew_baseline"):
             require(state == "queued" and not task["index"])
@@ -210,8 +231,19 @@ def checkpoint(db, team, targets, history, now, add):
             require(state in ("queued", "starting", "running", "accepted"))
     require(gate is None and not gates)
     for i, phase in enumerate(phases, 1):
-        if i in drafts or phase.get("free") and not phase["released"]:
-            add("draft", phase=i)
+        require(type(phase["released"]) is bool and type(phase.get("free", False)) is bool)
+        if not phase["released"] and phase.get("free"):
+            drafts.setdefault(i, 0)
+    if drafts:
+        pin = _draft_sha(version, data, tasks)
+        # Reuse the trusted guest's initial draft guard. An actual approval
+        # still needs the exact current page offer after review.
+        project = SimpleNamespace(db=db, meta=data, tasks=tasks, pending=pending)
+        if team["status"] == "active" and team["remaining"] and initial_plan(project):
+            add("plan", phases=len(phases), tasks=len(tasks), draftSha256=pin)
+        for i in sorted(drafts):
+            mode = "free" if phases[i-1].get("free") else "standard"
+            add("draft", phase=i, tasks=drafts[i], mode=mode, draftSha256=pin)
     if (active or any(p.get("free") and not p.get("closed") for p in phases)) and (
             not team["remaining"] or data["effects"] >= 128):
         add("exhausted")

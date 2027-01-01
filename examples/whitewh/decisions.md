@@ -7,12 +7,14 @@ pages**. For example, the first row at offset 8 is row 9.
 
 | Queue item | Decision | Effect |
 |---|---|---|
+| Initial Standard plan | `approve-plan` | Release every reviewed phase, retaining dependencies and barriers. |
+| One Standard draft | `approve` | Release just that phase. A blocking earlier phase still prevents assignment. |
 | Held task | `retry` | Authorize one new attempt with a correction of up to 32 UTF-8 bytes. |
 | Parked task | `unpark` | Resume without waiting for the condition. This makes no claim that it succeeded. |
 | Ready Lead proposal to add, change a pipeline or retry | `allow` | Apply the exact proposed change. Read the action label. A Free addition or retry can start work immediately. |
 | Same ready proposal | `deny` | Decline with a private reason of up to 96 UTF-8 bytes. |
 
-The companion cannot answer questions, approve a phase, authorize a build
+The companion cannot answer questions, open Free intake, authorize a build
 or change Git. It never pumps session work. A separate running coordinator
 can dispatch newly eligible tasks. Review the original work and evidence
 before authorizing a correction.
@@ -21,6 +23,48 @@ A correction to an attempt with a reviewed file scope stays queued until
 the [operator checks the files again](auto.md#separate-a-shared-task-from-pre-existing-edits).
 Look for `files` in the queue. This applies to both a direct retry and
 an accepted Lead recommendation.
+
+## Release a plan or phase
+
+Choose **one** item from the current queue. To review a complete initial
+Standard plan at row 3, for example, keep both operators in their original
+order. Use a private, new output file. The second command reads a summary.
+Inspect all assignments and pages before making the decision.
+
+```bash
+tool=examples/whitewh/decisions.py
+umask 077
+python3 -IB "$tool" review --operator "docs=$DOCS" --operator "ship=$SHIP" \
+  --expect "$QUEUE" --row 3 --decision approve-plan > "$REVIEW"
+python3 -B -c 'import json,sys; s=json.load(sys.stdin)["scope"]; print(s["team"]["name"],s["authority"]["onePass"],s["authority"]["remaining"],len(s["pages"]))' < "$REVIEW"
+```
+
+For one Standard phase select its `draft` row and use `--decision approve`.
+Check the phase number and order. The queue refuses individual phase
+approval with automatic worker balancing. Use the complete initial plan
+or the team's own view to check possible reassignments. Free intake, automatic
+new tasks and later draft changes keep their separate controls.
+
+The private JSON includes all pages, phase barriers, task text, long
+instructions, constraints and stage assignments. Inspect models, effort
+and slot identities under `scope.authority.slots`. Match target hashes
+against the original installation. Session paths and account credentials
+stay out of the slot summary. The full review can contain sensitive task
+text and must stay private.
+
+Check `onePass`, `remaining`, expiry and the hourly limit. The estimate
+uses the guest's scheduler calculation including unfinished releases.
+Retries may need more operations. A plan above the remaining budget is
+refused. Plan and phase reviews are bounded to 128 pages and 1 MiB.
+Other decisions keep their 128 KiB limit. Oversized reviews stop.
+
+Use the **apply** command below for the reviewed operator only. The final
+offer is bound to the exact approved digest, including earlier pages.
+Use **outcome** with the original file and digest if interrupted, even if
+the command may not have reached the guest. The pin expires with the
+retained offer history. Never repeat an uncertain application. To cancel
+before applying, look up the unused offer's outcome to retire it.
+See [queue integration tests](test_queue_plans.py).
 
 ## Open and review
 

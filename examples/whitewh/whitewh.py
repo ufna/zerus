@@ -615,36 +615,8 @@ class Project:
                    for stage, rule in task.get("model_routes", {}).items())
 
     def estimate(self, extra=(), consult=False, phase_number=None, *, all_phases=False):
-        """One pass over the chosen drafts and all unfinished releases. No retries."""
-        outstanding = 0
-        slots = set()
-        phase_number = phase_number or self.meta["selected"]
-        for task in (*self.tasks.values(), *extra):
-            if not all_phases and self.draft(task) and task["phase"] != phase_number:
-                continue
-            if task["state"] in ("accepted", "held"):
-                continue
-            # A member allowed to wait can consume a second, distinct send.
-            outstanding += int("may_wait" in task)
-            if "standby" in task:
-                slots.add(task["standby"])
-                outstanding += int(task["rounds"] > 1)
-            index = task["index"] + int(task["state"] == "running")
-            for kind in self.stages(task)[index:]:
-                slot = executor(task, kind)
-                if slot:
-                    slots.add(slot)
-                    outstanding += 1
-        occupied = {int(i) for i in self.meta["sessions"]}
-        occupied.update(row["slot"] for row in self.pending.values() if row["kind"] == "start")
-        for item in self.meta.get("inbox", []):
-            if item["state"] in ("queued", "starting"):
-                outstanding += 1
-                slots.add(1)
-        if consult:
-            outstanding += 1
-            slots.add(1)
-        return outstanding + len(slots - occupied)
+        return estimate_operations(self.meta, (*self.tasks.values(), *extra), self.pending.values(),
+                                   consult=consult, phase_number=phase_number, all_phases=all_phases)
 
     def wait(self, task):
         if self.draft(task):
@@ -814,6 +786,39 @@ def executor(task, kind, count=TARGET_COUNT):
     workers = range(2, count)
     test = workers[(owner - 1) % len(workers)] if owner in workers else workers[min(1, len(workers) - 1)]
     return task["routes"][i] or (count, count if test == owner else test, 1)[i]
+
+
+def estimate_operations(meta, tasks, pending, *, consult=False, phase_number=None, all_phases=False):
+    """One pass over the chosen drafts and all unfinished releases. No retries."""
+    outstanding = 0
+    slots = set()
+    phase_number = phase_number or meta["selected"]
+    for task in tasks:
+        if not all_phases and not meta["phases"][task["phase"] - 1]["released"] and task["phase"] != phase_number:
+            continue
+        if task["state"] in ("accepted", "held"):
+            continue
+        # A member allowed to wait can consume a second, distinct send.
+        outstanding += int("may_wait" in task)
+        if "standby" in task:
+            slots.add(task["standby"])
+            outstanding += int(task["rounds"] > 1)
+        index = task["index"] + int(task["state"] == "running")
+        for kind in ["work", *meta["catalog"][task["pipeline"]]][index:]:
+            slot = executor(task, kind, len(meta["roles"]))
+            if slot:
+                slots.add(slot)
+                outstanding += 1
+    occupied = {int(i) for i in meta["sessions"]}
+    occupied.update(row["slot"] for row in pending if row["kind"] == "start")
+    for item in meta.get("inbox", []):
+        if item["state"] in ("queued", "starting"):
+            outstanding += 1
+            slots.add(1)
+    if consult:
+        outstanding += 1
+        slots.add(1)
+    return outstanding + len(slots - occupied)
 
 
 def validate_task(task):
