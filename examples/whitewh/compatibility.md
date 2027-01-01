@@ -11,6 +11,11 @@ sessions, records their numeric verdicts and owns the plan. The **Test**
 stage records what an agent reports. To require a measured run, add a
 **Build** gate and verify the evidence for that attempt. Operator steps
 below use the [source operator CLI](control.md) and its [session contract](../../docs/provider-sessions.md).
+The [Linux console](console.md) can attach the app to this same source
+operator through the existing display socket. It supports team controls,
+bounded history, a usage snapshot and one pre-reviewed local Build or
+Land proposal at a time. Source checkout preparation and operator
+configuration still require the kit.
 
 ## Five scenarios
 
