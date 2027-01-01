@@ -4,6 +4,7 @@ import base64
 from contextlib import contextmanager
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -91,6 +92,12 @@ class VoiceTerminal(native.StartupFixture):
     def test_detached_ordered_send_recovers_after_server_output_covers_composer(self):
         self.check_detached_recovery("full")
 
+    def test_detached_ordered_send_recovers_after_styled_server_log(self):
+        self.check_detached_recovery("log")
+
+    def test_styled_server_log_cannot_authorize_sending_over_a_draft(self):
+        self.check_detached_recovery("log", direct=True)
+
     def test_detached_ordered_send_recovers_partial_rule_overwrite(self):
         self.check_detached_recovery("rule")
 
@@ -131,20 +138,30 @@ class VoiceTerminal(native.StartupFixture):
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertEqual(field("window_height"), height)
         self.assertIn("UNSENT_DRAFT", self.screen())
-        if damage_type != "full":
+        hidden_draft = damage_type == "full" or (damage_type == "log" and direct)
+        if not hidden_draft:
             self.t("send-keys", "-t", self.name, "C-u")
             self.until("cleared draft", lambda: "› Ask Codex to do anything" in self.screen())
 
         # Emulate damage in tmux output only. No bytes go to Codex input.
         row = int(field("cursor_y")) + 1
         width = int(field("pane_width"))
-        if damage_type == "full":
+        if damage_type in ("full", "log"):
             # A resident server overwrote both sides of the cursor and the
             # model footer. Only the last shortcuts line survived.
             noise = "synthetic server diagnostic ".ljust(width, "x")
-            damage = "".join(f"\x1b[{i};1H{noise}" for i in range(row - 2, row + 2))
+            log = noise
+            if damage_type == "log":
+                # tmux can retain two old cells ahead of a tracing record.
+                log = ("-t\x1b[2m2026-01-02T03:04:05.123456Z\x1b[0m \x1b[31mERROR\x1b[0m "
+                       "\x1b[2mcodex_core::tools::router:\x1b[0m \x1b[3merror\x1b[0;2m=\x1b[0m")
+                log += "x" * (width - len(re.sub(r"\x1b\[[0-9;]*m", "", log)))
+            damage = "".join(f"\x1b[{i};1H{log if i == row else noise}" for i in range(row - 2, row + 2))
             damage += f"\x1b[{row + 2};1H\x1b[2Kend of diagnostic"
-            damage += f"\x1b[{row + 3};1H\x1b[2K                 ? for shortcuts\x1b[{row};3H"
+            # Only the short hint survives in the styled case. A separate
+            # native footer can remain below the fragment on a taller UI.
+            erase = "\x1b[J" if damage_type == "log" else "\x1b[2K"
+            damage += f"\x1b[{row + 3};1H{erase}                 \x1b[1m?\x1b[0m for shortcuts\x1b[{row};3H"
             marker = "end of diagnostic"
         elif damage_type == "rule":
             # The server wrote from the cursor, leaving the prompt marker
@@ -170,7 +187,7 @@ class VoiceTerminal(native.StartupFixture):
                 [str(HGS), "send", self.name, "--json"], env=self.env,
                 input=json.dumps(request), text=True, capture_output=True, timeout=25,
             )
-            if damage_type == "full":
+            if hidden_draft:
                 self.assertEqual(result.returncode, 1, result)
                 self.assertIn("draft", result.stderr)
                 self.until("uncovered draft", lambda: "UNSENT_DRAFT" in self.screen())
@@ -185,7 +202,7 @@ class VoiceTerminal(native.StartupFixture):
             return
         self.assertEqual(offer()["status"], "waiting_for_idle")
         self.assertFalse(any(row["texts"][-1:] == [text] for row in self.server.requests))
-        if damage_type == "full":
+        if hidden_draft:
             # The overwritten screen concealed a real draft. A fresh check
             # must leave it untouched until the person clears it.
             self.until("uncovered draft", lambda: "UNSENT_DRAFT" in self.screen())

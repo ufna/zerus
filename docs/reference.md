@@ -3732,6 +3732,9 @@ In existing direct voice sessions an older server may have printed a
 diagnostic over the composer. Zerus also requests a redraw if one horizontal
 rule is intact and the other partially overwritten, or if plain text fills
 the cursor row and both adjacent rows above a surviving shortcuts hint.
+These three rows can also contain a Codex log with a dim timestamp,
+severity and module name, even if the log wraps onto the next row.
+An ordinary dim placeholder alone does not establish log damage.
 In tmux, Zerus grows a detached, automatically sized single-pane window
 by one row, up to 192 rows. It skips linked windows and remembers the last
 request on the pane to avoid repeated resizing. Other supported terminal

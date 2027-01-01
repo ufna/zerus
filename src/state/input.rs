@@ -1511,19 +1511,45 @@ fn codex_server_overwrite(screen: &str, x: usize, y: usize, columns: usize) -> b
         return true;
     }
     // Longer output can cover both rules and the complete cursor row.
+    // A tracing record may start mid-line and wrap across these rows.
+    let mut output = String::new();
+    let mut dim = false;
     for row in [above, prompt, below] {
         let cells = styled_cells(row, &mut TerminalStyle::default());
         let plain: String = cells.iter().map(|(ch, _)| ch).collect();
         if plain.width() != columns || plain.trim().is_empty()
             || plain.trim_start().starts_with(['›', '»', '─'])
-            || cells.iter().any(|(_, style)| style.dim || style.inverse || style.background)
+            || cells.iter().any(|(_, style)| style.inverse || style.background)
         {
             return false;
         }
+        dim |= cells.iter().any(|(_, style)| style.dim);
+        output.push_str(&plain);
     }
-    // The status line can wrap. Never search history for a matching hint.
-    rows.by_ref().take(3).any(|row| settle::plain(row).trim() == "? for shortcuts")
-        && rows.all(|row| settle::plain(row).trim().is_empty())
+    if dim {
+        // Codex dims timestamps and targets. Keep rejecting arbitrary faint
+        // content, including the placeholder and partially drawn UI.
+        static LOG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(concat!(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z +",
+                r"(?:ERROR|WARN|INFO|DEBUG|TRACE) +codex(?:_[a-z0-9]+)*(?:::[a-zA-Z0-9_]+)*: ",
+            )).unwrap()
+        });
+        if !LOG.is_match(&output) {
+            return false;
+        }
+    }
+    // The shortcuts hint can survive next to a warning or one row above
+    // it. Check only the status area, never a hint in the history.
+    let mut footer: Vec<_> = rows.by_ref().take(3).map(settle::plain).filter(|s| !s.trim().is_empty()).collect();
+    if footer.last().is_some_and(|line| codex_warning_footer(line)) {
+        footer.pop();
+    }
+    footer.last().is_some_and(|s| {
+        let line = s.trim();
+        line == "? for shortcuts"
+            || (line.starts_with("← for agents · ? for shortcuts") && codex_shortcuts_footer(line))
+    }) && rows.all(|row| settle::plain(row).trim().is_empty())
 }
 
 /// Codex draws a full-width rule above and below the composer when its theme
@@ -4669,6 +4695,40 @@ and then stop"));
         assert!(!candidate(&rule, "› draft", &rule));
         assert!(!candidate(&rule, "› draft", "short───"));
         assert!(!candidate("output", "› draft", &broken));
+    }
+
+    #[test]
+    fn styled_codex_server_logs_can_only_request_a_redraw() {
+        let line = "x".repeat(108);
+        let at = "2026-01-02T03:04:05.123456Z";
+        let log = format!("-t\x1b[2m{at}\x1b[0m \x1b[31mERROR\x1b[0m \x1b[2mcodex_core::tools::router:\x1b[0m \x1b[3merror\x1b[0;2m=\x1b[0m");
+        let hint = "                 \x1b[1m?\x1b[0m for shortcuts";
+        let screen = format!("{line}\n{log}{}\n{line}\n{line}\nend\n{hint}\n",
+            "x".repeat(108 - settle::plain(&log).len()));
+        let candidate = |frame: &str| codex_server_overwrite(frame, 2, 1, 108);
+        assert!(candidate(&screen));
+        assert!(!composer_empty("codex", &screen, 2, 1));
+        assert!(!candidate(&screen.replace("codex_core", "other_tool")));
+        assert!(!candidate(&screen.replace(at, &"x".repeat(at.len()))));
+        assert!(!candidate(&screen.replace(hint, "Approve?")));
+        assert!(!candidate(&format!("{screen}draft")));
+        let footer = "← for agents · ? for shortcuts      ⚠ 3 warnings · f2 to view";
+        assert!(candidate(&screen.replace(hint, footer)));
+        assert!(!candidate(&screen.replace(hint, &format!("{footer} draft"))));
+        assert!(!candidate(&format!("{screen}{footer}")));
+        let short = format!("{line}\n{line}\n{line}\nend\n{hint}\n");
+        assert!(candidate(&format!("{short}  ⚠ 3 warnings · f2 to view")));
+        assert!(!candidate(&format!("{short}  ⚠ 3 warnings · enter to approve")));
+        assert!(!candidate(&format!("{short}draft\n")));
+        for style in ["\x1b[7m", "\x1b[48;5;1m"] {
+            assert!(!candidate(&format!("{style}{screen}")));
+        }
+        // The log prefix can span the prompt and the bottom border.
+        let start = format!("{line}\n{}\x1b[2m{at}\x1b[0m WARN ", "x".repeat(108 - at.len() - 6));
+        let target = "codex_app_server::transport: ";
+        let wrapped = format!("{start}\n{target}{}\n{hint}", "x".repeat(108 - target.len()));
+        assert!(candidate(&wrapped));
+        assert!(!candidate(&format!("{wrapped}\n{line}")));
     }
 
     #[test]
