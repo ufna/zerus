@@ -245,6 +245,8 @@ export const selected = createMemo<Session | undefined>(() => {
     ?? (archiveReveal()?.session.key === key ? archiveReveal()!.session : undefined) : undefined;
 });
 
+export const backgroundSession = (s: Session) => s.status === "background" && s.state !== "archived";
+
 /**
  * A state filter's membership (zerus-sa9qn.18). A quiet supervised child's unread
  * reply, retry or limit waits for its parent, so Needs attention and Active
@@ -259,7 +261,7 @@ export function matchesFilter(s: Session, f: StateFilter, connected?: boolean): 
     // eligibility still reads catalog freshness where the action runs.
     case "attention": return filterAttention(s, connected ?? computerConnected(s.computer));
     case "active": return filterActive(s, connected ?? computerConnected(s.computer));
-    case "background": return s.status === "background" && s.state !== "archived" && computerFresh(s.computer);
+    case "background": return backgroundSession(s) && computerFresh(s.computer);
     case "paused": return s.status === "paused";
     case "archived": return s.state === "archived";
   }

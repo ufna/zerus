@@ -12,9 +12,11 @@ export function activityMeasureWindow(range: Pick<Range, "startIndex" | "endInde
 }
 
 /** Opening a transcript needs the final viewport, including an optional saved row. */
-export function activityOpeningWindow(count: number, viewportHeight: number, anchorIndex: number): number[] {
-  if (!count) return [];
-  const rows = Math.max(1, Math.ceil(viewportHeight / ACTIVITY_ESTIMATED_ROW_HEIGHT));
+export function activityOpeningWindow(count: number, viewportHeight: () => number, anchorIndex: number): number[] {
+  // Even a single visible row covers a short transcript with overscan.
+  // Reading clientHeight here would force layout during session selection.
+  if (count <= ACTIVITY_OVERSCAN + 1) return Array.from({ length: count }, (_, i) => i);
+  const rows = Math.max(1, Math.ceil(viewportHeight() / ACTIVITY_ESTIMATED_ROW_HEIGHT));
   const startIndex = anchorIndex >= 0 ? anchorIndex : Math.max(0, count - rows);
   return activityMeasureWindow({ startIndex, endIndex: Math.min(count - 1, startIndex + rows - 1) }, count);
 }

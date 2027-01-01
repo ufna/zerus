@@ -48,6 +48,8 @@ struct Prepared {
     synced: Option<coverage::SyncedCertificate>,
     #[cfg(target_os = "macos")]
     checked_burst: bool,
+    #[cfg(target_os = "macos")]
+    first_root_check: Option<String>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -59,6 +61,8 @@ impl Prepared {
             synced: None,
             #[cfg(target_os = "macos")]
             checked_burst: false,
+            #[cfg(target_os = "macos")]
+            first_root_check: None,
         }
     }
 }
@@ -768,6 +772,10 @@ fn begin(store: &Store, base: i64) -> anyhow::Result<Scan> {
     scan(&store.db)?.ok_or_else(|| anyhow::anyhow!("Missing display scan"))
 }
 fn save(store: &Store, s: &Scan) -> anyhow::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if s.base == 0 && store.index == store::Index::Certified {
+        point::retire_expired_base(store)?;
+    }
     store.db.execute(
         "UPDATE scan SET phase=?1,folder=?2,after_key=?3,problems=?4 WHERE id=1 AND generation=?5",
         params![s.phase, s.folder, s.after, s.problems, s.generation],
@@ -1240,9 +1248,14 @@ fn collect(store: &Store, until: Instant) -> anyhow::Result<()> {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn same_point_namespace(old: &str, new: &str, key: &Key) -> anyhow::Result<bool> {
+    let parent = Path::new(&key.0).parent().and_then(Path::to_str).unwrap_or_default();
+    same_namespace_except(old, new, parent)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn same_namespace_except(old: &str, new: &str, parent: &str) -> anyhow::Result<bool> {
     let old: Vec<Value> = serde_json::from_str(old)?;
     let new: Vec<Value> = serde_json::from_str(new)?;
-    let parent = Path::new(&key.0).parent().and_then(Path::to_str).unwrap_or_default();
     let folders = storage::BINDING_DIRS.into_iter().chain(CONTROL_DIRS);
     Ok(old.len() == storage::BINDING_DIRS.len() + CONTROL_DIRS.len() && old.len() == new.len()
         && folders.zip(old.iter().zip(&new)).all(|(folder, (before, after))| {
@@ -2107,8 +2120,11 @@ impl Background {
         let batch = self.changes.as_mut().unwrap().point_barrier(STEP_ENTRIES, until).unwrap();
         assert!(batch.caught_up && !batch.restart && batch.keys.len() == count);
         self.next_point_budget = Some(changes::Changes::TEST_DELIVERY);
-        let pass = self.prepared.as_ref().map_or(PointPass::Initial, |p| p.pass);
-        &mut self.prepared.insert(Prepared::new(batch, pass)).batch.keys
+        let prior = self.prepared.take();
+        let pass = prior.as_ref().map_or(PointPass::Initial, |p| p.pass);
+        let mut next = Prepared::new(batch, pass);
+        next.first_root_check = prior.and_then(|p| p.first_root_check);
+        &mut self.prepared.insert(next).batch.keys
     }
 
     #[cfg(all(test, target_os = "macos"))]
@@ -2707,7 +2723,20 @@ impl Background {
             if let (true, Some((true, dirs, gap))) = (idle_cut, current.as_ref()) {
                 #[cfg(any(target_os = "linux", target_os = "macos"))]
                 if let Some(new) = observed.as_ref().filter(|new| {
-                    *new != dirs && store.index == store::Index::Certified && membership.is_none()
+                    if *new == dirs || store.index != store::Index::Certified {
+                        return false;
+                    }
+                    // First use can create several cache directories in the
+                    // legacy binding root while the writer is released. If
+                    // only that same root changed again, discard the stale
+                    // check and allow one fresh roster and native barrier.
+                    #[cfg(target_os = "macos")]
+                    if candidate.first_root_check.as_ref().is_some_and(|first| {
+                        first != *new && same_namespace_except(first, new, "").unwrap_or(false)
+                    }) {
+                        return true;
+                    }
+                    membership.is_none()
                 }) {
                     drop(store);
                     #[cfg(test)]
@@ -2723,7 +2752,14 @@ impl Background {
                     point_stats.continuing = true;
                     batch.entries = 0;
                     batch.caught_up = false;
-                    self.prepared = Some(Prepared::new(batch, pass));
+                    let next = Prepared::new(batch, pass);
+                    #[cfg(target_os = "macos")]
+                    let next = Prepared {
+                        first_root_check: (membership.is_none() && same_namespace_except(dirs, new, "").unwrap_or(false))
+                            .then(|| new.clone()),
+                        ..next
+                    };
+                    self.prepared = Some(next);
                     return Ok(point_stats);
                 }
                 clone_reason = CloneReason::Membership;

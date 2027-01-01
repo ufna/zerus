@@ -546,6 +546,45 @@ fn idle_membership_releases_the_writer_and_rechecks_late_bindings() {
 }
 
 #[test]
+fn cache_creation_during_a_root_check_allows_just_one_new_roster() {
+    for keep_changing in [false, true] {
+        let dir = fixture();
+        let root = dir.path().canonicalize().unwrap();
+        let file = path(&root);
+        let row = live_record();
+        write_at(&root, &file, &row, |publication| {
+            storage::atomic_observed(&file, &row.to_string(), publication)
+        }).unwrap();
+        let mut work = None;
+        let original = publish(&root, &mut work);
+        fs::create_dir(root.join("first-cache")).unwrap();
+        for i in 0..2 {
+            if i == 0 || keep_changing {
+                let folder = root.join(format!("more-cache-{i}"));
+                work.as_mut().unwrap().before_membership = Some(Box::new(move || {
+                    fs::create_dir(folder)?;
+                    Ok(())
+                }));
+            }
+            let check = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+            assert!(check.continuing && !check.complete && check.started.is_none());
+            assert!(work.as_ref().unwrap().before_membership.is_none());
+            work.as_mut().unwrap().await_points(0);
+        }
+        let step = repair::background_for(&root, store::Index::Certified, &mut work).unwrap();
+        assert_eq!(step.complete, !keep_changing);
+        assert!(!step.continuing && step.published_cut.is_none());
+        if keep_changing {
+            assert!(publish(&root, &mut work).generation > original.generation);
+        } else {
+            let reader = Store::read_listing(&root, store::Index::Certified).unwrap();
+            assert_eq!(reader.active_cut().unwrap().as_ref(), Some(&original));
+            assert!(reader.covers(&original));
+        }
+    }
+}
+
+#[test]
 fn marker_retry_reuses_only_the_exact_synced_file_and_still_needs_delivery() {
     for case in ["same", "writer", "replaced", "late"] {
         let dir = fixture();
