@@ -1,5 +1,5 @@
-import { clearProviderFocus, focusedProvider } from "../../extensions/providerSessionGroups";
-import { For, Show, batch, createEffect, createMemo, createSignal } from "solid-js";
+import { clearProviderFocus, focusedProvider, providerNotices } from "../../extensions/providerSessionGroups";
+import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import {
   activeProvider, initialProvider, localProviders, providerSelection, resultNoteNotice, sameInstallation,
 } from "../../extensions/providerWorkspace";
@@ -45,6 +45,17 @@ function Providers(props: { session?: string }) {
   }
   const label = (id: string) => activeProvider(id)?.name ?? id;
   const duplicate = (id: string) => localProviders().some(other => other !== id && label(other) === label(id));
+  const sources = createMemo(() => props.session ? [] :
+    localProviders().filter(id => providerNotices(id)?.length));
+  const count = () => sources().reduce((n, id) => n + (providerNotices(id)?.length ?? 0), 0);
+  let summary: HTMLDetailsElement | undefined;
+  const choices = new Map<string, HTMLButtonElement>();
+  function open(id: string) {
+    if (!sources().includes(id)) return;
+    pick(id);
+    if (summary) summary.open = false;
+    choices.get(id)?.focus();
+  }
   return <section class="provider-screen">
     <div class="provider-panel">
       <header>
@@ -56,13 +67,36 @@ function Providers(props: { session?: string }) {
             : tr("This provider can use its own files and what you enter here. It cannot read your conversations or use the network.")}</p>
         <Show when={activeProvider(provider())?.session?.resultTextBytes}>{bytes => <p>{resultNoteNotice(bytes())}</p>}</Show>
       </header>
+      <Show when={count() > 0}>
+        <details ref={summary} class="provider-bulletin">
+          <summary>
+            <Icon name="chevron-down" size={14} />
+            {tr("Needs attention")} <strong>{count()}</strong>
+          </summary>
+          <For each={sources()}>{id =>
+            <section>
+              <header>
+                <div>
+                  <strong><bdi>{label(id)}</bdi></strong>
+                  <Show when={label(id) !== id}><small dir="ltr">{id}</small></Show>
+                </div>
+                <button type="button" class="btn" aria-label={tr("Open %1", id)}
+                  onClick={() => open(id)}>{tr("Open")}</button>
+              </header>
+              <ul><For each={providerNotices(id)}>{item => <li><bdi>{item}</bdi></li>}</For></ul>
+            </section>
+          }</For>
+        </details>
+      </Show>
       <div class="provider-picker" role="group" aria-label={tr("Provider")}>
-        <For each={localProviders()}>{id =>
-          <button type="button" class="btn" aria-pressed={provider() === id} title={id} onClick={() => pick(id)}>
+        <For each={localProviders()}>{id => {
+          onCleanup(() => choices.delete(id));
+          return <button ref={node => { choices.set(id, node); }} type="button" class="btn"
+            aria-pressed={provider() === id} title={id} onClick={() => pick(id)}>
             <bdi>{label(id)}</bdi>
             <Show when={duplicate(id)}><small dir="ltr">{id}</small></Show>
-          </button>
-        }</For>
+          </button>;
+        }}</For>
       </div>
       <Show when={target()} keyed>{item =>
         <ProviderSurface binding={item.binding} current={() => target() === item}

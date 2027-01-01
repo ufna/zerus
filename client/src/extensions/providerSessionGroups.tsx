@@ -17,17 +17,34 @@ type Focus = {
 const target = Symbol("provider group target");
 type Display = SessionGroupMember & { [target]?: string };
 const empty: Snapshots = new Map();
-const [snapshots, publish] = createSignal(empty);
+const [projections, publish] = createSignal(empty);
+// The poller preserves the groups array for an unchanged activation and
+// membership. A notice alone must not trigger another join against the fleet.
+const [snapshots, setMembership] = createSignal(empty, {
+  equals: (a, b) => a.size === b.size && [...a].every(([id, entry]) => b.get(id)?.groups === entry.groups),
+});
 const [focus, setFocus] = createSignal<Focus>();
+
+export function providerNotices(id: string): readonly string[] | undefined {
+  return projections().get(id)?.notices;
+}
 
 export function mountProviderGroups(ids: () => readonly string[], installation?: (id: string) => string | undefined) {
   const groups = trackProviderGroups(ids, installation);
-  createEffect(() => publish(groups()));
+  createEffect(() => {
+    const current = groups();
+    const membership = new Map<string, ProviderGroups>();
+    for (const [id, entry] of current) {
+      if (entry.groups.length) membership.set(id, { generation: entry.generation, groups: entry.groups });
+    }
+    publish(current);
+    setMembership(membership);
+  });
   createEffect(() => {
     const active = focus();
     if (active && !active.current()) setFocus(undefined);
   });
-  onCleanup(() => { publish(empty); setFocus(undefined); });
+  onCleanup(() => { publish(empty); setMembership(empty); setFocus(undefined); });
 }
 
 export const clearProviderFocus = () => setFocus(undefined);

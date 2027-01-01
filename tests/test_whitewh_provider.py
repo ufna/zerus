@@ -396,6 +396,9 @@ class WhiteWh(workflow.Workflow):
         def page(package):
             return dispatch("display", request=dict(self.page, provider=package, op="view"))
 
+        def notices(package):
+            return dispatch("display", request=dict(op="groups", provider=package, notices="1"))
+
         folder = self.owner.project
         self.enterContext(chdir(folder))
         info = folder.stat()
@@ -404,7 +407,7 @@ class WhiteWh(workflow.Workflow):
         pins = {}
         for key in ("docs", "ops"):
             package = PACKAGE + "-" + key
-            plan = dict(format="whitewh.team/1", name=key, goal="Check the draft",
+            plan = dict(format="whitewh.team/1", name="Same plan", goal="Check the draft",
                         members=["Lead", "Writer", "Reviewer"], phases=[
                             dict(name="Check", barrier=True, tasks=[
                                 dict(text="Read one file", criteria="Explain", minutes=6, owner=2,
@@ -419,23 +422,36 @@ class WhiteWh(workflow.Workflow):
                               scope=dict(targets=targets))["providers"]
             enabled, = [v for v in active if v["id"] == package]
             pins[package] = dict(id=package, generation=enabled["generation"])
+            self.assertNotIn("notices", dispatch("display", request=dict(GROUPS, provider=package)))
+            self.assertIn("draft", notices(package)["notices"][0])
             self.assertTrue(dispatch("tick", **pins[package])["idle"])
-            self.assertEqual(page(package)["view"]["title"], key + " / Plan")
+            self.assertEqual(page(package)["view"]["title"], "Same plan / Plan")
         self.assertEqual(len(self.owner.cli("access", {})["entries"]), 2)
         first, second = pins
         offer = page(first)
+        first_read, second_read = notices(first), notices(second)
+        self.assertNotEqual(first_read["generation"], second_read["generation"])
+        self.assertEqual(first_read["notices"], second_read["notices"])
+        self.assertIn("draft", first_read["notices"][0])
+        self.assertFalse(first_read["groups"])
         wrong = dict(self.page, provider=second, op="command", token=offer["token"], id="approve")
         self.assertEqual(dispatch("display", request=wrong), {"status": "stale"})
         self.assertEqual(dispatch("display", request=dict(wrong, provider=first)), {"status": "applied"})
+        self.assertEqual(notices(first)["notices"], [])
+        self.assertEqual(notices(second), second_read)
+        self.assertFalse(self.test.admissions)
         self.assertNotIn("approve", {a["id"] for a in page(first)["view"]["actions"]})
         with self.assertRaises(session_desktop.Failure):
             dispatch("disable", id=second, generation=pins[first]["generation"])
         for package in pins:
             ended = dispatch("disable", **pins[package])["providers"]
+            with self.assertRaises(session_desktop.Failure):
+                notices(package)
             entry, = [v for v in ended if v["id"] == package]
             remaining = dispatch("remove", id=package, generation=entry["generation"])["providers"]
             if package == first:
                 self.assertEqual([x["id"] for x in remaining], [second])
+                self.assertEqual(notices(second), second_read)
                 self.assertTrue(dispatch("tick", **pins[second])["idle"])
                 self.assertIn("approve", {a["id"] for a in page(second)["view"]["actions"]})
         self.assertFalse(remaining)

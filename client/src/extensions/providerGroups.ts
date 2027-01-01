@@ -14,7 +14,7 @@ export type ProviderGroupMember = {
   selection?: string;
 };
 export type ProviderGroup = { id: string; label: string; members: ProviderGroupMember[] };
-export type ProviderGroups = { generation: string; groups: ProviderGroup[] };
+export type ProviderGroups = { generation: string; groups: ProviderGroup[]; notices?: string[] };
 
 function exact(value: unknown, ...keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value) &&
@@ -33,9 +33,20 @@ function label(value: unknown): value is string {
 // Reject the whole projection on an ambiguous binding. Rebuild in a stable
 // field order so key order on the wire never invalidates an unchanged view.
 export function parseProviderGroups(value: unknown): ProviderGroups | undefined {
-  if (!exact(value, "generation", "groups") || !uuid(value.generation) ||
+  const withNotices = exact(value, "generation", "groups", "notices");
+  if ((!withNotices && !exact(value, "generation", "groups")) || !uuid(value.generation) ||
       !Array.isArray(value.groups) || value.groups.length > 16) return;
   const groups: ProviderGroup[] = [];
+  const projection: ProviderGroups = { generation: value.generation, groups };
+  if (withNotices) {
+    if (!Array.isArray(value.notices) || value.notices.length > 8) return;
+    const notices = new Set<string>();
+    for (const notice of value.notices) {
+      if (!validInput(notice) || notices.has(notice)) return;
+      notices.add(notice);
+    }
+    projection.notices = [...notices];
+  }
   const ids = new Set<string>();
   const bindings = new Set<string>();
   const selections = new Set<string>();
@@ -67,7 +78,7 @@ export function parseProviderGroups(value: unknown): ProviderGroups | undefined 
     }
     groups.push({ id: group.id, label: group.label, members });
   }
-  return { generation: value.generation, groups };
+  return projection;
 }
 
 // Discovery bounds the list to four providers. A slot belongs to one visible,
@@ -96,13 +107,21 @@ export function trackProviderGroups(ids: () => readonly string[], installation?:
       } catch { /* A missing or unavailable provider no longer contributes any groups. */ }
       if (active.get(provider) !== slot) continue;
       setGroups(previous => {
+        const prior = previous.get(provider);
         // Allow one contested poll only when the operator reverified the same activation.
-        if (busy && !slot.deferred && previous.get(provider)?.generation === busy) {
+        if (busy && !slot.deferred && prior?.generation === busy) {
           slot.deferred = true;
-          return previous;
+          // Keep only membership for this poll. Notices require a fresh read.
+          if (!prior.notices) return previous;
+          return new Map(previous).set(provider, { generation: busy, groups: prior.groups });
         }
         slot.deferred = false;
-        if (JSON.stringify(previous.get(provider)) === JSON.stringify(next)) return previous;
+        if (!prior && !next) return previous;
+        if (prior && next && prior.generation === next.generation &&
+            JSON.stringify(prior.groups) === JSON.stringify(next.groups)) {
+          if (JSON.stringify(prior.notices) === JSON.stringify(next.notices)) return previous;
+          next.groups = prior.groups;
+        }
         const updated = new Map(previous);
         if (next) updated.set(provider, next);
         else updated.delete(provider);

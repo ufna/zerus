@@ -245,8 +245,17 @@ mod supported {
         .map_err(|_| missing)?
     }
 
+    fn display_request(mut request: Value) -> Value {
+        // Only negotiate this on the bundled operator. An external display
+        // socket can still implement the original strict groups request.
+        if request["op"] == "groups" {
+            request["notices"] = json!("1");
+        }
+        json!({"op":"display", "request":request})
+    }
+
     pub(super) async fn display(app: &AppHandle, request: Value) -> Result<Value> {
-        call(&directory(app), json!({"op":"display", "request":request})).await
+        call(&directory(app), display_request(request)).await
     }
 
     fn read(path: &Path) -> Result<String> {

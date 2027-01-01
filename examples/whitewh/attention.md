@@ -1,5 +1,22 @@
 # Check several WhiteWh teams
 
+## Desktop
+
+Open **Local providers** and expand **Needs attention**. Each active team
+can report up to eight items. A decision and a limit warning can appear
+together. Check the package ID under the team name before choosing **Open**.
+It selects that provider without sending a command. For a report, go to
+**Workflow**, then **Waiting for you** to inspect the attempt. Only the
+team's current controls can apply a decision.
+
+This list refreshes with session groups while the desktop is visible.
+Busy or unavailable providers may have no entries. The extension sees its
+own 128-operation ceiling. A smaller host grant can run out sooner.
+Check the operator's audit before diagnosing a stalled installation.
+Older hosts and programs still show the individual provider pages.
+
+## Source installations
+
 Use the read-only queue on the Linux computer that holds the
 [source operators](control.md). It checks only the folders you name. It
 does not discover desktop installations, contact owners, run an installed

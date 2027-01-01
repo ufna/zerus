@@ -239,8 +239,8 @@ Set module attribute `API = {"view":1, "command":1, "outcome":1, "migrate":1, "n
 for the methods provided. Each receives `(path, event)` without a call port.
 
 * `groups` is optional in the [session operator](provider-sessions.md#session-groups).
-  Advertise `"groups":1` and implement `groups(path, event)`. The event is
-  `{}`. The module is imported under a read-only mount. Open existing
+  Advertise `"groups":1` and implement `groups(path, event)`. The event
+  defaults to `{}`. The module is imported under a read-only mount. Open existing
   databases for reading only and return `{"groups":[]}` before the first
   checkpoint. Use only handles from confirmed starts in this installation.
 
@@ -259,11 +259,32 @@ for the methods provided. Each receives `(path, event)` without a call port.
   optional primary per group can collect peers. Set every `primary` to
   `false` for peers without hierarchy. Never send a machine name, session
   name, path or route. An invalid report drops the entire projection.
-  The only optional field in the report is `"memberTabs":1` alongside
-  `"groups"`. Include it to open a member's view from their session card.
+  Include the optional `"memberTabs":1` alongside `"groups"` to open a
+  member's view from their session card.
   The display simulator has no confirmed session launches and returns
   `unsupported`. See [Foundry](../examples/foundry/foundry.py) and
   [Tide](../scripts/extensions/provider_lab/tide.py) for working examples.
+* To report items needing attention on the **Local providers** page,
+  add `"notices":1` to `API` alongside `"groups":1`. Only include a
+  `notices` array in your groups report if the event explicitly offers
+  `notices/1`. This also works before the first session starts.
+
+  ```python
+  def groups(path, event):
+      report = {"groups": []}
+      if "notices/1" in event.get("features", []):
+          report["notices"] = ["Review the pending change in Settings."] if needs_review(path) else []
+      return report
+  ```
+
+  Implement your own read-only `needs_review` check. Put the most important
+  item first. Use up to eight distinct printable strings, each 1–96 Unicode
+  code points with no surrounding whitespace. An empty array means no current
+  notices. Omit the field for unsupported reads, including member lookups.
+  Return only information suitable for display alongside other providers.
+  Text is displayed as written. The host checks its shape and cannot identify
+  private content. Keep task bodies, findings, paths and credentials private.
+  **Open** selects the provider. Notices carry no action or grant.
 * `view` receives `{"surface":"page","selection":null}` or
   `{"surface":"tab","selection":"..."}`. A tab selection is an opaque
   32-hex display identifier. Never use it to identify a session.

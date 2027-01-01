@@ -36,6 +36,27 @@ class TideTest(unittest.TestCase):
             self.assertEqual(self.path.read_bytes(), before)
             self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
+    def test_notices_report_only_completed_degraded_probes(self):
+        self.assertEqual(API["notices"], 1)
+        event = {"features": ["notices/1"]}
+        self.assertEqual(groups(self.path, event), {"groups": [], "notices": []})
+        self.assertFalse(self.path.exists())
+        replies = iter([
+            {"targets": ["1" * 32, "2" * 32]}, {"status": "confirmed", "session": "a" * 32},
+            {"status": "confirmed", "result": 270},
+            {"status": "confirmed", "session": "b" * 32},
+            {"status": "confirmed", "result": 0},
+        ])
+        degraded = ["West probe is degraded"]
+        for expected in ([], degraded, degraded, degraded):
+            native_step(self.path, lambda _: next(replies))
+            before = self.path.read_bytes()
+            legacy = groups(self.path, {})
+            self.assertNotIn("notices", legacy)
+            self.assertEqual(groups(self.path, event), dict(legacy, notices=expected))
+            self.assertEqual(self.path.read_bytes(), before)
+            self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
     def test_no_absence_proof_from_a_missing_panel(self):
         view(self.path, {"surface": "page"})
         panel = self.path.with_suffix(".panel")

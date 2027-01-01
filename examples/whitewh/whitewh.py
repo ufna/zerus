@@ -12,7 +12,7 @@ from contextlib import closing, contextmanager
 
 TRANSFER = None
 PLAN = None
-API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notify": 1, "migrate": 1, "graph.edit": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notify": 1, "migrate": 1, "graph.edit": 1, "notices": 1}
 # Match the number of ordered, single-use settings targets in the header.
 TARGET_COUNT = 4
 if type(TARGET_COUNT) is not int or not 3 <= TARGET_COUNT <= 16:
@@ -1691,16 +1691,87 @@ def outcome(path, event):
     return {"status": row[0] if row else "absent"}
 
 
+def notices(p):
+    """Fixed labels and bounded numbers only. A gate can coexist with other decisions."""
+    m, tasks = p.meta, p.tasks
+    inbox = m.get("inbox", [])
+    require(len(inbox) <= INBOX_LIMIT and 1 <= len(m["phases"]) <= PHASES)
+    labels = []
+    gate = m["gate"]
+    if gate:
+        action = {"decide": "Decision needed", "owner": "Manual build review",
+                  "build": "Operator build needed", "land": "Git update pending"}[gate["kind"]]
+        n = gate["task"]
+        require(type(n) is int and n in tasks and 1 <= n <= TASKS and tasks[n]["state"] == "gate")
+        labels.append(f"{action} for task #{n}. Open Workflow / Waiting for you.")
+    # A newly submitted operation is normally unconfirmed until the next poll.
+    if m["error"] or any(r["state"] == "missing" for r in p.pending.values()):
+        labels.append("Blocked. Inspect the operator and pending receipts in Workflow.")
+    unfinished = any(t["state"] != "accepted" for t in tasks.values()) or p.has_free_phase()
+    if m["effects"] >= EFFECTS and unfinished:
+        labels.append(f"Team operation limit reached ({EFFECTS}). Check unfinished work in Workflow.")
+    held = sum(t["state"] == "held" and not escalating(p, t) for t in tasks.values())
+    files = sum(bool(t.get("renew_baseline")) for t in tasks.values())
+    if held or files:
+        counts = [f"Held tasks ({held})"] if held else []
+        if files:
+            counts.append(f"File reviews ({files})")
+        labels.append(", ".join(counts) + ". Open Workflow / Waiting for you.")
+    review = sum(i["state"] in ("ready", "answered") for i in inbox)
+    if review:
+        labels.append(f"Lead replies to review ({review}). Open Workflow / Team operations / Lead inbox.")
+    phases = {t["phase"] for t in tasks.values()}
+    drafts = [i for i, phase in enumerate(m["phases"], 1) if not phase["released"]
+              and (i in phases or phase.get("free") and not phase.get("auto"))]
+    if drafts:
+        labels.append(f"Review drafts in Phases ({slot_list(drafts)}), then open Plan.")
+    if m["paused"]:
+        labels.append("Assignments paused. Check Workflow before resuming.")
+    suggestion = (m["proposal"] or {}).get("state")
+    if suggestion == "ready":
+        labels.append("Review the Lead's pipeline suggestion in Designer.")
+    elif suggestion == "failed":
+        labels.append("Lead suggestion failed. Open Designer to review it.")
+    if any(t["state"] == "parked" and t["park"]["kind"] == "external" for t in tasks.values()):
+        labels.append("External check pending. Open the parked task in Plan to review the condition.")
+    if m["unavailable"] and unfinished:
+        labels.append("Member unavailable. Check assignments in Workflow / Members.")
+    return labels[:8]
+
+
 def groups(path, event):
-    if not path.is_file() or not marker(path).is_file():
-        return {"groups": []}
-    with reader(path) as db:
-        m = team(db)
-    members = [dict(handle=m["sessions"][str(i)], label=m["roles"][i - 1], primary=i == 1)
-               for i in SLOTS if i in m["bound"]]
-    if not members:
-        return {"groups": []}
-    return dict(groups=[dict(id="team", label=m["name"], members=members)], memberTabs=1)
+    features = event.get("features", [])
+    show = isinstance(features, list) and "notices/1" in features
+    report = {"groups": []}
+    try:
+        exists, initialized = path.is_file(), marker(path).is_file()
+        if not (exists and initialized):
+            if show:
+                require(exists == initialized)
+                seeded = PLAN is not None or TRANSFER and "cutover" in TRANSFER
+                report["notices"] = ["Review the draft in Plan before approval."] if seeded else []
+            return report
+        with reader(path) as db:
+            if show:
+                # Read one consistent plan and its indexed pending operations.
+                # Never initialize or migrate on a group refresh.
+                db.execute("BEGIN")
+                checkpoint_version(db)
+                db.row_factory = sqlite3.Row
+                p = Project(db)
+                m = p.meta
+                report["notices"] = notices(p)
+            else:
+                m = team(db)
+        members = [dict(handle=m["sessions"][str(i)], label=m["roles"][i - 1], primary=i == 1)
+                   for i in SLOTS if i in m["bound"]]
+        if members:
+            report.update(groups=[dict(id="team", label=m["name"], members=members)], memberTabs=1)
+        return report
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+        if not show:
+            raise
+        return {"groups": [], "notices": ["Team checkpoint unavailable. Check the operator."]}
 
 
 def numbers(values):

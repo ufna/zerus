@@ -297,6 +297,36 @@ it("drops malformed native responses before rendering anything actionable", asyn
   expect(host.textContent).toContain("Could not load");
 });
 
+it("groups notices even before a session starts and only navigates on Open", async () => {
+  const firstText = "<b>Inspect this update</b>";
+  ipc.invoke.mockResolvedValueOnce({ generation: crypto.randomUUID(), groups: [], notices: [firstText] })
+    .mockResolvedValueOnce({ generation: crypto.randomUUID(), groups: [], notices: ["One", "Two"] })
+    .mockResolvedValue({ token, view });
+  cleanup.push(createRoot(stop => { providerWorkspace.mount(); return stop; }));
+  await settle();
+  const host = mount(ProviderPage);
+  await settle();
+  const summary = host.querySelector("details.provider-bulletin") as HTMLDetailsElement;
+  expect(summary.open).toBe(false);
+  expect(summary.querySelector("summary strong")?.textContent).toBe("3");
+  expect(summary.querySelector("li")?.textContent).toBe(firstText);
+  expect(summary.querySelector("li b")).toBeNull();
+  summary.open = true;
+  expect([...summary.querySelectorAll("section header strong")].map(x => x.textContent))
+    .toEqual([provider, second]);
+  summary.querySelectorAll("button")[1].click();
+  await settle();
+  expect(summary.open).toBe(false);
+  expect(document.activeElement).toBe(button(second));
+  expect(button(second).getAttribute("aria-pressed")).toBe("true");
+  expect(requests()).toEqual([{ op: "groups", provider }, { op: "groups", provider: second },
+    { op: "view", ...page }, { op: "view", ...page, provider: second }]);
+  vi.spyOn(ui, "selected").mockReturnValue(row);
+  expect(mount(ProviderTab).querySelector(".provider-bulletin")).toBeNull();
+  setExtensionsPaused(true);
+  expect(host.querySelector(".provider-bulletin")).toBeNull();
+});
+
 it("opens the matched provider, respects manual switches and removes attribution on pause", async () => {
   const { trackSessionMembership } = await import("./sessionGroups");
   const { openSessionGroup } = await import("../ui/sessions/SessionList");

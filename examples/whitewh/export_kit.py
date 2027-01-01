@@ -27,7 +27,7 @@ FILES = [
         "whitewh.py", "README.md", "designer.css", "designer.html",
         "designer.js", "designer.md", "designer.py", "profile.js", "test_profile.py", "source_archive.py",
         "guidebook.html", "guidebook.css", "guidebook.js", "test_standby.py", "test_standby_policy.py",
-        "test_plan_approval.py",
+        "test_plan_approval.py", "test_notices.py",
         "new-team.md", "new_team.html", "new_team.css", "new_team.js", "new_program.js",
         "new_planning.js", "new_changes.js", "test_planning.py", "test_changes.py",
         "lead.py", "planner.py", "planner.md", "test_lead.py", "test_planner_flow.py",

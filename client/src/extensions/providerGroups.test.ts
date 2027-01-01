@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { createRoot, createSignal } from "solid-js";
+import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import * as visibility from "../store/visibility";
 import { parseProviderGroups, trackProviderGroups } from "./providerGroups";
+import { addProviderGroups, mountProviderGroups, providerNotices } from "./providerSessionGroups";
 
 const uuid = (n: number) => "abcdef00-0000-0000-0000-" + n.toString(16).padStart(12, "0");
 const member = { machine: uuid(1), launch: uuid(2), run: uuid(3), conversation: uuid(4), label: "Scout", primary: true };
@@ -10,6 +11,27 @@ const group = { id: "survey-1.data", label: "Survey", members: [member] };
 const snapshot = { generation: uuid(5), groups: [group] };
 const withGroups = (...groups: unknown[]) => ({ ...snapshot, groups });
 const withMembers = (...members: unknown[]) => withGroups({ ...group, members });
+
+it("preserves optional notices in wire order, including empty and memberless projections", () => {
+  const notices = ["🌟".repeat(96), "Zulu", "Alpha", "7", "6", "5", "4", "3"];
+  expect(parseProviderGroups(snapshot)).toStrictEqual(snapshot);
+  expect(parseProviderGroups({ ...snapshot, notices: [] })).toStrictEqual({ ...snapshot, notices: [] });
+  const wire = { ...withGroups(), notices };
+  const parsed = parseProviderGroups(wire);
+  expect(parsed).toStrictEqual(wire);
+  expect(parsed?.notices).not.toBe(notices);
+});
+
+it("rejects the entire projection for malformed, ambiguous or excessive notices", () => {
+  for (const notices of [null, undefined, "one", {}, new Array(1), ["one", "two", "one"],
+    Array.from({ length: 9 }, (_, i) => String(i))])
+    expect(parseProviderGroups({ ...snapshot, notices })).toBeUndefined();
+  for (const bad of [false, null, 1, [], {}, "", " leading", "trailing\u3000", "a\nb", "a\u200b",
+    "\u202e", "\ud800", "🌟".repeat(97)])
+    expect(parseProviderGroups({ ...snapshot, notices: ["valid", bad] })).toBeUndefined();
+  expect(parseProviderGroups({ ...snapshot, notices: [], extra: true })).toBeUndefined();
+  expect(parseProviderGroups({ ...withMembers(), notices: ["valid"] })).toBeUndefined();
+});
 
 it("accepts only distinct, explicitly typed member selections within a provider", () => {
   const selection = "member." + "a".repeat(32);
@@ -80,16 +102,33 @@ const request = (provider: string) => ["provider_views", { request: { op: "group
 const settle = () => vi.advanceTimersByTimeAsync(0);
 let stop: (() => void) | undefined;
 
-function track(installation?: (id: string) => string | undefined) {
+function controls() {
   vi.useFakeTimers();
   const [ids, setIds] = createSignal<string[]>([]);
   const [hidden, setHidden] = createSignal(false);
   vi.spyOn(visibility, "pageHidden").mockImplementation(hidden);
+  return { ids, setIds, setHidden };
+}
+
+function track(installation?: (id: string) => string | undefined) {
+  const { ids, setIds, setHidden } = controls();
   const groups = createRoot(dispose => {
     stop = dispose;
     return trackProviderGroups(ids, installation);
   });
   return { groups, setIds, setHidden };
+}
+
+function mount(installation?: (id: string) => string | undefined) {
+  const { ids, setIds, setHidden } = controls();
+  const rows = vi.fn(() => []);
+  const notices = createRoot(dispose => {
+    stop = dispose;
+    mountProviderGroups(ids, installation);
+    createEffect(() => { addProviderGroups(new Map(), rows, () => undefined); });
+    return createMemo(() => providerNotices(first));
+  });
+  return { notices, rows, setIds, setHidden };
 }
 
 afterEach(() => {
@@ -238,4 +277,79 @@ it("cannot renew a busy projection indefinitely across hide and show", async () 
   setHidden(false);
   await settle();
   expect(groups().size).toBe(0);
+});
+
+it("clears notices on the first busy reply without rebuilding session membership", async () => {
+  const { notices, rows, setIds } = mount();
+  const busy = { status: "busy", generation: snapshot.generation };
+  invoke.mockResolvedValueOnce({ ...snapshot, notices: ["Checking"] })
+    .mockResolvedValueOnce({ ...snapshot, notices: ["Ready"] })
+    .mockResolvedValueOnce(busy)
+    .mockResolvedValueOnce({ ...snapshot, notices: [] })
+    .mockResolvedValueOnce(snapshot)
+    .mockResolvedValueOnce({ ...snapshot, generation: uuid(8), notices: ["Replacement"] })
+    .mockResolvedValueOnce({ ...snapshot, notices: ["", "invalid"] });
+  setIds([first]);
+  await settle();
+  expect(notices()).toEqual(["Checking"]);
+  for (const expected of [["Ready"], undefined, [], undefined]) {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(notices()).toEqual(expected);
+    expect(rows).toHaveBeenCalledOnce();
+  }
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(notices()).toEqual(["Replacement"]);
+  expect(rows).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(notices()).toBeUndefined();
+  expect(invoke.mock.calls).toEqual(Array.from({ length: 7 }, () => request(first)));
+});
+
+it("publishes notices per visible provider even without groups and retires them on removal or failure", async () => {
+  const { notices, rows, setIds, setHidden } = mount();
+  const report = { ...withGroups(), notices: ["Fresh"] };
+  invoke.mockResolvedValueOnce(report)
+    .mockResolvedValueOnce({ ...withGroups(), notices: ["Other"] })
+    .mockResolvedValueOnce(report).mockRejectedValueOnce(new Error("offline"));
+  setIds([first, second]);
+  await settle();
+  expect(notices()).toEqual(["Fresh"]);
+  expect(providerNotices(second)).toEqual(["Other"]);
+  setIds([first]);
+  expect(providerNotices(second)).toBeUndefined();
+  setHidden(true);
+  expect(notices()).toBeUndefined();
+  setHidden(false);
+  await settle();
+  expect(notices()).toEqual(["Fresh"]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(notices()).toBeUndefined();
+  expect(rows).not.toHaveBeenCalled();
+});
+
+it("ignores late notices across same-ID reactivation and disposal", async () => {
+  const [generation, replace] = createSignal("1".repeat(32));
+  const { notices, setIds } = mount(generation);
+  const report = { ...snapshot, notices: ["Old"] };
+  let release!: (value: unknown) => void;
+  invoke.mockResolvedValueOnce(report).mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  setIds([first]);
+  await settle();
+  expect(notices()).toEqual(["Old"]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  replace("2".repeat(32));
+  expect(notices()).toBeUndefined();
+  release(report);
+  await settle();
+  expect(notices()).toBeUndefined();
+  release({ ...snapshot, notices: ["New"] });
+  await settle();
+  expect(notices()).toEqual(["New"]);
+  await vi.advanceTimersByTimeAsync(10_000);
+  stop?.();
+  expect(providerNotices(first)).toBeUndefined();
+  release(report);
+  await settle();
+  expect(providerNotices(first)).toBeUndefined();
+  expect(vi.getTimerCount()).toBe(0);
 });

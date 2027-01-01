@@ -848,6 +848,29 @@ class Installed(unittest.TestCase):
         self.assertEqual(self.request("list"), {"providers": [row]})
 
     @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
+    def test_tide_notice_without_members_through_the_desktop_envelope(self):
+        source = ('# zerus-provider: {"id":"sea.tide","name":"Tide","api":"provider.session/1","targets":"2"}\n'
+                  + Path(__file__).with_name("tide.py").read_text())
+        ready, = self.request("add", source=source)["providers"]
+        active, = self.change(ready, "enable")
+        query = dict(op="groups", provider=active["id"])
+        wire = json.dumps(dict(op="display", request=dict(query, notices="1")))
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            empty = dict(generation=host.generation, groups=[])
+            self.assertEqual(manager.dispatch(self.root, manager.desktop._object(wire), cli="/unused"),
+                             dict(empty, notices=[]))
+            self.assertFalse(host.state_dir.exists())
+            host.state_dir.mkdir()
+            state = host.state_dir / "checkpoint"
+            state.write_text(json.dumps(dict(reports=[1, 2], answers=[271, 1])))
+            self.assertEqual(self.request("display", request=query), empty)
+            self.assertEqual(self.request("display", request=dict(query, notices="1")),
+                             dict(empty, notices=["East probe is degraded"]))
+            self.assertEqual(list(host.state_dir.iterdir()), [state])
+            self.assertFalse(host._has("view_tickets"))
+        self.assertEqual(self.calls, ["authorize"])
+
+    @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
     def test_tick_lease_does_not_admit_a_command_or_drop_membership(self):
         active, = self.change(self.add(), "enable")
         self.assertEqual(self.change_tick(active), {"idle": True})

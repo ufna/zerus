@@ -254,6 +254,9 @@ fn member_selections_are_only_for_tabs() {
 #[test]
 fn groups_accepts_only_a_provider_name() {
     let request = json!({"op":"groups","provider":"org.item"});
+    assert!(!valid(
+        &json!({"op":"groups","provider":"org.item","notices":"1"})
+    ));
     assert!(valid(&request));
     assert!(!valid(&json!({"op":"groups"})));
     for provider in [
