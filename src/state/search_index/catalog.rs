@@ -14,6 +14,8 @@ pub(super) struct Census {
     stamp: String,
     identity: String,
     changed: bool,
+    #[cfg(target_os = "linux")]
+    changes: changes::Changes,
     generation: String,
     streams: VecDeque<(&'static str, fs::ReadDir)>,
     pending: Option<(&'static str, PathBuf)>,
@@ -321,7 +323,8 @@ impl Store {
             .index
             .connection()
             .query_row(
-                "SELECT value FROM meta WHERE key='catalog_stamp'",
+                "SELECT value FROM meta WHERE key='catalog_stamp'
+                 AND EXISTS(SELECT 1 FROM meta WHERE key='catalog_complete' AND value='1')",
                 [],
                 |r| r.get(0),
             )
@@ -346,10 +349,18 @@ impl Store {
             .is_none_or(|census| census.identity != identity)
         {
             *owned = None;
+            #[cfg(target_os = "linux")]
+            let changes = changes::Changes::new().map_err(|e| e.to_string())?;
             let mut streams = VecDeque::new();
             for (kind, path) in &roots {
                 match fs::read_dir(path) {
-                    Ok(stream) => streams.push_back((*kind, stream)),
+                    Ok(stream) => {
+                        // Arm all roots before reading the first entry. Failure
+                        // leaves the catalog incomplete and safe from pruning.
+                        #[cfg(target_os = "linux")]
+                        changes.watch(path).map_err(|e| e.to_string())?;
+                        streams.push_back((*kind, stream));
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
                     Err(_) => return Err("Search catalog directory is unreadable".into()),
                 }
@@ -381,6 +392,8 @@ impl Store {
                 stamp: before.clone(),
                 identity,
                 changed: false,
+                #[cfg(target_os = "linux")]
+                changes,
                 generation: uuid::Uuid::new_v4().to_string(),
                 streams,
                 pending: None,
@@ -421,8 +434,14 @@ impl Store {
                 if !candidate(state, &path, kind) {
                     continue;
                 }
-                if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
-                    continue;
+                match entry.file_type() {
+                    Ok(kind) if kind.is_file() => (),
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        census.changed = true;
+                        continue;
+                    }
+                    Err(e) => return Err(e.to_string()),
                 }
                 (*kind, path)
             };
@@ -437,8 +456,16 @@ impl Store {
                 exhausted = false;
                 break;
             }
-            let (identity, metadata) =
-                crate::platform::FileIdentity::at(&path).map_err(|e| e.to_string())?;
+            // A buffered directory entry or a deferred path can outlive
+            // the name. Keep scanning, but never prune from this generation.
+            let (identity, metadata) = match crate::platform::FileIdentity::at(&path) {
+                Ok(pair) => pair,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    census.changed = true;
+                    continue;
+                }
+                Err(e) => return Err(e.to_string()),
+            };
             if !metadata.is_file() {
                 return Err("Search catalog entry changed kind".into());
             }
@@ -471,6 +498,10 @@ impl Store {
         let after = directory_stamp(&roots)?;
         let same_namespace = directory_identity(&roots)? == census.identity;
         census.changed |= before != after;
+        #[cfg(target_os = "linux")]
+        {
+            census.changed |= census.changes.changed();
+        }
         progress.changed = census.changed || !same_namespace;
         progress.exhausted = exhausted && same_namespace;
         progress.complete = exhausted && !progress.changed;
@@ -607,10 +638,21 @@ fn directory_stamp(roots: &[(&str, PathBuf)]) -> Result<String> {
         hash.update(kind);
         hash.update(path.to_string_lossy().as_bytes());
         match crate::platform::FileIdentity::at(path) {
-            Ok((id, meta)) if meta.is_dir() => hash.update(format!(
-                "{}:{}:{}:{}",
-                id.device, id.inode, id.modified, id.modified_nanos
-            )),
+            Ok((id, meta)) if meta.is_dir() => {
+                hash.update(format!(
+                    "{}:{}:{}:{}",
+                    id.device, id.inode, id.modified, id.modified_nanos
+                ));
+                // Strengthen the cached stamp between walks. A live walk
+                // also observes renames that preserve all these fields.
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    hash.update(meta.len().to_le_bytes());
+                    hash.update(meta.ctime().to_le_bytes());
+                    hash.update(meta.ctime_nsec().to_le_bytes());
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => hash.update(b"absent"),
             _ => return Err("Search catalog root is unreadable or changed kind".into()),
         }
@@ -666,6 +708,8 @@ pub(super) fn activity_unchanged(state: &Path, db: &Connection) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod changes;
 mod queue;
 #[cfg(test)]
 mod tests;
