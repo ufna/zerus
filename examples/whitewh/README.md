@@ -118,9 +118,9 @@ Numeric results establish the sender's verdict and cannot prove quality.
 
 * **Phases** lets you add another draft, rename it and select a phase.
   A barrier waits for all earlier phases. Switch to parallel execution to
-  allow tasks with satisfied dependencies to start sooner. Each draft needs
-  its own approval. Dependencies can name up to eight earlier tasks from
-  this phase or a previous one.
+  allow tasks with satisfied dependencies to start sooner. Dependencies
+  can name up to eight earlier tasks from this phase or a previous one.
+  You can also [approve an initial multi-phase plan together](new-team.md#review-a-complete-plan).
 * Open **Workflow → Board** to inspect the whole dependency map on a
   [compatible desktop](../../docs/provider-sdk.md). Select a draft task
   and choose its prerequisites. Saving replaces just those links. Clearing

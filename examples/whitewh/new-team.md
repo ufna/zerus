@@ -108,9 +108,29 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    duplicate installations on the same work. Only one WhiteWh program can
    occupy the desktop entry at a time.
 4. Open **Plan**. Review the actual workers and check routes. Initializing
-   the program creates editable drafts with no session requests. Release
-   each phase with **Approve and run** when ready. The original seed
-   applies only when creating the checkpoint. Later edits persist.
+   the program creates editable drafts with no session requests. Release a
+   single phase with **Approve and run** or review the initial plan together.
+   The original seed applies only when creating the checkpoint. Later edits
+   persist.
+
+## Review a complete plan
+
+On the first Plan page choose **Review whole plan** for a fresh Standard
+plan with two or more populated phases. Check each task, its acceptance
+criteria, proposed workers, checks and dependencies. Read every page with
+**Next**. **Back to plan** cancels the review. An edit invalidates it.
+
+Compare the one-pass estimate against the installation's remaining budget
+and deadline. Allow room for retries. The final page offers **Approve and
+run all** only if every phase is eligible and the plan fits the provider's
+128-operation limit. The installation can have a smaller allowance.
+The next scheduler step may start sessions. Independent phases can overlap.
+Barriers, prerequisites, file reservations, build evidence and individual
+decisions still apply. The approval covers only the reviewed drafts.
+
+Use individual approvals with Free mode, an existing release or other
+active delegations. [Approval tests](test_plan_approval.py) cover changed
+plans, interrupted commands, later drafts and the operation limit.
 
 ## Ask a Lead or request changes
 
