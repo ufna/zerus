@@ -1149,7 +1149,7 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
         const nearest = (saved.exact ? exactActivityRow : activityNearestRow)(source().events(), keys, saved.seq, saved.rowId);
         if (nearest !== undefined) anchor = keys.indexOf(nearest);
       }
-      const candidates = historyPlaced() ? items.keys() : activityOpeningWindow(items.length, scroller.clientHeight, anchor);
+      const candidates = historyPlaced() ? items.keys() : activityOpeningWindow(items.length, () => scroller.clientHeight, anchor);
       setMeasuring([...candidates].filter(index => {
         const id = items[index].id;
         return pending.has(id) || content.get(id) !== measuredContent.get(id);

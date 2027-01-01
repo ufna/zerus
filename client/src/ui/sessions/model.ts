@@ -8,16 +8,16 @@ import { groupProjects } from "./session-groups";
 export { groupRows, withContainers, endedParent, type Row, type ListInput, type Container } from "./group-rows";
 import { mapArray, createMemo, createSignal, untrack } from "solid-js";
 import { archive, archiveRows, fleet } from "../../store/archive";
-import { catalog, catalogFilling, computerConnected, computerFresh, hasDraftKey, lookupParent, orderedRows } from "../../store/catalog";
+import { catalog, catalogFilling, computerConnected, computerFresh, hasDraftKey, localCatalogDelayed, lookupParent, orderedRows } from "../../store/catalog";
 import { machineCards } from "../../store/machines";
 import { archiveMachineChoices, archiveProjectChoices } from "./archive-filters";
 import { createMembershipReader, defaultProject, grouping, groups } from "../../store/organization";
-import { stateFilter, listedByFilter, orderedRowBlocks, type StateFilter, search,machineFilter, projectFilter, accountFilter, speedFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
+import { backgroundSession, stateFilter, listedByFilter, orderedRowBlocks, type StateFilter, search,machineFilter, projectFilter, accountFilter, speedFilter, folderFilter, expandedChildren, compactRows, compactSection, selected, selectedKey, subagentOpen } from "../../store/ui";
 import { teamCollapsed, teamExpanded } from "../../store/teamCollapse";
 import { favorite } from "../../store/favorites";
 import { compileScopes, scopeCounts } from "./scope-filters";
 import { launchPlacement, needsCreationPlacement, withCreations } from "../../store/creations";
-import { countedAttention, isWorking } from "../../store/attention";
+import { countedAttention, countedHeaderAttention, isWorking } from "../../store/attention";
 import { followedFor } from "../../store/actions";
 import { flag } from "../../store/settings";
 import { rosterFor } from "./subagents";
@@ -294,24 +294,42 @@ function measureSessions(rows: readonly Session[]) {
   const inScope = matchesOtherScopes();
   let parents = 0, rosters = 0, shownAttention = 0;
   let all = 0, active = 0, attention = 0, working = 0, paused = 0, background = 0;
+  // Keep the local freshness adjustment additive. Reading the service
+  // flag here would subscribe every eight-row counter to the end of a walk.
+  let localHeaderWorking = 0, localHeaderAttention = 0, localShownAttention = 0;
+  let localWorking = 0, localBackground = 0;
   for (const row of rows) {
-    const s = countRow(row), up = online(s);
-    const connected = up || computerConnected(s.computer);
-    addHeader(header, s, up, connected);
+    const s = countRow(row), connected = computerConnected(s.computer);
+    const local = connected && s.computer === "";
+    const workingNow = isWorking(s, connected);
+    const before = header.attention;
+    addHeader(header, s, connected, connected);
+    if (local && workingNow) localHeaderWorking++;
+    if (local && header.attention !== before && !countedHeaderAttention(s, false)) localHeaderAttention++;
     if (s.parent) parents++;
     // countRow tracks top-level changes. Also track the array length
     // when reconcile updates an existing roster in place.
     if (s.subagents && row.subagents?.length) rosters++;
-    if (countedAttention(s, up)) shownAttention++;
+    if (countedAttention(s, connected)) {
+      shownAttention++;
+      if (local && !countedAttention(s, false)) localShownAttention++;
+    }
     if (!inScope(s, "")) continue;
     all++;
     if (listedByFilter(s, "active", connected)) active++;
     if (listedByFilter(s, "attention", connected)) attention++;
-    if (isWorking(s, up)) working++;
+    if (workingNow) {
+      working++;
+      if (local) localWorking++;
+    }
     if (listedByFilter(s, "paused")) paused++;
-    if (s.status === "background" && listedByFilter(s, "background")) background++;
+    if (connected && backgroundSession(s)) {
+      background++;
+      if (local) localBackground++;
+    }
   }
   return { parents, rosters, shownAttention, shown: rows.length, unread: header.unread,
+    localHeaderWorking, localHeaderAttention, localShownAttention, localWorking, localBackground,
     headerAttention: header.attention, headerWorking: header.working, all, active, attention, working, paused, background };
 }
 
@@ -322,7 +340,7 @@ function projectView(id: string) {
   const blocks = createMemo(mapArray(inputs, ({ rows }) => ({
     totals: countBlocks(rows, measureSessions, 8), choices: choiceBlocks(id, rows),
   })));
-  const totals = createMemo(() => {
+  const measured = createMemo(() => {
     const parts = blocks();
     if (parts.length === 1) return parts[0].totals();
     const total = measureSessions([]);
@@ -332,6 +350,13 @@ function projectView(id: string) {
       for (const key of fields) total[key] += values[key];
     }
     return total;
+  });
+  const totals = createMemo(() => {
+    const t = measured();
+    if (!(t.localHeaderWorking || t.localHeaderAttention || t.localShownAttention) || !localCatalogDelayed("")) return t;
+    return { ...t, headerWorking: t.headerWorking - t.localHeaderWorking,
+      headerAttention: t.headerAttention - t.localHeaderAttention, shownAttention: t.shownAttention - t.localShownAttention,
+      working: t.working - t.localWorking, background: t.background - t.localBackground };
   });
   // Pages usually touch just a few projects. Keep the reduction under
   // the project owner so unchanged blocks stay out of the global pass.

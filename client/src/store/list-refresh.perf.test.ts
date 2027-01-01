@@ -3,6 +3,8 @@ import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, groupMembers, membersByGroup, mergeRankedPage, rerankOne, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
 import { applyBatch, catalog, computerFresh, orderedRows } from "./catalog";
+import * as blocks from "./countBlocks";
+import { desktopService } from "./desktopService";
 import { applyGrouping, bindArchivedGroups, createMembershipReader, defaultProject, grouping, groups } from "./organization";
 import { archive } from "./archive";
 import { projectListFixture } from "./projectListFixture";
@@ -270,6 +272,58 @@ it("keeps live header counts across block boundaries, project moves, disconnects
   expect(shownSummary()).toEqual({ shown: 1, attention: 0, working: 0 });
   expect(projectChoices().map(p => p.count)).toEqual([0, 1]);
   setProjectFilter([]);
+});
+
+it("updates project freshness without revisiting settled rows or dropping remote counts", () => {
+  const { initial, row } = projectListFixture(256, 1);
+  const remote = { ...row(350, true), computer: "remote" };
+  remote.row.child_attention = true;
+  const delay = (local_catalog_delayed: boolean) => desktopService.apply({
+    connected: true, local_catalog_delayed, epoch: "fixture", generation: 1, background: {},
+    attention_counts: null, automatic_approvals: false, details_available: true, code: "",
+  });
+  apply({ ...initial,
+    computers: [...initial.computers, { computer: "remote", status: "live", attempt: 0 }],
+    replaces: [...initial.replaces, { computer: "remote", rows: [remote] }],
+    groups: [...initial.groups, { computer: "remote", key: remote.key, group: "p0", rank: 300000 }],
+  });
+  const asking = row(24), background = row(90);
+  asking.row.status = "attention";
+  background.row.status = "background";
+  apply({ upserts: [row(3, true), asking, background] });
+  const capture = () => ({
+    summary: shownSummary(), counts: filterCounts(),
+    header: listRows().find(r => r.type === "header" && r.project === "p0"),
+  });
+  const read = vi.spyOn(blocks, "countRow");
+  try {
+    const current = capture();
+    expect(current.summary).toMatchObject({ working: 3, attention: 2 });
+    expect(current.counts.background).toBe(1);
+    read.mockClear();
+    delay(true);
+    const delayed = capture();
+    expect(delayed.summary).toMatchObject({ working: 1, attention: 1 });
+    expect(delayed.header).toMatchObject({ working: 1, attention: 1 });
+    expect(delayed.counts).toEqual({ ...current.counts, working: 1, background: 0 });
+    delay(false);
+    expect(capture().summary).toEqual(current.summary);
+    expect(read).not.toHaveBeenCalled();
+
+    delay(true);
+    apply({ upserts: [row(3), row(24), row(90), row(115, true)] });
+    expect(capture().summary).toMatchObject({ working: 1, attention: 1 });
+    expect(filterCounts().background).toBe(0);
+    read.mockClear();
+    delay(false);
+    expect(capture().summary).toMatchObject({ working: 2, attention: 1 });
+    expect(filterCounts().working).toBe(2);
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    read.mockRestore();
+    delay(false);
+    apply({ replaces: [{ computer: "remote", rows: [] }, { computer: "", rows: [] }] });
+  }
 });
 
 it("keeps earlier task targets while a placement is pending and follows archive changes", () => {

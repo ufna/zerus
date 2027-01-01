@@ -2510,6 +2510,53 @@ fn staged_first_pages_survive_only_an_exact_finish() {
 }
 
 #[test]
+fn census_outliving_the_point_journal_retires_the_cut_without_restarting() {
+    let mut fixture = Fixture::new(ROWS);
+    fixture.publish(0);
+    let initial = fixture.reader().active_cut().unwrap().unwrap();
+    fixture.replace_prompt(fixture.names.first().unwrap(), "New prompt");
+    let point = fixture.publish_point(&initial);
+    fixture.work = None;
+    {
+        // Model the bounded journal expiring the last point revision
+        // inside the first projection slice, without writing 16 MiB.
+        let writer = Store::open_index(&fixture.state, store::Index::Certified).unwrap();
+        writer.db.execute_batch(&format!(
+            "CREATE TRIGGER expire_prefix AFTER INSERT ON source_changes
+             WHEN new.revision = {last}+1 BEGIN
+                 UPDATE source_change_state SET floor={last} WHERE id=1;
+                 DELETE FROM source_changes WHERE revision<={last};
+             END;", last = point.high_water,
+        )).unwrap();
+    }
+    let mut starts = Vec::new();
+    let mut retired = false;
+    for _ in 0..2048 {
+        let step = repair::background_for(&fixture.state, store::Index::Certified, &mut fixture.work).unwrap();
+        starts.extend(step.started);
+        let reader = fixture.reader();
+        if step.complete {
+            let cut = step.published_cut.unwrap();
+            assert_eq!(starts, [accounting::Started::Census(accounting::CensusReason::StreamStart)]);
+            assert!(retired);
+            assert_eq!(cut.epoch, point.epoch);
+            assert_eq!(cut.generation, point.generation + 1);
+            assert_eq!(cut.high_water, point.high_water + ROWS as i64);
+            assert!(reader.covers(&cut));
+            let stale = pages::Cursor::after_cut(&point, "");
+            assert!(reader.page_limit(Some(&stale), 128).is_err());
+            return;
+        }
+        if step.rows > 0 {
+            assert!(reader.active_cut().unwrap().is_none());
+            assert!(reader.db.query_row("SELECT ready=0 FROM meta", [], |row| row.get::<_, bool>(0)).unwrap());
+            retired = true;
+        }
+    }
+    panic!("The new census did not publish");
+}
+
+#[test]
 fn cold_queue_reconciles_changes_on_both_sides_of_the_cursor() {
     for previous_schema in [false, true] {
         let mut fixture = Fixture::new(ROWS);

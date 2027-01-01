@@ -264,6 +264,34 @@ pub(super) fn unbind(store: &Store) -> anyhow::Result<()> {
     Ok(())
 }
 
+// A full census can fill the journal before the next generation is
+// published. Its own writes can then evict the revisions proving the
+// previous point cut. Retire that cut in the same transaction as the
+// eviction. The independent census needs no rows from it. A missing
+// proof on entry still goes through the normal coverage reset.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn retire_expired_base(store: &Store) -> anyhow::Result<()> {
+    let retired = store.db.execute(
+        "UPDATE meta SET generation=0 WHERE id=1 AND ready=0 AND generation>0
+         AND EXISTS (
+            SELECT 1 FROM point_frontier f JOIN point_cuts p ON p.position=0
+            JOIN source_change_state j ON j.id=1
+            WHERE f.id=1 AND f.epoch=meta.epoch AND f.generation=meta.generation
+              AND p.epoch=f.epoch AND p.generation=f.generation
+              AND f.base_revision<p.revision AND f.base_revision<j.floor
+         )",
+        [],
+    )?;
+    if retired != 0 {
+        store.db.execute(
+            "UPDATE generations SET complete=0 WHERE generation IN (SELECT generation FROM point_cuts)",
+            [],
+        )?;
+        unbind(store)?;
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn committed_slots(store: &Store, active: &Cut) -> anyhow::Result<[bool; 3]> {
     let mut retained = [false; 3];

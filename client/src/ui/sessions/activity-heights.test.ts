@@ -13,9 +13,20 @@ it("remeasures only the visible window and eight rows on each side, regardless o
 });
 
 it("keeps opening measurements near the end or the saved reading row", () => {
-  expect(activityOpeningWindow(100, 400, -1)).toEqual(Array.from({ length: 13 }, (_, i) => 87 + i));
-  expect(activityOpeningWindow(1000, 400, 50)).toEqual(Array.from({ length: 21 }, (_, i) => 42 + i));
-  expect(activityOpeningWindow(3, 400, -1)).toEqual([0, 1, 2]);
+  expect(activityOpeningWindow(100, () => 400, -1)).toEqual(Array.from({ length: 13 }, (_, i) => 87 + i));
+  expect(activityOpeningWindow(1000, () => 400, 50)).toEqual(Array.from({ length: 21 }, (_, i) => 42 + i));
+});
+
+it("opens a short transcript without forcing layout, including at a saved row", () => {
+  const height = vi.fn(() => 1);
+  for (let count = 0; count <= ACTIVITY_OVERSCAN + 1; count++) {
+    for (let anchor = -1; anchor < count; anchor++) {
+      expect(activityOpeningWindow(count, height, anchor)).toEqual(Array.from({ length: count }, (_, i) => i));
+    }
+  }
+  expect(height).not.toHaveBeenCalled();
+  expect(activityOpeningWindow(ACTIVITY_OVERSCAN + 2, height, -1)[0]).toBe(1);
+  expect(height).toHaveBeenCalledOnce();
 });
 
 it("uses separate width estimates without retaining DOM or clearing other loaded rows", () => {
