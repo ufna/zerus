@@ -286,12 +286,12 @@ class Gate:
         except _ERRORS:
             raise ReviewError("inspect_original_gate") from None
 
-    def _land(self, host, ticket, expected):
+    def _land(self, host, ticket, expected, *, merge_from=None):
         # enqueue also returns pre-existing rows to CLI callers. Only a fresh
         # insertion on this private connection permits the console to advance.
         before = host.db.total_changes
         custody = os.urandom(32)
-        row = integration.enqueue(host, self.repo, ticket, self.branch, expected,
+        row = integration.enqueue(host, self.repo, ticket, self.branch, expected, merge_from=merge_from,
                                   land_check=self.land_check, custody=custody)
         _require(host.db.total_changes > before and row["scopeSha256"] == expected, "already_reserved")
         if row["status"] == "held":
@@ -340,6 +340,7 @@ def _installed_receipt(args, host, pin, binding, program):
             control.require(action == "status", "missing_notification")
     if stage == "land" and "scope" in saved:
         summary.update(branch=saved["scope"].get("branch"), head=saved["scope"].get("head"))
+        _merge_details(summary, saved["scope"])
     if action == "cancel" and stage == "land" and state == "absent":
         # A moved branch can invalidate the destination before a queue entry
         # exists. Bind the refusal to the cleared build and its live Land gate.
@@ -498,10 +499,17 @@ def unapplied(host, action, proposal):
         return False
 
 
+def _merge_details(summary, scope):
+    if "mergeFrom" in scope:
+        summary.update(mergeFrom=scope["mergeFrom"], mergeBase=scope["merge"]["base"],
+                       mergeTree=scope["merge"]["tree"])
+
+
 def _installed_review(args, host, *, desktop):
     """Keep the CLI summary separate from the private proposal used for native review."""
     action = args.action
     control.require(not args.recheck or action == "build", "recheck_requires_build")
+    control.require(args.feature is None or action == "land", "merge_requires_land")
     with host._lock(seconds=1):
         host._require()
         expires = host.expires
@@ -586,15 +594,19 @@ def _installed_review(args, host, *, desktop):
             return command_stage.run(host, ticket, args.repo, head, args.policy, proposal["scopeSha256"])
     else:
         control.require(action == "land" and args.branch and not args.recipe, "need_local_branch")
-        proposal = integration.plan(host, args.repo, ticket, args.branch, land_check=args.policy)
+        # A blank feature keeps the direct-child rule. Never derive a second
+        # parent from the candidate itself, even when its Build passed.
+        proposal = integration.plan(host, args.repo, ticket, args.branch, merge_from=args.feature,
+                                    land_check=args.policy)
         scope = proposal["scope"]
         control.require(scope["head"] == head and "landing" in scope["build"], "different_commit")
+        _merge_details(summary, scope)
         summary.update(branch=args.branch, old=scope["old"], evidenceSha256=scope["build"]["evidenceSha256"],
                        extraCheck="landCheck" in scope, seconds=scope.get("landCheck", {}).get("seconds", 0),
                        policySha256=scope.get("landCheck", {}).get("policySha256"))
         def execute():
             result = Gate(host.root, args.repo, head, expires, None, branch=args.branch, land_check=args.policy)
-            status, decision = result._land(host, ticket, proposal["scopeSha256"])
+            status, decision = result._land(host, ticket, proposal["scopeSha256"], merge_from=args.feature)
             return dict(status=status, decision=decision)
     return dict(summary, actionSha256=proposal["scopeSha256"]), proposal, execute
 

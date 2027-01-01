@@ -49,11 +49,12 @@
     {
       "id": "land",
       "label": "Update local branch",
-      "description": "Land the measured commit on an existing local branch. Leave the commit blank to use HEAD. Select a policy to check the script before the update. Nothing is pushed.",
+      "description": "Update a local branch to the measured commit. Leave it blank for HEAD. For a merge, the feature must be one commit from the merge base. Enter its full ID below. Nothing is pushed.",
       "fields": [
         {"id": "repo", "label": "Git checkout", "kind": "folder", "optional": false},
         {"id": "head", "label": "Full commit ID", "kind": "text", "optional": true},
         {"id": "branch", "label": "Local branch, e.g. refs/heads/integration", "kind": "text", "optional": false},
+        {"id": "feature", "label": "Feature commit ID for a two-parent merge", "kind": "text", "optional": true},
         {"id": "policy", "label": "Pre-update check policy", "kind": "file", "optional": true}
       ]
     },

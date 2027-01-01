@@ -436,7 +436,7 @@ class Companion(unittest.TestCase):
             f.run_until("land")
             build = f.status("build")["scope"]
             self.assertEqual(build["evidenceSha256"], pending["evidenceSha256"])
-            land = self.request("land", repo=str(f.repo), head="", branch=target, policy=None)
+            land = self.request("land", repo=str(f.repo), head="", branch=target, feature="", policy=None)
             old, _ = self.review(land)
             old_cli = f.tool("land", *args, "--branch", target)["scopeSha256"]
             deadline = self.renew()
@@ -506,7 +506,7 @@ class Companion(unittest.TestCase):
             self.assertIn("pass", self.check(apply, "done")["message"])
             self.check(apply, "refused")
             f.run_until("land")
-            land = self.request("land", repo=str(f.repo), head=f.fixture.head, branch=target, policy=None)
+            land = self.request("land", repo=str(f.repo), head=f.fixture.head, branch=target, feature="", policy=None)
             apply, rows = self.review(land)
             self.assertEqual((rows["Local branch"], rows["Previous commit"]), (target, f.fixture.base))
             self.assertEqual(rows["Commit"], f.fixture.head)
@@ -515,6 +515,87 @@ class Companion(unittest.TestCase):
             self.assertEqual(integration.tracked(f.repo, target), f.fixture.head)
             self.assertIn("confirmed", self.check(self.attempt("status", "land"), "done")["message"])
             f.run_until(None)
+
+    def test_measured_merge_requires_the_reviewed_feature_commit(self):
+        with self.team() as f:
+            target, old, feature, head = f.publish_candidate()
+            build, rows = self.review(self.build())
+            self.assertEqual(rows["Commit"], head)
+            self.assertIn("pass", self.check(build, "done")["message"])
+            f.run_until("land")
+
+            fields = dict(repo=str(f.repo), head=head, branch=target, policy=None)
+            self.check(self.request("land", **fields), "refused")
+            for wrong in ("", feature[:12], old):
+                self.check(self.request("land", **fields, feature=wrong), "refused")
+            land = self.request("land", **fields, feature=feature)
+            apply, rows = self.review(land)
+            tree = runner.git(f.repo, "rev-parse", "HEAD^{tree}").strip().decode()
+            self.assertEqual((rows["Previous commit"], rows["Feature commit"]), (old, feature))
+            self.assertEqual((rows["Merge base"], rows["Measured tree"]), (f.fixture.base, tree))
+            self.check(dict(apply, values=dict(fields, feature=f.fixture.base)), "refused")
+            self.assertEqual(f.status("land")["status"], "absent")
+            self.assertEqual(integration.tracked(f.repo, target), old)
+
+            self.assertIn("confirmed", self.check(apply, "done")["message"])
+            self.check(apply, "refused")
+            self.assertEqual(f.status("land")["status"], "confirmed")
+            self.assertEqual(integration.tracked(f.repo, target), head)
+            self.assertEqual(runner.git(f.repo, "reflog", "show", "-2", "--format=%H", target).decode().split(),
+                             [head, old])
+            f.run_until(None)
+
+    def test_checked_merge_rejects_a_moved_tip_then_recovers_only_the_notification(self):
+        with self.team() as f:
+            (f.repo / "ready.py").write_text("print('checked')\n", encoding="utf-8")
+            runner.git(f.repo, "add", "ready.py")
+            runner.git(f.repo, "commit", "--amend", "--no-edit")
+            f.fixture.head = runner.git(f.repo, "rev-parse", "HEAD").strip().decode()
+            policy = f.case.root / "land.json"
+            policy.write_bytes(runner.canonical(dict(installed.test_landing_check.policy(0), exits={"0": "accepted"})))
+            policy.chmod(0o600)
+            target, old, feature, head = f.publish_candidate()
+            self.check(self.review(self.build())[0], "done")
+            f.run_until("land")
+            land = self.request("land", repo=str(f.repo), head=head, branch=target,
+                                feature=feature, policy=str(policy))
+            apply, rows = self.review(land)
+            self.assertEqual(rows["Committed script"], "ready.py")
+            self.assertEqual(rows["Feature commit"], feature)
+            runner.git(f.repo, "update-ref", target, f.fixture.base, old)
+            self.check(apply, "refused")
+            self.assertEqual(f.status("land")["status"], "absent")
+            self.assertEqual(integration.tracked(f.repo, target), f.fixture.base)
+
+            runner.git(f.repo, "update-ref", target, old, f.fixture.base)
+            apply, _ = self.review(land)
+            with patch.object(installed.manager._ToolJournal, "notify", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            self.assertEqual(integration.tracked(f.repo, target), head)
+            self.assertIn("confirmed", self.check(self.attempt("status", "land"), "done")["message"])
+            self.check(apply, "refused")
+            recover, saved = self.review(self.attempt("recover", "land"))
+            for name in ("Previous commit", "Feature commit", "Measured tree", "Merge base"):
+                self.assertEqual(saved[name], rows[name])
+            with patch.object(integration, "_publish", side_effect=AssertionError):
+                self.assertEqual(tool.handle(recover)["status"], "done")
+            f.run_until(None)
+
+    def test_interrupted_merge_can_cancel_only_the_pending_update(self):
+        with self.team() as f:
+            target, old, feature, head = f.publish_candidate()
+            self.check(self.review(self.build())[0], "done")
+            f.run_until("land")
+            land = self.request("land", repo=str(f.repo), head=head, branch=target, feature=feature, policy=None)
+            apply, _ = self.review(land)
+            with patch.object(integration, "advance", side_effect=TimeoutError):
+                self.assertEqual(tool.handle(apply)["status"], "unknown")
+            self.check(apply, "refused")
+            cancel, rows = self.review(self.request("cancel", task="1", attempt="1"))
+            self.assertEqual((rows["Recorded outcome"], rows["Feature commit"]), ("queued", feature))
+            self.assertIn("cancelled", self.check(cancel, "done")["message"])
+            self.check(cancel, "refused")
+            self.assertEqual(integration.tracked(f.repo, target), old)
 
     def test_command_lost_reply_is_looked_up_on_the_named_installation(self):
         with self.team("docs") as f:
@@ -560,7 +641,7 @@ class Companion(unittest.TestCase):
             self.check(recover, "done")
             self.assertEqual(f.status("build")["scope"]["evidenceSha256"], saved["evidenceSha256"])
             f.run_until("land")
-            land = self.request("land", repo=str(f.repo), head="", branch=target, policy=None)
+            land = self.request("land", repo=str(f.repo), head="", branch=target, feature="", policy=None)
             apply, _ = self.review(land)
             with patch.object(integration, "advance", side_effect=TimeoutError):
                 self.assertEqual(tool.handle(apply)["status"], "unknown")
@@ -649,7 +730,7 @@ class Companion(unittest.TestCase):
             target, _ = f.publish()
             self.check(self.review(self.build())[0], "done")
             f.run_until("land")
-            land = self.request("land", repo=str(f.repo), head="", branch=target, policy=str(policy))
+            land = self.request("land", repo=str(f.repo), head="", branch=target, feature="", policy=str(policy))
             apply, rows = self.review(land)
             self.assertEqual(rows["Committed script"], "ready.py")
             self.assertEqual(rows["Policy SHA-256"], control.digest(policy.read_bytes()))
