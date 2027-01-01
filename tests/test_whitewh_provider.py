@@ -80,6 +80,11 @@ class WhiteWh(workflow.Workflow):
     def setUp(self):
         with patch.object(workflow, "ANSWERS", ANSWERS):
             super().setUp()
+        # This fixture is the private operator. It checks the build and
+        # supplies trusted input itself. The desktop case uses dispatch.
+        with patch.object(sys, "path", [str(workflow.test_pause.REPO), str(SOURCE.parent), *sys.path]):
+            from control import SourceViews
+        self.views = SourceViews
         self.owner = self.test.fixture
         self.page = dict(provider=PACKAGE, surface="page", selection=None)
         self.chosen = {}
@@ -537,6 +542,20 @@ class WhiteWh(workflow.Workflow):
         self.click("add", "Prepare a small example")
         self.assertTrue(dispatch("tick", **pin)["idle"])
         self.assertFalse(self.test.admissions)
+
+        # A regular desktop cannot issue a measured build receipt. Check the
+        # actual registry, then correct the draft in place without a restart.
+        self.click("open", "1")
+        self.click("pipeline", "release")
+        self.click("home")
+        blocked = self.request(dict(self.page, op="view"))["view"]
+        self.assertNotIn("approve", {a["id"] for a in blocked["actions"]})
+        self.assertTrue(any("Linux source operator" in r["value"] for r in blocked["rows"]))
+        self.assertTrue(dispatch("tick", **pin)["idle"])
+        self.assertFalse(self.test.admissions)
+        self.click("open", "1")
+        self.click("pipeline", "docs")
+        self.click("home")
 
         def run_phase():
             self.click("approve")

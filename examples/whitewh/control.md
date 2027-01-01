@@ -178,6 +178,12 @@ companion. One scheduling process owns the operator at a time. A second
 own short SDK lock. The watcher acquires no extra grants, answers no
 prompts and makes no gate decisions.
 
+The operator waits up to one second to open the display while a worker is
+busy. A `display_busy` error occurs before the request reaches the display.
+Wait for the current scheduling cycle and read a fresh view. If the reply
+to an earlier command was lost, check its original offer with `outcome`.
+Never repeat that command on the strength of a busy or unavailable reply.
+
 When a member [waits for a condition](README.md#let-a-member-work-on-something-else),
 `run` may return `parked` with task numbers and the earliest `wake` in
 Unix seconds. Use `watch` to wake the team without new page activity.

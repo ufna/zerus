@@ -1,4 +1,5 @@
 """An ordinary-session installation owns the state displayed in the desktop."""
+from contextlib import ExitStack
 from hashlib import sha256
 import json
 import os
@@ -96,6 +97,20 @@ class Panels(Installation):
         self.assertEqual(self.service.request(offer), {"status": "applied"})
         self.host.revoke()
         self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
+
+    def test_register_waits_for_a_cycle_and_observes_revocation_before_open(self):
+        with ExitStack() as lease:
+            lease.enter_context(self.host._lock())
+
+            def finish_cycle(_seconds):
+                lease.close()
+                self.host.revoke()
+
+            with patch.object(session_host, "time", wraps=time) as clock:
+                clock.sleep.side_effect = finish_cycle
+                with self.assertRaisesRegex(channel.ProtocolError, "inactive installation"):
+                    session_views.SessionViews([self.host])
+                clock.sleep.assert_called_once()
 
     def test_registry_and_selection_fences_on_one_live_checkpoint(self):
         page, tab = self.offer(self.page), self.offer(self.tab)

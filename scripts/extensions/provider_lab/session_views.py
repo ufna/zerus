@@ -142,13 +142,17 @@ class SessionViews:
     # A standalone client may adapt its own page events. The registry still
     # resolves the installation, selection and one-use tickets on every call.
     display_type = _Display
+    # Opening a registry and serving a request contend with the same worker.
+    # A client constructing a registry per request needs a bounded wait at
+    # both points, before any command can be admitted.
+    access_timeout = .25
 
     def __init__(self, hosts):
         self.registry = {}
         self._installed = False
         self._unsupported_groups = set()
         for host in hosts:
-            with host._lock():
+            with host._lock(seconds=self.access_timeout):
                 name, project = _identity(host)
                 if (len(name) > 64 or not re.fullmatch(r"[a-z0-9-]+\.[a-z0-9-]+", name)
                         or name in self.registry or len(self.registry) >= 4):
@@ -239,12 +243,12 @@ class SessionViews:
 
                 return views.Views(self.display_type(host), project, [name], resolve_member=resolve_member).request(req)
 
-    @staticmethod
+    @classmethod
     @contextmanager
-    def _access(host, req):
+    def _access(cls, host, req):
         with ExitStack() as stack:
             try:
-                stack.enter_context(host._lock(seconds=.25))
+                stack.enter_context(host._lock(seconds=cls.access_timeout))
             except BlockingIOError:
                 if req["op"] not in ("command", "groups"):
                     raise

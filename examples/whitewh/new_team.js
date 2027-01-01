@@ -338,8 +338,10 @@
     el(panel, "p", t("The goal gives members context. Write exact instructions on each task.",
       "Цель задаёт контекст. Конкретные инструкции добавьте в задачи."), "hint");
     if (selected === "game") {
-      el(panel, "p", t("Choose a shared folder at installation. Replace the sample filenames. For isolated builds and tests use the shared project recipe in examples/whitewh/auto.md.",
-        "Выберите общую папку при установке. Замените имена файлов из примера. Для раздельных сборок и тестов используйте инструкцию examples/whitewh/auto.md."), "hint");
+      el(panel, "p", t("Replace the sample filenames and choose a shared folder at installation. Both tasks default to code. Test records an agent’s report.",
+        "Замените имена файлов из примера и выберите общую папку при установке. По умолчанию обе задачи используют code. На этапе Test агент сообщает результат проверки."), "hint");
+      el(panel, "p", t("For a measured Build, choose release and run the plan with the Linux source operator (examples/whitewh/auto.md). For both checks, save Review → Test → Build → Lead in Designer → Pipeline catalog. Apply it via Change pipeline before phase approval. In the desktop app, choose desktop for manual verification.",
+        "Для сборки (Build) по рецепту выберите release и запустите план через оператора на Linux (examples/whitewh/auto.md). Для обеих проверок сохраните процесс Review → Test → Build → Lead в Designer → Pipeline catalog. До одобрения этапа назначьте его задачам через Change pipeline. Для ручной проверки сборки в приложении выберите desktop."), "hint");
     }
     const mode = el(panel, "label", undefined, "barrier");
     const intake = el(mode, "input");

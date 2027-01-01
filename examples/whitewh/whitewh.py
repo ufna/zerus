@@ -2377,9 +2377,10 @@ def approve(p):
     p.goto("home")
 
 
-def stop_reason(p):
+def stop_reason(ui):
+    p = ui.p
     for task in p.rows():
-        issue = p.issue(task)
+        issue = ui.operator_issue(task) or p.issue(task)
         if issue:
             return f"#{task['n']}  {issue}"
     if suggestion_active(p.meta):
@@ -2398,7 +2399,19 @@ class Page:
         self.graph_edit = False
         self.pickers = False
         self.editable = False
+        self.source_operator = False
         self.view = dict(title=title, revision=self.m["revision"], rows=[], actions=[])
+
+    def operator_issue(self, task):
+        # A display can edit and preview any draft. Only the source operator
+        # can deliver the trusted inputs needed to finish these stages.
+        if not self.source_operator and any(k in ("build", "land") for k in self.p.stages(task)):
+            return ("Build and Land require the Linux source operator. "
+                    "Choose a different pipeline here or use desktop for manual build review.")
+        return ""
+
+    def intake_issue(self, task):
+        return self.operator_issue(task) or self.p.intake_issue(task)
 
     def row(self, label, value):
         self.view["rows"].append(dict(label=label[:96].rstrip(), value=value[:256]))
@@ -2577,7 +2590,7 @@ def review_plan(ui, index):
         order = "First" if n == 1 else "Wait for all earlier phases" if item["barrier"] else "Can run in parallel"
         header = dict(label=f"Phase {n}  /  {order}", value=item["name"])
         for i, t in enumerate(p.rows(n)):
-            if not problem and (reason := p.issue(t)):
+            if not problem and (reason := ui.operator_issue(t) or p.issue(t)):
                 problem = f"Phase {n}, task #{t['n']}  /  {reason}"
             rows = review_assignment(p, t)
             # Two fixed rows, one phase heading and up to nine detail rows.
@@ -2726,7 +2739,7 @@ def plan(ui):
         else:
             ui.row("Before approval", "Check the plan and the shared folder. Only approved phases can dispatch tasks.")
     if draft:
-        issue = stop_reason(p)
+        issue = stop_reason(ui)
         if issue and (tasks or free):
             ui.row("Before approval", issue)
         elif any("land" in p.stages(t) for t in tasks):
@@ -2738,7 +2751,7 @@ def plan(ui):
                 # The ordinary draft-only add command is also used by the
                 # offline Designer. Never turn its edits into dispatch rights.
                 candidate = p.prepare("Next")
-                if problem := p.intake_issue(candidate):
+                if problem := ui.intake_issue(candidate):
                     ui.row("Automatic approval blocked", problem)
                 else:
                     ui.action("auto-add", f"Add and auto-accept / slot {candidate['owner']} / {candidate['pipeline']}",
@@ -2767,9 +2780,10 @@ def plan(ui):
 def intake(ui):
     p, m = ui.p, ui.m
     task = p.prepare("Next") if len(p.tasks) < TASKS else None
-    issue = p.intake_issue(task) if task else "Task limit reached"
+    issue = ui.intake_issue(task) if task else "Task limit reached"
     if issue:
-        ui.row("Intake unavailable", issue.rstrip(".") + ". Close intake in Phases.")
+        hint = "Change the default in Designer / Pipeline catalog." if task and ui.operator_issue(task) else "Close intake in Phases."
+        ui.row("Intake unavailable", issue.rstrip(".") + ". " + hint)
         return
     choices = p.alternatives(task)
     worker = str(task["owner"]) if not choices else ("2 or 3" if TARGET_COUNT == 4 else "pool")
@@ -2847,7 +2861,7 @@ def phases(ui):
             and len(m["phases"]) < PHASES and len(p.tasks) < TASKS
             and (p.intake(selected=True) or any(t["state"] != "accepted" for t in p.rows()))):
         task = p.prepare("Next")
-        if not p.intake_issue(task):
+        if not ui.intake_issue(task):
             def authorize(title):
                 number = p.urgent_phase(m["selected"], [title])
                 choose(p, number)
@@ -2859,10 +2873,10 @@ def phases(ui):
             ui.action("manual", "Turn off auto-accept", lambda: item.pop("auto"))
         elif (item["released"] or not p.rows()) and not m["paused"] and not m["error"] and len(p.tasks) < TASKS:
             def activate(value):
-                require(value == str(m["selected"]) and not p.intake_issue(p.prepare("Next")))
+                require(value == str(m["selected"]) and not ui.intake_issue(p.prepare("Next")))
                 enable_current(p.db)
                 item["auto"] = dict(revision=m["revision"] + 1, policy=auto_policy(m))
-            if not p.intake_issue(p.prepare("Next")):
+            if not ui.intake_issue(p.prepare("Next")):
                 ui.action("auto", "Enable auto-accept drafts", activate,
                           f"Enter {m['selected']} to approve new tasks and validated Lead additions automatically.")
     ui.pause()
@@ -3337,7 +3351,7 @@ def full_task(ui):
         ui.row("Phase build", f"Through #{t['through']}. Lead readiness check and fresh operator measurement."
                + (" Intake closes on success." if p.closing_build() is t else ""))
         ui.action("builds", "Tests and builds")
-    issue = p.issue(t)
+    issue = ui.operator_issue(t) or p.issue(t)
     if issue and state != "accepted":
         ui.row("Routing", issue)
     ui.view["graph"] = graph([p.tasks[n] for n in t["deps"]] + [t])
@@ -3377,7 +3391,7 @@ def full_task(ui):
         if not draft or len(ui.actions) < 5:
             offer_assignment(ui, t)
         ui.action("settings", "Task settings")
-    if choices := reassignments(p, t):
+    if not ui.operator_issue(t) and (choices := reassignments(p, t)):
         def reassign(value):
             raw, _, confirm = value.partition(" ")
             slot = positive(raw, TARGET_COUNT)
@@ -3845,7 +3859,7 @@ def operations(ui):
     draft, stream = not p.phase()["released"], p.intake(selected=True)
     if len(p.tasks) < TASKS and (draft or stream):
         task = p.prepare("Next")
-        issue = p.intake_issue(task) if stream or p.automatic(selected=True) else ""
+        issue = ui.intake_issue(task) if stream or p.automatic(selected=True) else ""
         if issue:
             ui.row("Intake unavailable", issue)
         else:
@@ -3902,7 +3916,9 @@ def inbox(ui):
             hint = ("A normal or urgent Lead reply can start work." if automatic else
                     "The Lead may propose normal or urgent priority.")
             candidate = p.prepare("Next")
-            if automatic and (p.intake_issue(candidate) or p.estimate([candidate], consult=True) + m["effects"] > EFFECTS):
+            if (automatic or p.intake(selected=True)) and (issue := ui.operator_issue(candidate)):
+                ui.row("Intake unavailable", issue)
+            elif automatic and (p.intake_issue(candidate) or p.estimate([candidate], consult=True) + m["effects"] > EFFECTS):
                 ui.row("Automatic approval unavailable", "Check the route and remaining budget for the Lead and task.")
             else:
                 ui.action("propose", f"{label} phase {m['selected']}", lambda v: ask("add", v),
@@ -3947,7 +3963,9 @@ def letter(ui):
             ui.row("Held", task["reason"])
     if state == "ready":
         candidate = proposed_change(p, item)
-        if candidate:
+        if candidate and item["released"] and (issue := ui.operator_issue(candidate)):
+            ui.row("Change unavailable", issue)
+        elif candidate:
             if kind == "add":
                 decision = "Add and approve" if item["released"] else "Add to draft"
                 ui.row("Priority", item["choice"])
@@ -4442,7 +4460,7 @@ def page(p, event):
     ui.pickers = "input.choices/1" in event.get("features", ())
     ui.editable = "input.edit/1" in event.get("features", ())
     # This is an availability hint. The operator still verifies every measurement.
-    ui.source_operator = event.get("sourceOperator") == 1
+    ui.source_operator = type(event.get("sourceOperator")) is int and event["sourceOperator"] == 1
     render(ui)
     return ui
 

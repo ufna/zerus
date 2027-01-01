@@ -1,6 +1,7 @@
 """Private operator CLI with a scripted owner and the real session worker."""
 
 from contextlib import closing, redirect_stderr, redirect_stdout
+import fcntl
 import io
 import json
 import os
@@ -272,6 +273,28 @@ class Control(unittest.TestCase):
         rows = self.cli("audit", "--decisions")["rows"]
         self.assertEqual([r["outcome"] for r in rows if r["action"] == "command"], ["unknown"])
         self.assertFalse(self.messages)
+
+    @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
+    def test_open_display_during_worker_cycle_and_refuse_before_command_admission(self):
+        self.install()
+        lock = os.open(self.operator, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with patch.object(control.session_host, "time", wraps=time) as clock:
+            clock.sleep.side_effect = lambda _: fcntl.flock(lock, fcntl.LOCK_UN)
+            offer = self.offer()
+            clock.sleep.assert_called_once()
+
+        args = ["--offer", offer, "--id", "add", "--value", "Only once"]
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with patch.object(control.SourceViews, "access_timeout", .01):
+            self.assertEqual(self.cli("command", *args, fail=True), {"error": "display_busy"})
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        self.assertEqual(self.cli("outcome", "--offer", offer)["status"], "stale")
+        self.assertFalse(any(row["action"] == "command" for row in self.cli("audit", "--decisions")["rows"]))
+        new = self.click("add", "Only once")
+        self.assertEqual(self.cli("outcome", "--offer", new)["status"], "applied")
+        self.assertEqual(self.cli("audit")["rows"], [])
 
     @unittest.skipUnless(os.getenv("ZERUS_TEST_BWRAP") == "1", "Bubblewrap required")
     def test_ui_offer_interruption_and_recovery(self):

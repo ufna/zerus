@@ -17,7 +17,7 @@ import uuid
 import source_archive as check
 from provider_build import fixture
 import whitewh
-from test_whitewh import Operator, PAGE
+from test_whitewh import Operator, SOURCE_PAGE as PAGE
 
 
 class LostReply(Exception):

@@ -288,7 +288,7 @@ def _admit_review(host, token, review):
         require(added.rowcount == 1, "stale_offer")
 
 
-class _Page(session_views.SessionViews):
+class _Page(control.SourceViews):
     """Add checks inside the ordinary display lease, including on each navigation command."""
 
     def __init__(self, host, team, storage, approval=None):

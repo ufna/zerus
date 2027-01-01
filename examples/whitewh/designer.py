@@ -402,18 +402,20 @@ def run(args):
             print("Approval SHA-256", approval)
             return
         check(args.approve == approval, "Review this exact change file first")
-    sys.path.insert(0, str(HERE.parents[1]))
+    sys.path[:0] = [str(HERE), str(HERE.parents[1])]
     try:
+        from control import SourceViews
         from scripts.extensions.provider_lab.session_host import Host
         from scripts.extensions.provider_lab.session_views import SessionViews
     finally:
-        sys.path.pop(0)
+        del sys.path[:2]
     check(args.operator == args.operator.resolve(strict=True), "Use the absolute canonical operator directory")
     with closing(Host(args.operator, cli="/usr/bin/false")) as host:
         program = host.db.execute("SELECT program FROM installation").fetchone()[0]
         check(recognized(program), "Unrecognized provider release")
         scope = identity(host, sha256(program).hexdigest())
-        pages = Pages(SessionViews([host]).request, title_bytes=384 if host.text_bytes(program) == 1024 else 108)
+        registry = SourceViews if host._has("whitewh_control") else SessionViews
+        pages = Pages(registry([host]).request, title_bytes=384 if host.text_bytes(program) == 1024 else 108)
         if args.command == "apply":
             apply_edits(pages, scope, patch, approval)
             print("Applied draft changes", len(patch["changes"]), "at revision", pages.revision)

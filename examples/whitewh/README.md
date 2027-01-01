@@ -128,6 +128,15 @@ you set an estimate, name an output lock and override stage slots.
 **Preview workflow** lets you simulate passes, failures and blocks without
 sending a message or changing the task.
 
+If **Before approval** names an operator requirement, open the indicated
+draft and use **Change pipeline**. Select `desktop` for a manual build
+decision. A stage named **Build** or **Land** needs trusted evidence from
+the [private Linux operator](control.md). Run the entire plan there if
+you need those checks. This applies to custom pipelines and Free intake
+too. Installing the same file a second time cannot finish a pending check
+in the first installation. For a team already waiting there, keep it
+paused and reconcile its existing work before approving any new attempts.
+
 Return to the plan and choose **Approve and run phase 1**. Workers A and B
 can work concurrently. Each report waits for the reviewer before the
 third task can start. Open **Workflow** for the board, dependency waves,
