@@ -39,6 +39,11 @@ def previous(program, revision):
         begin = stock.index(start)
         stock = stock[:begin] + original + stock[stock.index(stop, begin):]
 
+    restore(b"                # A quick pause", b"\n    def summary(self):",
+            b'                self.action("pause", "Pause assignments", lambda: self.m.update(paused=True))\n')
+    if revision == "b62ed09f3":
+        return earlier_program(program, stock, revision)
+
     restore(b"    def alongside(", b'        if m["proposal"] and', b'''    def next_job(self):
         m = self.meta
         if m["paused"] or m["error"] or m["gate"] or any(
@@ -65,6 +70,10 @@ def previous(program, revision):
                  .replace(b"Build and Land require the matching kit on Linux or macOS.",
                           b"Build and Land require the Linux source operator.")
                  .replace(b"script and exit codes in the attached kit.", b"script and exit codes in the Linux kit."))
+    return earlier_program(program, stock, revision)
+
+
+def earlier_program(program, stock, revision):
     if hashlib.sha256(stock).hexdigest() != configure.PREVIOUS_DESKTOP_SHA256[revision]:
         raise AssertionError(f"Different historical WhiteWh program for {revision}")
     marker = b"\nMESSAGE_BYTES = "
@@ -74,7 +83,7 @@ def previous(program, revision):
 class NewTeam(unittest.TestCase):
     def test_only_exact_previous_desktop_templates_and_canonical_settings_are_recognized(self):
         _, program = self.prepare(plan())
-        for revision in ("e171a0aca", "a9a544373"):
+        for revision in configure.PREVIOUS_DESKTOP_SHA256:
             with self.subTest(revision=revision):
                 stock = previous(configure.BASE.read_bytes(), revision)
                 self.assertTrue(configure.recognized(stock, installed=True))

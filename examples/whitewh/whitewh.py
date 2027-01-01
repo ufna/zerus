@@ -2897,7 +2897,10 @@ class Page:
             if self.m["paused"]:
                 self.action("resume", "Resume assignments", lambda: self.m.update(paused=False))
             else:
-                self.action("pause", "Pause assignments", lambda: self.m.update(paused=True))
+                # A quick pause and resume must still cancel approvals that a
+                # local tool is watching between two measurements.
+                self.action("pause", "Pause assignments",
+                            lambda: self.m.update(paused=True, last_pause=self.m["revision"] + 1))
 
     def summary(self):
         s = self.p.report()

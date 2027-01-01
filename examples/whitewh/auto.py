@@ -63,12 +63,13 @@ def fixed_checkout(host, args):
                 "shared_baseline_requires_fixed_branch")
 
 
-def snapshot(host, numbers):
+def snapshot(host, numbers, *, desktop_key=None):
     """Read the selected assignments from one checkpoint under the operator lease."""
     active = host.active(host.generation)
     require(active and not host.unsettled() and not control.session_update.pending(host), "inactive")
     program = host.db.execute("SELECT program FROM installation").fetchone()[0]
-    require(control.digest(program) == active["digest"] and control.recognized(program), "wrong_program")
+    require(control.digest(program) == active["digest"] and control.recognized(program, desktop_key=desktop_key),
+            "wrong_program")
     path = host.state_dir / "checkpoint"
     require(not path.is_symlink() and path.is_file()
             and path.with_name("checkpoint.initialized").is_file(), "missing_plan")
@@ -270,14 +271,19 @@ def policy_assignment(team, task, number, ordinal):
                 pipeline=task["pipeline"], stages=stages, assignmentSha256=runner._digest(fixed))
 
 
-def plan_policy(host, args):
-    require(args.full and 1 <= len(args.pair) <= 16, "invalid_policy_size")
+def parse_pairs(values):
     pairs = {}
-    for pair in args.pair:
+    for pair in values:
         require(re.fullmatch(r"[1-9][0-9]?:(?:[1-9]|10)", pair), "invalid_pair")
         n, ordinal = map(int, pair.split(":"))
         require(n <= whitewh.TASKS and n not in pairs, "invalid_pair")
         pairs[n] = ordinal
+    return pairs
+
+
+def plan_policy(host, args):
+    require(args.full and 1 <= len(args.pair) <= 16, "invalid_policy_size")
+    pairs = parse_pairs(args.pair)
     job = runner.Job("", control.canonical(args.repo), args.head, control.canonical(args.recipe),
                      full=True, fresh=True)
     inputs, data = runner._inputs(job, host.root)

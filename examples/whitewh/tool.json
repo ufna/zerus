@@ -5,7 +5,7 @@
     {
       "id": "attach",
       "label": "Attach tools",
-      "description": "Enable measured stages on this team before approving a phase. Each build, command and local Git update needs a separate review.",
+      "description": "Enable measured stages on this team before approving a phase. Each action needs its own review. A build series counts as one action.",
       "fields": []
     },
     {
@@ -23,6 +23,17 @@
         {"id": "head", "label": "Full commit ID", "kind": "text", "optional": true},
         {"id": "recipe", "label": "Build recipe", "kind": "file", "optional": false},
         {"id": "recheck", "label": "Recheck quarantined suites with zero retries", "kind": "toggle", "optional": false}
+      ]
+    },
+    {
+      "id": "series",
+      "label": "Run build series",
+      "description": "Read the recipe first. Review 2–4 Build attempts together, including the current one. Each can run once on the same commit and recipe without another prompt. Leave the commit blank to use HEAD. Pause to stop new builds.",
+      "fields": [
+        {"id": "repo", "label": "Git checkout", "kind": "folder", "optional": false},
+        {"id": "head", "label": "Full commit ID", "kind": "text", "optional": true},
+        {"id": "recipe", "label": "Build recipe", "kind": "file", "optional": false},
+        {"id": "pairs", "label": "Task:attempt pairs (2–4 distinct tasks, e.g. 1:1 2:1)", "kind": "text", "optional": false}
       ]
     },
     {
