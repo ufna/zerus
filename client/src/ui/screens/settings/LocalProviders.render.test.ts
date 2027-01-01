@@ -6,7 +6,7 @@ import * as bridge from "../../../bridge";
 import { setExtensionsPaused } from "../../../extensions/diagnostics";
 import { providerInventory, providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
 import { providerAdapters } from "../../../extensions/providerAdapters";
-import { checkedTargets, validRemoteFolder, type SessionTarget } from "../../../extensions/providerTargets";
+import { checkedTargets, providerModelSource, validRemoteFolder, type SessionTarget } from "../../../extensions/providerTargets";
 import { localProviders, providerWorkspace, publishInstalledProviders } from "../../../extensions/providerWorkspace";
 import { setAccountsPage } from "../../../store/accounts";
 import { applyBatch } from "../../../store/catalog";
@@ -335,8 +335,223 @@ it("keeps the approved existing run across an edit and refuses replacement or du
   const reused = { agent: "codex", computer: "mac", machine: mac, selected } as const;
   expect(requests()[1].request.targets[0]).toStrictEqual(reused);
   expect(checkedTargets([{ ...reused, separateFolder: true }], 1)).toBeUndefined();
+  expect(checkedTargets([{ ...reused, model: "test" }], 1)).toBeUndefined();
   expect(checkedTargets([{ ...reused, folder: "/project", separateFolder: true }], 1)).toBeUndefined();
   expect(JSON.stringify(requests()[1])).not.toContain("/private/");
+});
+
+function modelProfiles(revision = 1, auth = "same", supported = true, model = "") {
+  const member = (host: string, provider: string, id: string, key: string) => ({
+    host, provider, id, key, label: id, installed: true, online: true, state: "ready",
+    model_supported: supported, auth_revision: auth, home: "/private/profile", model,
+  });
+  const accounts = [
+    { key: "shared-group", members: [member("mac", "codex", "work", "remote-key"), member("", "codex", "work", "local-key")] },
+    { key: "other-group", members: [member("", "claude", "work", "claude-key"), member("", "codex", "other", "other-key")] },
+  ] as Account[];
+  // Keep the shared Accounts loader in legacy ordering for the other fixtures.
+  const view = { ...emptyAccounts(), accounts };
+  vi.mocked(bridge.accountFiltersView).mockResolvedValue(view);
+  setAccountsPage({ ...view, revision });
+}
+const catalog = (...ids: string[]): bridge.AccountModelCatalog => ({
+  models: ids.map(id => ({ id, label: id, effort_options: [] })),
+  defaults: { model: "not-an-option", effort: "" }, provider_defaults: { model: "", effort: "" }, effort_supported: false,
+});
+
+it("offers models by exact local and remote profiles, with defaults omitted from the launch request", async () => {
+  const longest = "m".repeat(120);
+  const read = vi.spyOn(bridge, "accountProfileModels").mockImplementation(async (_, profile) =>
+    catalog(profile + ".v2", "bad/id", "-flags", "", longest + "x", longest));
+  await setup();
+  modelProfiles();
+  choose("Computer for session 2", "mac/" + mac);
+  choose("Agent for session 3", "claude");
+  await settle();
+  path("/project");
+  expect(read).not.toHaveBeenCalled();
+  expect(combo("Model for session 1")).toBeNull();
+  for (const n of [1, 2, 3]) choose("Account for session " + n, "work");
+  await settle();
+  const expected = { computer: "", provider: "codex", id: "work", home: "/private/profile", auth_revision: "same" };
+  expect(read.mock.calls).toEqual([
+    ["shared-group", "local-key", expected],
+    ["shared-group", "remote-key", { ...expected, computer: "mac", machine: mac }],
+    ["other-group", "claude-key", { ...expected, provider: "claude" }],
+  ]);
+  const first = choices("Model for session 1");
+  expect(first.map(option => option.dataset.value)).toEqual(["", "local-key.v2", longest]);
+  first[1].click();
+  separate(1).click();
+  combo("Model for session 2").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  expect(combo("Model for session 2").textContent).toBe("remote-key.v2");
+  expect(combo("Model for session 3").textContent).toBe("Account defaults");
+  ipc.registry.mockResolvedValueOnce(inventory(running));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets).toStrictEqual([
+    { agent: "codex", computer: "", account: "work", model: "local-key.v2", separateFolder: true },
+    { agent: "codex", computer: "mac", account: "work", model: "remote-key.v2", machine: mac, folder: "/project" },
+    { agent: "claude", computer: "", account: "work" },
+  ]);
+});
+
+it("shares pending and finished profile reads only while the profile has a slot", async () => {
+  let release!: () => void;
+  const read = vi.spyOn(bridge, "accountProfileModels")
+    .mockReturnValueOnce(new Promise(resolve => { release = () => resolve(catalog("shared")); }))
+    .mockResolvedValue(catalog("fresh"));
+  await setup();
+  modelProfiles();
+  choose("Account for session 1", "work");
+  choose("Account for session 2", "work");
+  expect(read).toHaveBeenCalledOnce();
+  expect(combo("Model for session 2").disabled).toBe(true);
+  release();
+  await settle();
+  choose("Model for session 1", "shared");
+  choose("Account for session 3", "work");
+  choose("Model for session 3", "shared");
+  setAccountsPage(old => ({ ...old, revision: 2, catalog_loading: true }));
+  expect(review().disabled).toBe(true);
+  modelProfiles(3);
+  setAccountsPage(old => ({ ...old, revision: 4, accounts: old.accounts.slice(0, 1) }));
+  await settle();
+  expect(review().disabled).toBe(false);
+  expect(read).toHaveBeenCalledOnce();
+  for (const n of [1, 2, 3]) choose("Account for session " + n, "");
+  choose("Account for session 1", "work");
+  await settle();
+  expect(read).toHaveBeenCalledTimes(2);
+  choose("Model for session 1", "fresh");
+});
+
+it("ignores an abandoned in-flight read even when the exact profile is selected again", async () => {
+  let release!: () => void;
+  const read = vi.spyOn(bridge, "accountProfileModels")
+    .mockReturnValueOnce(new Promise(resolve => { release = () => resolve(catalog("abandoned")); }))
+    .mockResolvedValue(catalog("new"));
+  await setup();
+  modelProfiles();
+  choose("Account for session 1", "work");
+  choose("Account for session 1", "");
+  choose("Account for session 1", "work");
+  await settle();
+  release();
+  await settle();
+  expect(read).toHaveBeenCalledTimes(2);
+  const options = choices("Model for session 1");
+  expect(options.map(choice => choice.dataset.value)).toEqual(["", "new"]);
+  options[1].click();
+});
+
+it("drops late model reads on an account change and clears dependent fields when switching to reuse", async () => {
+  let release!: () => void;
+  const read = vi.spyOn(bridge, "accountProfileModels")
+    .mockReturnValueOnce(new Promise(resolve => { release = () => resolve(catalog("stale")); }))
+    .mockResolvedValue(catalog("fresh"));
+  await setup();
+  modelProfiles();
+  choose("Account for session 1", "work");
+  expect(combo("Model for session 1").disabled).toBe(true);
+  choose("Account for session 1", "other");
+  await settle();
+  release();
+  await settle();
+  const model = choices("Model for session 1");
+  expect(model.map(option => option.dataset.value)).toEqual(["", "fresh"]);
+  model[1].click();
+  const reuse = card(ready).querySelector<HTMLButtonElement>(".provider-reuse")!;
+  reuse.click();
+  expect(combo("Model for session 1")).toBeNull();
+  reuse.click();
+  expect(combo("Account for session 1").textContent).toBe("Automatic at launch");
+  expect(combo("Model for session 1")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(review().disabled).toBe(false);
+});
+
+it("requires a fresh choice on profile replacement and never downgrades an explicit model on a failed read", async () => {
+  const read = vi.spyOn(bridge, "accountProfileModels").mockResolvedValue(catalog("current"));
+  await setup();
+  modelProfiles();
+  choose("Account for session 1", "work");
+  await settle();
+  choose("Model for session 1", "current");
+  modelProfiles(2, "replacement");
+  expect(review().disabled).toBe(true);
+  await settle();
+  expect(combo("Model for session 1").textContent).toContain("current (unavailable)");
+  expect(review().disabled).toBe(true);
+  const dropdown = combo("Model for session 1");
+  dropdown.click();
+  dropdown.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  expect(dropdown.getAttribute("aria-expanded")).toBe("false");
+  expect(dropdown.textContent).toContain("current (unavailable)");
+  expect(review().disabled).toBe(true);
+  choose("Model for session 1", "current");
+  expect(review().disabled).toBe(false);
+  read.mockRejectedValueOnce(new Error("/private/failure"));
+  modelProfiles(3, "replacement", true, "updated");
+  await settle();
+  expect(review().disabled).toBe(true);
+  expect(card(ready).textContent).not.toContain("/private/");
+  review().click();
+  expect(requests()).toHaveLength(1);
+  choose("Model for session 1", "");
+  expect(review().disabled).toBe(false);
+  modelProfiles(4, "replacement", false);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(combo("Model for session 1").disabled).toBe(true);
+  expect(card(ready).textContent).toContain("Models are unavailable for this account.");
+});
+
+it("keeps a removed model visible until explicitly cleared, even if an unavailable catalog lists it", async () => {
+  const read = vi.spyOn(bridge, "accountProfileModels").mockResolvedValue(catalog("retired"));
+  await setup();
+  modelProfiles();
+  choose("Account for session 1", "work");
+  await settle();
+  choose("Model for session 1", "retired");
+  read.mockResolvedValue(catalog("replacement"));
+  modelProfiles(2, "same", true, "updated");
+  await settle();
+  expect(review().disabled).toBe(true);
+  expect(combo("Model for session 1").textContent).toContain("retired (unavailable)");
+  read.mockResolvedValue({ ...catalog("retired"), catalog_unavailable: true });
+  modelProfiles(3, "same", true, "changed-again");
+  await settle();
+  expect(review().disabled).toBe(true);
+  const options = choices("Model for session 1");
+  expect(options.filter(row => row.getAttribute("aria-disabled") !== "true").map(row => row.dataset.value)).toEqual([""]);
+  options[0].click();
+  expect(review().disabled).toBe(false);
+  ipc.registry.mockResolvedValueOnce(inventory(running));
+  review().click();
+  await settle();
+  expect(requests()[1].request.targets[0]).toStrictEqual({ agent: "codex", computer: "", account: "work" });
+});
+
+it("rechecks the model, profile and peer at submission without forwarding the catalog", async () => {
+  await setup();
+  modelProfiles();
+  const row = { agent: "codex", computer: "mac", machine: mac, folder: "/project", account: "work", model: "a" } as const;
+  const source = providerModelSource(row)!;
+  const choices = new Map([["a", "A"], ["../model", "Invalid"]]);
+  const known = [{ key: source.key, choices }];
+  expect(checkedTargets([row], 1, known)).toStrictEqual([row]);
+  expect(checkedTargets([row], 1)).toBeUndefined();
+  for (const model of ["", "../model", "unknown", "a\n"])
+    expect(checkedTargets([{ ...row, model }], 1, known)).toBeUndefined();
+  expect(checkedTargets([{ ...row, account: undefined }], 1, known)).toBeUndefined();
+  expect(checkedTargets([{ agent: "codex", computer: "", account: "work", model: "a" }], 1, known)).toBeUndefined();
+  modelProfiles(2);
+  expect(checkedTargets([row], 1, known)).toStrictEqual([row]);
+  modelProfiles(3, "same", true, "changed");
+  expect(checkedTargets([row], 1, known)).toBeUndefined();
+  peer("mac", { machine_id: other });
+  expect(providerModelSource(row)).toBeUndefined();
+  expect(checkedTargets([row], 1, known)).toBeUndefined();
 });
 
 it("reviews a mixed setup in slot order with a shared folder per peer and explicit profile IDs only", async () => {

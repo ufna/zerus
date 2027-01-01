@@ -106,7 +106,102 @@ impl Drop for Busy<'_> {
             .busy = false;
     }
 }
+fn profile_binding(
+    hub: &Hub,
+    member: &accounts::Profile,
+    machine: Option<String>,
+) -> Result<Binding, String> {
+    if !member.online {
+        return Err(format!("{} is offline.", member.machine));
+    }
+    let catalog = hub
+        .accounts
+        .catalogs
+        .get(&member.host)
+        .and_then(|s| s.data.as_ref())
+        .ok_or(account_actions::CHANGED)?;
+    let binding = Binding::capture(
+        member.host.clone(),
+        machine.ok_or(account_actions::CHANGED)?,
+        catalog,
+        &member.id,
+    )?;
+    if binding.provider != member.provider
+        || binding.home != member.home
+        || binding.auth_revision != member.auth_revision
+    {
+        return Err(account_actions::CHANGED.into());
+    }
+    Ok(binding)
+}
+
+/// Refusal constraints from the visible row. Only native catalog entries
+/// and the current machine card supply arguments to the account command.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelProfile {
+    computer: String,
+    machine: Option<String>,
+    provider: String,
+    id: String,
+    home: String,
+    auth_revision: String,
+}
+
+impl ModelProfile {
+    fn matches(&self, binding: &Binding) -> bool {
+        self.computer == binding.computer.0
+            && self.machine.as_ref().map_or_else(
+                || binding.computer.is_local(),
+                |id| id == &binding.machine_id,
+            )
+            && self.provider == binding.provider
+            && self.id == binding.id
+            && self.home == binding.home
+            && self.auth_revision == binding.auth_revision
+    }
+}
+
 impl Screens {
+    /// Read one launch profile without opening an edit, contacting the
+    /// group's other computers or changing any account defaults.
+    fn profile_models(
+        &self,
+        pump: &crate::pump::Pump,
+        account: &str,
+        profile: &str,
+        expected: &ModelProfile,
+    ) -> Result<ModelCatalog, String> {
+        if !self.0.allowed {
+            return Err(REPLAY_NEEDS_HGS.into());
+        }
+        let capture = || -> Result<Binding, String> {
+            let view = self.accounts(false);
+            let member = view
+                .accounts
+                .iter()
+                .find(|group| group.key == account)
+                .and_then(|group| group.members.iter().find(|m| m.key == profile))
+                .filter(|m| {
+                    m.installed && m.model_supported && m.state != accounts::MemberState::SignedOut
+                })
+                .ok_or(account_actions::CHANGED)?;
+            let machine = pump.live_machine(&member.host).and_then(|m| m.machine_id);
+            let binding = profile_binding(&self.lock(), member, machine)?;
+            if !expected.matches(&binding) {
+                return Err(account_actions::CHANGED.into());
+            }
+            Ok(binding)
+        };
+        let binding = capture()?;
+        let models = binding.model_settings(&self.0.hgs)?;
+        let current = capture()?;
+        if current.machine_id != binding.machine_id || current.revision != binding.revision {
+            return Err(account_actions::CHANGED.into());
+        }
+        Ok(models)
+    }
+
     fn edit_open(
         &self,
         pump: &crate::pump::Pump,
@@ -237,31 +332,8 @@ impl Screens {
                     .get(&member.host)
                     .and_then(|s| s.data.as_ref())
                     .is_some_and(|catalog| catalog["permission_scope_supported"] == true);
-                let binding = (|| {
-                    if !member.online {
-                        return Err(format!("{} is offline.", member.machine));
-                    }
-                    let machine = machines
-                        .get(&member.host)
-                        .cloned()
-                        .flatten()
-                        .ok_or(account_actions::CHANGED)?;
-                    let catalog = hub
-                        .accounts
-                        .catalogs
-                        .get(&member.host)
-                        .and_then(|s| s.data.as_ref())
-                        .ok_or(account_actions::CHANGED)?;
-                    let binding =
-                        Binding::capture(member.host.clone(), machine, catalog, &member.id)?;
-                    if binding.provider != member.provider
-                        || binding.home != member.home
-                        || binding.auth_revision != member.auth_revision
-                    {
-                        return Err(account_actions::CHANGED.into());
-                    }
-                    Ok(binding)
-                })();
+                let binding =
+                    profile_binding(&hub, member, machines.get(&member.host).cloned().flatten());
                 Target {
                     machine: member.machine.clone(),
                     binding,
@@ -700,6 +772,22 @@ pub(crate) fn machine_list(machines: &[String]) -> Arg {
 
 #[cfg(feature = "live")]
 #[tauri::command(async)]
+pub fn account_profile_models(
+    state: State<'_, Screens>,
+    source: State<'_, crate::commands::AppState>,
+    account: String,
+    profile: String,
+    expected: ModelProfile,
+) -> Result<ModelCatalog, String> {
+    state.profile_models(&source.pump(), &account, &profile, &expected)
+}
+#[cfg(not(feature = "live"))]
+#[tauri::command]
+pub fn account_profile_models() -> Result<ModelCatalog, String> {
+    Err(REPLAY_NEEDS_HGS.into())
+}
+#[cfg(feature = "live")]
+#[tauri::command(async)]
 pub fn account_edit_open(
     state: State<'_, Screens>,
     source: State<'_, crate::commands::AppState>,
@@ -844,6 +932,72 @@ mod tests {
             .edit_open(&pump, &group.key, &group.members[0].key, Kind::CacheExpiry)
             .is_err());
     }
+    fn expected_profile(member: &accounts::Profile) -> ModelProfile {
+        ModelProfile {
+            computer: member.host.0.clone(),
+            machine: None,
+            provider: member.provider.clone(),
+            id: member.id.clone(),
+            home: member.home.clone(),
+            auth_revision: member.auth_revision.clone(),
+        }
+    }
+
+    #[test]
+    fn model_choices_require_the_physical_peer_and_original_profile() {
+        let (screens, _, mut binding) = fixture();
+        let view = screens.accounts(false);
+        let mut expected = expected_profile(&view.accounts[0].members[0]);
+        assert!(expected.matches(&binding));
+        expected.computer = "studio".into();
+        binding.computer = ComputerId::from("studio");
+        assert!(!expected.matches(&binding));
+        expected.machine = Some(binding.machine_id.clone());
+        assert!(expected.matches(&binding));
+        for field in [
+            "computer",
+            "machine_id",
+            "provider",
+            "id",
+            "home",
+            "auth_revision",
+        ] {
+            let mut other = binding.clone();
+            match field {
+                "computer" => other.computer = ComputerId::local(),
+                "machine_id" => other.machine_id.push('2'),
+                "provider" => other.provider = "claude".into(),
+                "id" => other.id.push('2'),
+                "home" => other.home.push('2'),
+                _ => other.auth_revision.push('2'),
+            }
+            assert!(!expected.matches(&other), "{field}");
+        }
+    }
+
+    #[test]
+    fn model_choices_cannot_read_an_uninstalled_or_unrelated_profile() {
+        let (screens, pump, _) = fixture();
+        let view = screens.accounts(false);
+        let group = &view.accounts[0];
+        let profile = &group.members[0].key;
+        for (account, key) in [
+            ("other", profile.as_str()),
+            (&group.key, "other"),
+            (&group.key, profile),
+        ] {
+            assert_eq!(
+                screens
+                    .profile_models(&pump, account, key, &expected_profile(&group.members[0]))
+                    .err()
+                    .as_deref(),
+                Some(account_actions::CHANGED)
+            );
+        }
+        let state = screens.0.edits.0.lock().unwrap();
+        assert!(state.plans.is_empty() && !state.busy);
+    }
+
     #[test]
     fn captures_the_native_group_and_consumes_a_stale_handle_once() {
         let (screens, pump, _) = fixture();
@@ -1362,6 +1516,20 @@ mod tests {
         let account = group();
         assert!(account.model_differs && account.permission_differs);
         assert!(!account.permissions_per_computer);
+        for profile in &account.members {
+            let offered = screens
+                .profile_models(
+                    &pump,
+                    &account.key,
+                    &profile.key,
+                    &expected_profile(profile),
+                )
+                .unwrap();
+            assert_eq!(offered.models[0].id, "model-a");
+            let expected = if profile.id == "work" { "low" } else { "" };
+            assert_eq!(offered.defaults.effort, expected);
+        }
+        assert!(screens.0.edits.0.lock().unwrap().plans.is_empty());
         let selected = account
             .members
             .iter()

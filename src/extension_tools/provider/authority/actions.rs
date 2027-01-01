@@ -11,6 +11,9 @@ struct Action {
     input_sha256: String,
     target: String,
     slot: u32,
+    // Older owners reject this field before execution, including a
+    // downgrade between enrollment and a later start or send.
+    expected_model: Option<String>,
     origin: Option<Origin>,
     wire: Option<String>,
 }
@@ -237,7 +240,13 @@ fn reserve(
     let Some(d) = destination(db, a)? else {
         return refused();
     };
-    if d.slot.target != a.target || d.slot.slot != a.slot || d.slot.directory() != Ok(d.directory) {
+    if d.slot.target != a.target
+        || d.slot.slot != a.slot
+        || d.slot.directory() != Ok(d.directory)
+        || a.expected_model
+            .as_ref()
+            .is_some_and(|id| Some(id) != d.slot.model.as_ref())
+    {
         return refused();
     }
     match (op, &a.origin, &a.wire) {
@@ -418,9 +427,14 @@ pub(in super::super) fn dispatch(
         return Ok(reply);
     }
     let a: Action = decode(bytes)?;
+    // Preserve the original fingerprint of pre-existing requests exactly.
+    let fields = (op, &a.target, a.slot, &a.origin, &a.wire);
     let signature = hash(
-        &serde_json::to_string(&(op, &a.target, a.slot, &a.origin, &a.wire))
-            .map_err(|_| "input")?,
+        &match &a.expected_model {
+            Some(model) => serde_json::to_string(&(fields, model)),
+            None => serde_json::to_string(&fields),
+        }
+        .map_err(|_| "input")?,
     );
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)

@@ -114,6 +114,37 @@ Verify the SSH host key, machine ID and installed CLI before enrollment.
 The operator uses the owner's local CLI via batch SSH. Never let a module
 choose an alias, path, executable, account or model.
 
+### Choosing a model
+
+The desktop reads the selected profile's model catalog on the chosen
+computer. It does not open an account edit or change any defaults.
+Only new sessions with a specific account offer this choice. Model IDs
+must start with an ASCII letter or digit and use at most 120 ASCII letters,
+digits, dots, underscores or hyphens. The native session journal cannot
+retain a longer identity intact. Choosing **Account defaults** leaves
+the model unpinned. Neither the catalog nor account data is sent to
+the extension.
+
+For a pinned model the operator requires
+`sessionAuthority.observedModel: true` from the owner before enrollment.
+Each start or send repeats the pin in `expected_model`. An older owner
+cannot execute this request after a downgrade. Keep the owner current
+on each selected computer. Slots without a model keep the original wire
+format. Renewing a grant cannot change the approved model.
+
+The launch owner passes an explicit model to the agent. The operator
+checks the observed model on binding. A newly launched session with
+no model evidence can wait for another poll during the first minute
+after reservation. A different ID, including an alias that resolves to
+another ID, fails the check. No extra message is sent to discover a model.
+Before admitting an instruction the owner compares the effective model
+used by `hgs inspect` with the pin and refuses conflicting journal evidence.
+Codex may first show the selected model at its empty prompt before its
+start hook runs. These are point-in-time checks. They do not prove which
+model a remote service actually runs or lock a person's model controls.
+
+### Source example
+
 An example for a trusted caller in the source checkout follows. Supply
 `reviewed_digest`, `project_uuid`, `targets`, `program`, `root` and `cli`
 before running. Both paths and the approval record are operator inputs.

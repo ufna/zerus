@@ -441,6 +441,8 @@ class Host(_OwnerCLI):
             _check(type(capacity) is int and count <= capacity, "unsupported owner target count")
             if any("existing" in slot for slot in data["slots"]):
                 _check(api.get("existingSession") is True, "unsupported existing session")
+            if any("model" in slot for slot in data["slots"]):
+                _check(api.get("observedModel") is True, "unsupported model check")
         with self.db:
             # A concurrent revoke writes closing before waiting for this
             # lease. Serialize each enrollment with that fence as well.
@@ -834,7 +836,11 @@ class Host(_OwnerCLI):
                     raise RuntimeError("stale first message")
 
     def _action(self, machine, row):
-        return dict(self._lookup(machine, row), target=row["target"], slot=row["slot"])
+        action = dict(self._lookup(machine, row), target=row["target"], slot=row["slot"])
+        slot = self.targets[row["target"]]["slots"][row["slot"]]
+        if "model" in slot:
+            action["expected_model"] = slot["model"]
+        return action
 
     def _defer(self, row, machine, slot, reply):
         # Only a direct owner response can prove the request never crossed
@@ -941,12 +947,18 @@ class Host(_OwnerCLI):
                 or (first and (not _native_origin(origin, "codex", first=True) or origin["name"] != row["name"]))
                 or (not first and snap["conversation_id"] != origin.get("conversation_id"))
                 or any(not _id(pins.get(k)) or origin.get(k) != pins[k] for k in ("session_id", "run_id"))
-                or any(snap.get(field) != slot[k] for k, field in
-                       (("account", "account_id"), ("model", "model")) if k in slot)
+                or ("account" in slot and snap.get("account_id") != slot["account"])
                 or origin.get("machine_id") != machine or origin.get("launch_id") != row["request"]
                 or any(not snap.get(k) or snap[k] != origin.get(k)
                        for k in ("name", "launch_id", "session_id", "run_id"))):
             self._record(row, "refused")
+            return
+        if "model" in slot and snap.get("model") != slot["model"]:
+            # The first empty prompt can precede its model footer. Poll the
+            # same launch, never send a bootstrap input or relax a mismatch.
+            if snap.get("model") in (None, "") and 0 <= time.time() - row["stamp"] < 60:
+                return
+            self._record(row, "refused", problem="model_unconfirmed")
             return
         self._record(row, "confirmed", name=row["name"], origin=_bytes(origin))
 

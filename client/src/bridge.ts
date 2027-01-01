@@ -790,6 +790,13 @@ export interface AccountModelCatalog {
   defaults: {model:string;effort:string;speed?:string;native_arguments?:string[]}; provider_defaults: {model:string;effort:string}; effort_supported:boolean;
   catalog_unavailable?: boolean;
 }
+/** Read the selected member's catalog without opening an account edit. */
+export async function accountProfileModels(account: string, profile: string, expected: {
+  computer: string; machine?: string; provider: string; id: string; home: string; auth_revision: string;
+}): Promise<AccountModelCatalog> {
+  if (!inTauri()) throw new Error(DESKTOP_ONLY);
+  return invoke("account_profile_models", { account, profile, expected });
+}
 export interface AccountEditValues {label?:string;mode?:string;model?:string;effort?:string;speed?:string;native_arguments?:string[];color?:string;emoji?:string}
 export interface AccountEditView { handle: string; kind: AccountEditKind; label: string; machine: string; provider: string; permission_mode?:string; compact_on_expiry?:boolean; permission_detail?:string; models?:AccountModelCatalog|null;
   /** Every computer the edit saves on, the selected one first; whether their values differ now; per-computer permissions (zerus-f0uz8). */
