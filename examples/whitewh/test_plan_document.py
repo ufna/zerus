@@ -232,7 +232,8 @@ class PlanDocument(unittest.TestCase):
         self.app.click("add", "Existing work", PAGE)
         self.designer()
         self.unavailable()
-        archive = self.app.path.with_name("archive")
+        # macOS can place this temporary fixture under the /var symlink.
+        archive = self.app.path.parent.resolve(strict=True) / "archive"
         test_import_fork.fixture(archive, 3)
         history = import_fork.read_snapshot(archive, "team-1")
         for key, value in (("PLAN", plan([task(1)])), ("TRANSFER", history)):
