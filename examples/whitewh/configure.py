@@ -23,7 +23,7 @@ else:
     import whitewh
     sys.path.pop(0)
 
-PLAN_LIMIT = 65536
+PLAN_LIMIT = whitewh.PLAN_BYTES
 
 
 def check(ok, reason="Invalid installation configuration"):
@@ -216,17 +216,7 @@ def prepare_plan(path, *, findings=False, desktop_key=None):
 
 def plan_bytes(raw, *, findings=False):
     """Validate the exact bytes captured by either the CLI or planning operator."""
-    def unique(pairs):
-        obj = dict(pairs)
-        check(len(obj) == len(pairs), "Duplicate plan key")
-        return obj
-
-    check(len(raw) <= PLAN_LIMIT, "Plan too large")
-    try:
-        plan = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-    except (RecursionError, UnicodeError, json.JSONDecodeError) as error:
-        raise ValueError("Invalid UTF-8 plan JSON") from error
-    estimate = whitewh.validate_plan(plan)
+    plan, estimate = whitewh.parse_plan(raw)
     count = len(plan["members"])
     program = render(count, plan=plan, findings=findings)
     return dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),

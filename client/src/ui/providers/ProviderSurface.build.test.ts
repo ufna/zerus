@@ -30,7 +30,8 @@ it("bundles the production provider surface without application stores or bundle
   }
   expect(modules).toEqual(new Set([
     "src/ui/providers/ProviderSurface.tsx", "src/ui/providers/ProviderView.tsx",
-    "src/ui/providers/ProviderGraph.tsx",
+    "src/ui/providers/ProviderGraph.tsx", "src/ui/providers/ProviderDocument.tsx",
+    "src/ui/providers/provider-document.css",
     "src/ui/providers/provider.ts", "src/ui/providers/view.ts",
     "src/ui/lib/TextField.tsx", "src/ui/lib/text-edit.ts", "src/ui/styles/provider-views.css",
   ]));

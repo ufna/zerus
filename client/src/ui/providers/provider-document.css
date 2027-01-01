@@ -1,0 +1,16 @@
+@layer components {
+  .provider-actions .provider-document {
+    min-width: 0; align-items: center; padding: 10px;
+    background: var(--z-color-tile); border-radius: var(--z-radius-md);
+  }
+  .provider-document > div { flex: 1 1 100%; display: grid; min-width: 0; gap: 4px; }
+  .provider-document-hint, .provider-document-preview > span {
+    color: var(--z-color-text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+  }
+  .provider-document-preview pre {
+    margin: 0; padding: 8px; max-height: 10em; overflow: auto; min-width: 0;
+    border-radius: var(--z-radius-sm); background: var(--z-color-surface);
+    white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; user-select: text;
+  }
+  .provider-document .primary { margin-inline-start: auto; overflow-wrap: anywhere; }
+}

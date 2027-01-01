@@ -56,6 +56,36 @@ class GatewayTests(unittest.TestCase):
         with closing(sqlite3.connect(self.state / "preview.db")) as db:
             return db.execute("SELECT activation FROM provider_heads").fetchone()[0]
 
+    def test_only_the_document_crosses_the_large_command_socket_and_worker(self):
+        self.program.write_text(r'''
+API = {"view": 1, "command": 1, "input.document": 1}
+def view(path, event):
+    assert event["features"] == ["input.document/1"]
+    return dict(revision=1, title="Reader", rows=[], actions=[
+        dict(id="read", label="Read", input="Text", document=dict(maxBytes=65536))])
+def command(path, event):
+    assert set(event) == {"surface", "selection", "revision", "request", "id", "features", "document"}
+    assert event["features"] == ["input.document/1"]
+    assert event["id"] == "read" and event["document"] == '"\\\r\n' * 16384
+    return dict(status="applied")
+''')
+        with self.launch(self.path):
+            page = dict(provider="example.reader", surface="page", selection=None)
+            view = gateway.connect(self.path, dict(page, op="view"))
+            action = dict(page, op="command", id="read", token=view["token"])
+            document = '"\\\r\n' * 16384
+            for bad in (dict(action, value=document), dict(action, document=document + "x"),
+                        dict(action, document=document, value="x"), dict(action, op="outcome", document=document),
+                        dict(action, document=document, surface="tab", selection="2" * 32),
+                        dict(action, id="a" * 4096, document=document)):
+                with self.assertRaises(gateway.channel.ProtocolError):
+                    gateway.connect(self.path, bad)
+            command = dict(action, document=document)
+            self.assertEqual(gateway.connect(self.path, command), dict(status="applied"))
+            self.assertEqual(gateway.connect(self.path, command), dict(status="stale"))
+            self.assertEqual(gateway.connect(self.path, dict(page, op="outcome", token=view["token"])),
+                             dict(status="applied"))
+
     def test_sigkill_recovery_and_different_socket_keep_one_installation(self):
         for name in ("bridge.lock", "preview.db", "state"):
             (self.root / name).write_bytes(b"unrelated")

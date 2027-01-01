@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { createSignal } from "solid-js";
-import { validView, type View } from "./view";
+import { validDocument, validView, type View } from "./view";
 
 type Surface = { surface: "page"; selection: null } | { surface: "tab"; selection: string };
 export type Binding = Surface & { provider: string };
@@ -27,7 +27,7 @@ function validUnresolved(value: unknown): value is Unresolved {
 export async function readView(binding: Binding): Promise<Snapshot | undefined> {
   try {
     const data = await invoke<Partial<Snapshot>>("provider_views", { request: { op: "view", ...binding } });
-    if (!data || !opaque(data.token) || !validView(data.view)) return;
+    if (!data || !opaque(data.token) || !validView(data.view, binding.surface)) return;
     const snapshot = { token: data.token, view: data.view };
     const count = Object.keys(data).length;
     if (!Object.hasOwn(data, "unresolved")) return count === 2 ? snapshot : undefined;
@@ -42,7 +42,7 @@ function channel() {
   const [last, setLast] = createSignal<Receipt>();
   const busy = () => last()?.status === "busy";
   const blocked = () => !!last() && last()?.status !== "applied";
-  async function submit(pin: Pin, action?: { id: string; value?: string; editMax?: number }) {
+  async function submit(pin: Pin, action?: { id: string; value?: string; editMax?: number; documentMax?: number }) {
     setLast({ pin, status: "busy" });
     const request = action ? { op: "command", ...pin, ...action } : { op: "outcome", ...pin };
     try {
@@ -64,9 +64,15 @@ function channel() {
     refresh() {
       if (last()?.status === "stale" || last()?.status === "refused") setLast(undefined);
     },
-    command(pin: Pin, id: string, value?: string, editMax?: number) {
+    command(pin: Pin, action: View["actions"][number], value?: string) {
       if (blocked()) return;
-      void submit(pin, value === undefined ? { id } : { id, value, ...(editMax !== undefined && { editMax }) });
+      const { id, edit, document } = action;
+      if (document) {
+        if (pin.surface !== "page" || !validDocument(value, document.maxBytes)) return;
+        void submit(pin, { id, value, documentMax: document.maxBytes });
+      } else {
+        void submit(pin, value === undefined ? { id } : { id, value, ...(edit && { editMax: edit.max }) });
+      }
     },
     check() {
       const record = last();

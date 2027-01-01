@@ -1,6 +1,7 @@
 export type GraphNode = { id: string; label: string; after: string[] };
 export type Choice = { label: string; value: string };
 export type InputEdit = { initial: string; max: number };
+export type InputDocument = { maxBytes: number };
 export type GraphEdit = {
   action?: string;
   max: number;
@@ -11,7 +12,7 @@ export type View = {
   revision: number;
   title: string;
   rows: { label: string; value: string }[];
-  actions: { id: string; label: string; input?: string; choices?: Choice[]; edit?: InputEdit }[];
+  actions: { id: string; label: string; input?: string; choices?: Choice[]; edit?: InputEdit; document?: InputDocument }[];
   graph?: GraphNode[];
   graphEdit?: GraphEdit;
 };
@@ -25,11 +26,21 @@ function id(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9.-]{1,64}$/.test(value);
 }
 
+// Allow astral characters. Reject lone surrogates, including escaped ones from JSON.
+const hidden = /[\p{Cs}\u061C\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/u;
+
 function text(value: unknown, limit: number): value is string {
-  // Allow astral characters. Reject lone surrogates, including escaped ones from JSON.
   return typeof value === "string" && value.length <= limit * 2 &&
-    !/[\p{Cc}\p{Cs}\u061C\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/u.test(value) &&
-    [...value].length <= limit;
+    !/\p{Cc}/u.test(value) && !hidden.test(value) && [...value].length <= limit;
+}
+
+function documentLimit(limit: unknown): limit is number {
+  return typeof limit === "number" && Number.isInteger(limit) && limit >= 1 && limit <= 65_536;
+}
+
+export function validDocument(value: unknown, limit: number): value is string {
+  return documentLimit(limit) && typeof value === "string" && value.length > 0 && value.length <= limit &&
+    !/(?![\t\n\r])\p{Cc}/u.test(value) && !hidden.test(value) && new TextEncoder().encode(value).length <= limit;
 }
 
 export const inputLimit = 96;
@@ -95,7 +106,7 @@ function validEditor(value: unknown, nodes: GraphNode[], inputs: Set<string>): v
   return true;
 }
 
-export function validView(value: unknown): value is View {
+export function validView(value: unknown, surface: "page" | "tab" = "page"): value is View {
   const graph = value != null && Object.hasOwn(value, "graph");
   const editor = value != null && Object.hasOwn(value, "graphEdit");
   if (!exact(value, "revision", "title", "rows", "actions", ...(graph ? ["graph"] : []),
@@ -112,12 +123,16 @@ export function validView(value: unknown): value is View {
     const input = action != null && Object.hasOwn(action, "input");
     const choices = action != null && Object.hasOwn(action, "choices");
     const edit = action != null && Object.hasOwn(action, "edit");
+    const file = action != null && Object.hasOwn(action, "document");
     if (!exact(action, "id", "label", ...(input ? ["input"] : []), ...(choices ? ["choices"] : []),
-          ...(edit ? ["edit"] : [])) ||
+          ...(edit ? ["edit"] : []), ...(file ? ["document"] : [])) ||
         !id(action.id) || ids.has(action.id) || !validInput(action.label) ||
         (input && !validInput(action.input))) return false;
     ids.add(action.id);
-    if (edit) {
+    if (file) {
+      if (surface !== "page" || !input || choices || edit || !exact(action.document, "maxBytes") ||
+          !documentLimit(action.document.maxBytes)) return false;
+    } else if (edit) {
       if (!input || choices || !validInputEdit(action.edit)) return false;
     } else if (choices) {
       const options = action.choices;

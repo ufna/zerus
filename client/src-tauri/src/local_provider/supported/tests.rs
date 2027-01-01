@@ -163,6 +163,43 @@ fn embedded_operator_loads_only_approved_bytes_and_fences_old_commands() {
 }
 
 #[test]
+fn desktop_delivers_a_full_document_to_one_offered_page_action() {
+    if std::env::var("ZERUS_TEST_DESKTOP_PROVIDER").as_deref() != Ok("1") {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("fresh");
+    let run = |req: Value| exchange(&root, &req).unwrap();
+    let source = r#"# zerus-provider: {"id":"example.notes","name":"Notes","api":"provider.view/1"}
+API = {"view": 1, "command": 1, "outcome": 1, "input.document": 1}
+def view(path, event):
+    assert "input.document/1" in event["features"]
+    action = dict(id="read", label="Read", input="Notes", document=dict(maxBytes=65536))
+    return dict(title="Notes", revision=1, rows=[], actions=[action])
+def command(path, event):
+    assert "value" not in event and "documentMax" not in event
+    assert event["document"] == '\r\n\t"' * 16384
+    path.write_text(event["request"])
+    return dict(status="applied")
+def outcome(path, event):
+    return dict(status="applied" if path.read_text()==event["request"] else "unknown")
+"#;
+    let add = run(json!({"op":"add","source":source}));
+    let item = &add["providers"][0];
+    let id = &item["id"];
+    run(json!({"op":"enable","id":id,"generation":item["generation"],"digest":item["digest"]}));
+    let view = run(display_request(json!({
+        "op":"view","surface":"page","selection":null,"provider":id
+    })));
+    let command = display_request(json!({
+        "op":"command","provider":id,"surface":"page","selection":null,
+        "id":"read","token":view["token"],"document":"\r\n\t\"".repeat(16384)
+    }));
+    assert_eq!(run(command.clone())["status"], "applied");
+    assert_eq!(run(command)["status"], "stale");
+}
+
+#[test]
 fn session_installation_uses_native_scope_and_the_same_private_registry() {
     session_installation(false);
     session_installation(true);

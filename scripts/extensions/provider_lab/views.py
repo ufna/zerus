@@ -6,10 +6,10 @@ import re
 import time
 
 if __package__:
-    from .channel import ProtocolError, UnsupportedMethod
+    from .channel import DOCUMENT_BYTES, ProtocolError, UnsupportedMethod, safe_text, valid_document
     from .protocol import opaque, valid_id
 else:
-    from channel import ProtocolError, UnsupportedMethod
+    from channel import DOCUMENT_BYTES, ProtocolError, UnsupportedMethod, safe_text, valid_document
     from protocol import opaque, valid_id
 
 
@@ -27,8 +27,7 @@ def _text(value, label=True, *, limit=96):
         _check(1 <= len(value) <= limit and value.strip() == value)
     else:
         _check(len(value) <= 256)
-    _check(not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200b-\u200f"
-                         r"\u2028-\u202e\u2060-\u206f\ufeff]", value))
+    _check(safe_text(value))
 
 
 def _edit_text(value, limit):
@@ -78,7 +77,7 @@ def _graph_value(view, value):
         _check(set(deps) <= set(edit["allowed"][edit["editable"].index(key)]["choices"]))
 
 
-def validate(view):
+def validate(view, *, surface="page"):
     _check(type(view) is dict)
     fields = {"revision", "title", "rows", "actions"}
     _check(set(view) in (fields, fields | {"graph"}, fields | {"graph", "graphEdit"}))
@@ -95,12 +94,17 @@ def validate(view):
     for item in actions:
         _check(type(item) is dict and set(item) in ({"id", "label"}, {"id", "label", "input"},
                                                      {"id", "label", "input", "choices"},
-                                                     {"id", "label", "input", "edit"}))
+                                                     {"id", "label", "input", "edit"},
+                                                     {"id", "label", "input", "document"}))
         _check(valid_id(item["id"]) and item["id"] not in ids)
         ids.add(item["id"])
         _text(item["label"])
         if "input" in item:
             _text(item["input"])
+        if "document" in item:
+            doc = item["document"]
+            _check(surface == "page" and type(doc) is dict and set(doc) == {"maxBytes"}
+                   and type(doc["maxBytes"]) is int and 1 <= doc["maxBytes"] <= DOCUMENT_BYTES)
         if "edit" in item:
             edit = item["edit"]
             _check(type(edit) is dict and set(edit) == {"initial", "max"}
@@ -227,7 +231,7 @@ class Views:
             context = guest_context()
             _check(context)
             view = self.sdk.invoke(activation, "view", context)
-            digest = validate(view)
+            digest = validate(view, surface=surface)
             token = opaque()
             with self.db:
                 self.db.execute("UPDATE view_tickets SET status='stale' WHERE status IS NULL AND "
@@ -262,7 +266,9 @@ class Views:
                 report = {"status": "refused"}
             return self._finish(key, report)
         fields = base | {"token", "id"}
-        _check(req["op"] == "command" and set(req) in (fields, fields | {"value"}))
+        _check(req["op"] == "command" and set(req) in (fields, fields | {"value"}, fields | {"document"}))
+        if "document" in req:
+            _check(surface == "page" and valid_document(req["document"]))
         if not ticket or ticket["status"]:
             return {"status": "stale"}
         if ticket["expires"] <= time.time() or self._pending(activation):
@@ -271,11 +277,15 @@ class Views:
         if context is None:
             return self._retire(key)
         view = self.sdk.invoke(activation, "view", context)
-        if validate(view) != ticket["digest"]:
+        if validate(view, surface=surface) != ticket["digest"]:
             return self._retire(key)
         item = next((a for a in view["actions"] if a["id"] == req["id"]), None)
-        _check(item and ("input" in item) == ("value" in req))
+        _check(item and ("document" in item) == ("document" in req)
+               and ("input" in item) == ("value" in req or "document" in req))
         event = dict(context, revision=view["revision"], request=key, id=item["id"])
+        if "document" in req:
+            _check(valid_document(req["document"], item["document"]["maxBytes"]))
+            event["document"] = req["document"]
         if "value" in req:
             if "edit" in item:
                 _edit_text(req["value"], item["edit"]["max"])

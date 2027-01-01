@@ -18,6 +18,7 @@ switching or native workflow canvas.
 | Create a draft from a template or a Lead's JSON proposal | [New team](new-team.md) |
 | Keep multiple teams with separate approvals in the app | [Named desktop installations](new-team.md#keep-several-teams-in-the-desktop) |
 | Ask a single Lead for a plan and return it for revision | [Planning rounds on Linux](planner.md) |
+| Import a team plan in a fresh desktop installation | [Open a JSON plan in Zerus](new-team.md#open-a-json-plan-in-zerus) |
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
 | Pass a reviewer's exact finding to the worker on a correction | [Choose whether to share notes](findings.md) |
 | Have a reviewer check an answer without a shared file | [Require and share the answer](findings.md#check-a-short-answer) |

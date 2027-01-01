@@ -1,5 +1,6 @@
 import { For, Show, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { TextArea, TextInput } from "../lib/TextField";
+import { ProviderDocument } from "./ProviderDocument";
 import { ProviderGraph } from "./ProviderGraph";
 import { inputLimit, orderedNodes, validInput, validView, type Choice, type InputEdit, type View } from "./view";
 import "../styles/provider-views.css";
@@ -10,6 +11,8 @@ type Props = {
   tr: Translate;
   view: View;
   command: (id: string, value?: string) => void;
+  documentRecipient?: string;
+  current?: () => boolean;
   article?: (element: HTMLElement) => void;
   initialNode?: string;
   onInspect?: (id: string) => void;
@@ -85,16 +88,18 @@ function Entry(props: { input: string; label: string; choices?: Choice[]; edit?:
 
 export function ProviderView(props: Props) {
   const heading = createUniqueId();
-  return <Show when={validView(props.view) ? props.view : undefined} keyed>{view => {
+  return <Show when={validView(props.view, props.documentRecipient ? "page" : "tab") ? props.view : undefined} keyed>{view => {
     // A view is an immutable snapshot. Never send a queued event from an old
     // view through a new binding, even if its command ID and revision match.
     let active = true;
     onCleanup(() => { active = false; });
     const revision = view.revision;
     const command = props.command;
+    const recipient = props.documentRecipient;
     const [editing, setEditing] = createSignal(false);
     const actions = view.actions.filter(action => action.id !== view.graphEdit?.action);
-    const current = () => active && !props.busy && props.view === view && view.revision === revision;
+    const current = () => active && !props.busy && props.view === view && view.revision === revision &&
+      (props.current?.() ?? true);
     return <article ref={element => props.article?.(element)}
       class="provider-view" aria-labelledby={heading} aria-busy={!!props.busy}>
       <h3 id={heading}><bdi>{view.title}</bdi></h3>
@@ -117,13 +122,23 @@ export function ProviderView(props: Props) {
       }</Show>
       <Show when={actions.length}>
         <div class="provider-actions">
-          <For each={actions}>{action => action.input
-            ? <Entry tr={props.tr} input={action.input} label={action.label} choices={action.choices}
-                edit={action.edit} busy={props.busy || editing()}
-                submit={value => { if (current() && !editing()) command(action.id, value); }} />
-            : <button class="btn" type="button" disabled={props.busy || editing()}
-                onClick={() => { if (current() && !editing()) command(action.id); }}><bdi>{action.label}</bdi></button>
-          }</For>
+          <For each={actions}>{action => {
+            const { id, label, input, document } = action;
+            if (document && input && recipient) {
+              const { maxBytes } = document;
+              return <ProviderDocument tr={props.tr} recipient={recipient} label={label} input={input} maxBytes={maxBytes}
+                current={() => current() && !editing() && props.documentRecipient === recipient &&
+                  view.actions.includes(action) && action.id === id && action.label === label && action.input === input &&
+                  action.document === document && document.maxBytes === maxBytes}
+                submit={value => command(id, value)} />;
+            }
+            return input
+              ? <Entry tr={props.tr} input={input} label={label} choices={action.choices}
+                  edit={action.edit} busy={props.busy || editing()}
+                  submit={value => { if (current() && !editing()) command(id, value); }} />
+              : <button class="btn" type="button" disabled={props.busy || editing()}
+                  onClick={() => { if (current() && !editing()) command(id); }}><bdi>{label}</bdi></button>;
+          }}</For>
         </div>
       </Show>
     </article>;

@@ -63,6 +63,29 @@ class FramingTests(unittest.TestCase):
         with self.assertRaises((TimeoutError, socket.timeout)):
             channel._receive(self.parent, time.monotonic() + 0.02)
 
+    def test_large_request_reader_keeps_the_ordinary_frame_budget(self):
+        body = dict(op="command", provider="example.reader", surface="page", selection=None,
+                    id="read", token="0" * 32)
+        document = "x" * channel.MAX_BYTES
+        request = dict(body, document=document)
+        # This test sends and receives on one thread. Keep each write below
+        # the 8192-byte macOS socket buffer and fail promptly if that changes.
+        self.child.settimeout(1)
+        for invalid in (dict(body, value=document), dict(request, op="view"),
+                        dict(request, surface="tab"), dict(request, document=document + "\x1b"),
+                        dict(request, id=document, document="x"), dict(request, filename="name")):
+            channel._send(self.child, invalid, channel.COMMAND_BYTES)
+            with self.assertRaises(channel.ProtocolError):
+                channel._receive(self.parent, command_limit=channel.display_limit)
+        channel._send(self.child, request, channel.COMMAND_BYTES)
+        self.assertEqual(channel._receive(self.parent, command_limit=channel.display_limit), request)
+        self.child.sendall((channel.COMMAND_BYTES + 1).to_bytes(4, "big"))
+        with self.assertRaises(channel.ProtocolError):
+            channel._receive(self.parent, command_limit=channel.display_limit)
+        self.child.sendall(channel.COMMAND_BYTES.to_bytes(4, "big") + b"{")
+        with self.assertRaises((TimeoutError, socket.timeout)):
+            channel._receive(self.parent, time.monotonic() + 0.02, command_limit=channel.display_limit)
+
 
 class WorkerTests(unittest.TestCase):
     def setUp(self):
@@ -103,6 +126,24 @@ class WorkerTests(unittest.TestCase):
         with patch.object(channel.sys, "platform", "unsupported"):
             with self.assertRaises(channel.ProtocolError):
                 self.worker(self.gen, self.fixture, isolate=True)
+
+    def test_document_event_never_reaches_a_legacy_command_or_a_tab(self):
+        program = self.root / "legacy.py"
+        program.write_text("""
+API = {"command": 1}
+def command(path, event):
+    path.touch()
+    return {"status": "applied"}
+""")
+        generation = self.trust("older.panel", program)
+        event = dict(surface="page", selection=None, request="a" * 32, id="save", revision=1, document="text")
+        with self.assertRaises((EOFError, channel.ProtocolError)):
+            self.worker(generation, program).invoke(self.host, "command", event)
+        self.assertFalse((self.root / generation / "checkpoint").exists())
+        for fields in (dict(surface="tab", selection="1" * 32), dict(value="text"), dict(document="bad\0")):
+            with self.assertRaises((EOFError, channel.ProtocolError)):
+                self.worker(self.gen, self.fixture).invoke(self.host, "command", dict(event, **fields))
+        self.assertFalse((self.root / self.gen / "checkpoint.panel").exists())
 
     def test_worker_deadline_leaves_sibling_operational(self):
         slow = self.root / "slow.py"

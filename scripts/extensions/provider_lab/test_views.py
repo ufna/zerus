@@ -74,6 +74,88 @@ class ViewTests(unittest.TestCase):
                 views.validate(dict(revision=1, title="Example", rows=[],
                                     actions=[dict(id="a", label="Use", input="Option", choices=choices)]))
 
+    def test_document_is_an_exclusive_page_input_with_an_integer_byte_limit(self):
+        action = dict(id="note", label="Import", input="Operator note")
+        doc = dict(action, document={"maxBytes": 65536})
+        page = dict(revision=1, title="Example", rows=[], actions=[doc])
+        views.validate(page)
+        views.validate(dict(page, actions=[dict(action, document={"maxBytes": 1})]))
+        for descriptor in (None, {}, dict(maxBytes=1, path="a"), dict(maxBytes=1, initial=""),
+                           *(dict(maxBytes=n) for n in (False, True, 0, -1, 65537, "123", 1.5))):
+            with self.assertRaises(views.ProtocolError):
+                views.validate(dict(page, actions=[dict(action, document=descriptor)]))
+        for bad in (dict(id="note", label="Import", document=doc["document"]),
+                    dict(doc, choices=[dict(label="A", value="a")]), dict(doc, edit=dict(max=4, initial=""))):
+            with self.assertRaises(views.ProtocolError):
+                views.validate(dict(page, actions=[bad]))
+        with self.assertRaises(views.ProtocolError):
+            views.validate(page, surface="tab")
+        graph = dict(graph=[dict(id="a", label="A", after=[])],
+                     graphEdit=dict(action="note", max=1, editable=["a"]))
+        with self.assertRaises(views.ProtocolError):
+            views.validate(dict(page, **graph))
+        views.validate(dict(page, graph=graph["graph"], graphEdit=dict(graph["graphEdit"], action="save"),
+                            actions=[doc, dict(action, id="save")]))
+
+    def test_tide_binds_the_document_to_only_the_fresh_panel_offer(self):
+        response = self.view(self.page)
+        note = next(a for a in response["view"]["actions"] if a["id"] == "note")
+        self.assertEqual(note["document"], {"maxBytes": 256})
+        self.assertFalse(any("document" in a for a in self.view(self.tab)["view"]["actions"]))
+        click = dict(self.page, op="command", token=response["token"], id="note")
+        request = dict(click, document="🌊" * 64)
+        for bad in (click, dict(click, value="note"), dict(request, value="note"), dict(request, path="x"),
+                    dict(request, documentMax=256), dict(request, id="title"), dict(request, id="probe"),
+                    dict(request, id="next"), dict(request, **self.tab), dict(request, document="🌊" * 64 + "a")):
+            with self.assertRaises(views.ProtocolError):
+                self.ui.request(bad)
+        self.assertEqual(self.ui.request(request), dict(status="applied"))
+        self.assertEqual(self.ui.request(request), dict(status="stale"))
+        self.assertEqual(self.view(self.page)["view"]["rows"][-1], dict(label="Operator note", value="🌊" * 64))
+        for change in (dict(document={"maxBytes": 255}), dict(document={"maxBytes": 257})):
+            response = self.view(self.page)
+            next(a for a in response["view"]["actions"] if a["id"] == "note").update(change)
+            request = dict(click, token=response["token"], document="New note")
+            with patch.object(self.sdk, "invoke", return_value=response["view"]) as invoke:
+                self.assertEqual(self.ui.request(request), dict(status="stale"))
+                invoke.assert_called_once_with(self.token, "view", dict(surface="page", selection=None))
+            self.assertEqual(self.ui.request(request), dict(status="stale"))
+        fresh = dict(request, token=self.view(self.page)["token"])
+        self.sdk.remove(self.token)
+        self.assertEqual(self.ui.request(fresh), dict(status="stale"))
+
+    def test_document_controls_and_lost_reply_do_not_replay_or_dispatch(self):
+        request = dict(self.page, op="command", token=self.view(self.page)["token"], id="note",
+                       document="  Read\tprobe\r\n🌊  ")
+        banned = [i for i in range(32) if i not in (9, 10, 13)] + list(range(127, 160))
+        banned += [0x61C, 0x200B, 0x200F, 0x2028, 0x202E, 0x2060, 0x206F, 0xD800, 0xDFFF, 0xFEFF]
+        with patch.object(self.sdk, "invoke") as invoke:
+            for value in (None, "", 42, False, {}, [], "x" * 65537, *("a" + chr(i) + "b" for i in banned)):
+                with self.assertRaises(views.ProtocolError):
+                    self.ui.request(dict(request, document=value))
+            invoke.assert_not_called()
+        call = self.sdk.invoke
+
+        def lost(token, method, event):
+            report = call(token, method, event)
+            if method == "command":
+                self.assertEqual(event["document"], request["document"])
+                self.assertNotIn("value", event)
+                raise EOFError
+            return report
+
+        with patch.object(self.sdk, "invoke", lost), self.assertRaises(EOFError):
+            self.ui.request(request)
+        self.host.close()
+        self.open()
+        self.assertEqual(self.ui.request(request), dict(status="stale"))
+        self.assertEqual(self.ui.request(dict(self.page, op="outcome", token=request["token"])), dict(status="applied"))
+        self.assertEqual(self.view(self.page)["view"]["rows"][-1], dict(label="Operator note", value="Read probe 🌊"))
+        self.assertFalse(list((self.root / "private").rglob("checkpoint")))
+        blank = dict(request, token=self.view(self.page)["token"], document="\t \r\n")
+        self.assertEqual(self.ui.request(blank), dict(status="refused"))
+        self.assertEqual(self.ui.request(dict(self.page, op="outcome", token=blank["token"])), dict(status="refused"))
+
     def test_tide_prefills_the_current_title_and_uses_its_own_limit(self):
         response = self.view(self.page)
         action = response["view"]["actions"][-1]
@@ -152,14 +234,14 @@ def command(path, event):
 
     def test_guest_cannot_offer_an_input_feature_without_exact_opt_in(self):
         program = self.root / "press.py"
-        for field in ("edit", "choices"):
+        for field in ("edit", "choices", "document"):
             program.write_text(f"""
 API = dict(view=1)
 API["graph.edit"] = 1
 API["input.{field}"] = True
 def view(path, event):
     event["features"].append("input.{field}/1")
-    extras = dict(edit=dict(initial="", max=32), choices=[dict(label="A", value="a")])
+    extras = dict(edit=dict(initial="", max=32), choices=[dict(label="A", value="a")], document=dict(maxBytes=64))
     item = dict(id="title", label="Name", input="Title")
     item["{field}"] = extras["{field}"]
     return dict(revision=1, title="Publish", rows=[], actions=(item,))

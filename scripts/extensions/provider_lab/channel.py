@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -19,6 +20,10 @@ if __name__ != "__main__":
         from protocol import EFFECTS
 
 MAX_BYTES = 4096
+DOCUMENT_BYTES = 65536
+# Only an offered page command can carry a document. Quotes, backslashes
+# and the three permitted line/spacing controls need two bytes in JSON.
+COMMAND_BYTES = MAX_BYTES + 2 * DOCUMENT_BYTES
 VIEW_BYTES = 65536
 PROGRAM_BYTES = 64 * 1024
 SESSION_PROGRAM_BYTES = 512 * 1024
@@ -51,6 +56,39 @@ def _reject_float(_):
     raise ProtocolError("integer values only")
 
 
+def safe_text(value, *, document=False):
+    return (isinstance(value, str) and (document or not re.search(r"[\t\n\r]", value))
+            and not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\u061c\u200b-\u200f"
+                              r"\u2028-\u202e\u2060-\u206f\ufeff]", value))
+
+
+def valid_document(value, limit=DOCUMENT_BYTES):
+    return (isinstance(value, str) and 0 < len(value) <= limit and safe_text(value, document=True)
+            and len(value.encode("utf-8")) <= limit)
+
+
+def _document_limit(event):
+    # Keep the original bound for everything outside the document string.
+    # The fresh view ticket checks the exact action and its smaller limit.
+    if (type(event) is dict and event.get("surface") == "page" and event.get("selection") is None
+            and "value" not in event and valid_document(event.get("document"))):
+        return MAX_BYTES + len(json.dumps(event["document"], ensure_ascii=False).encode()) - 2
+    return MAX_BYTES
+
+
+def display_limit(request):
+    if (type(request) is dict and request.get("op") == "command"
+            and set(request) == {"op", "provider", "surface", "selection", "token", "id", "document"}):
+        return _document_limit(request)
+    return MAX_BYTES
+
+
+def _worker_limit(frame):
+    if set(frame) == {"step", "method", "event"} and frame["method"] == "command":
+        return _document_limit(frame["event"])
+    return MAX_BYTES
+
+
 def _send(pipe, payload, limit=MAX_BYTES):
     raw = json.dumps(payload, allow_nan=False, ensure_ascii=False).encode()
     if len(raw) > limit:
@@ -58,7 +96,7 @@ def _send(pipe, payload, limit=MAX_BYTES):
     pipe.sendall(len(raw).to_bytes(4, "big") + raw)
 
 
-def _receive(pipe, deadline=None, limit=MAX_BYTES):
+def _receive(pipe, deadline=None, limit=MAX_BYTES, *, command_limit=None):
     def exact(n):
         data = bytearray()
         while len(data) < n:
@@ -74,7 +112,7 @@ def _receive(pipe, deadline=None, limit=MAX_BYTES):
         return data
 
     n = int.from_bytes(exact(4), "big")
-    if not 0 < n <= limit:
+    if not 0 < n <= (COMMAND_BYTES if command_limit else limit):
         raise ProtocolError("frame size")
     try:
         msg = json.loads(exact(n).decode(), object_pairs_hook=_unique,
@@ -83,6 +121,8 @@ def _receive(pipe, deadline=None, limit=MAX_BYTES):
         raise ProtocolError("invalid JSON") from error
     if type(msg) is not dict:
         raise ProtocolError("invalid envelope")
+    if n > limit and n > command_limit(msg):
+        raise ProtocolError("frame size")
     return msg
 
 
@@ -145,7 +185,7 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
     spec.loader.exec_module(fixture)
     with socket.socket(fileno=0) as pipe:
         while True:
-            frame = _receive(pipe)
+            frame = _receive(pipe, command_limit=_worker_limit)
             token = frame["step"]
             if desktop and frame.get("method") not in DESKTOP_METHODS:
                 raise ProtocolError("desktop method")
@@ -165,8 +205,14 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
                     continue
                 event = frame["event"]
                 if method in ("view", "command"):
-                    features = [name + "/1" for name in ("graph.edit", "input.choices", "input.edit")
+                    supported = ("graph.edit", "input.choices", "input.edit")
+                    if event.get("surface") == "page" and event.get("selection") is None:
+                        supported += ("input.document",)
+                    features = [name + "/1" for name in supported
                                 if type(fixture.API.get(name)) is int and fixture.API[name] == 1]
+                    if "document" in event and (method != "command" or "input.document/1" not in features
+                                                or "value" in event or not valid_document(event["document"])):
+                        raise ProtocolError("unsolicited document")
                     if features:
                         event = dict(event, features=features.copy())
                 elif method == "groups":
@@ -176,7 +222,7 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
                 report = getattr(fixture, method)(Path("checkpoint"), event)
                 if (method == "view" and isinstance(report, dict)
                         and isinstance(report.get("actions"), (list, tuple))):
-                    for field in ("choices", "edit"):
+                    for field in ("choices", "edit", "document"):
                         if f"input.{field}/1" not in features and any(
                                 isinstance(item, dict) and field in item for item in report["actions"]):
                             raise ProtocolError("unsolicited input feature")
@@ -328,7 +374,8 @@ class Worker:
             token = secrets.token_hex(16)
             deadline = time.monotonic() + SECONDS
             self.pipe.settimeout(SECONDS)
-            _send(self.pipe, {"step": token, "method": method, "event": event})
+            frame = {"step": token, "method": method, "event": event}
+            _send(self.pipe, frame, _worker_limit(frame))
             frame = _receive(self.pipe, deadline, VIEW_BYTES)
             if frame == {"step": token, "unsupported": method}:
                 raise UnsupportedMethod(f"unsupported {method}/1")
