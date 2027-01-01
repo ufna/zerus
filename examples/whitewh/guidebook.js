@@ -1,5 +1,5 @@
 // The reader has no connection to the plan or the operator.
-(() => {
+const setGuideLanguage = (() => {
   const en = {
     help: "Help", title: "Field guide", language: "Guide language", close: "Close guide",
     search: "Search the guide", contents: "Chapters", read: "Read", clear: "Clear search",
@@ -33,6 +33,15 @@
           "Choose *Preview workflow*. Review, Test and Lead must each exclude every current or previous author of that task."
         ],
         "Standby cannot switch after delivery or when delivery is unknown. Renaming a slot leaves permissions unchanged. WhiteWh does not sync files between computers."],
+      ["new-team", 0, "New team", "How do I turn a goal into a plan?",
+        "Open *new-team.html* from the kit. The editor works offline. You can start with a template or ask a Lead for a proposal.",
+        [
+          "In *Team*, enter a name and a goal. In *Members*, label the slots. The first leads, the last reviews and the middle slots do the work.",
+          "To ask for a plan, return to *Team* and choose *Ask the lead for a plan*. Read the request, download it and share it separately. Use *Paste a proposal* or *Import JSON* to compare the reply before replacing your draft.",
+          "In *Tasks*, check each instruction, worker and pipeline. A phase barrier waits for all earlier phases. Use prerequisites for specific tasks.",
+          "Open *Review*. Choose *Request changes* for another round or *Download JSON* to keep an editable copy. Follow the installation steps only after checking the assignments."
+        ],
+        "Keep drafts and requests private. Downloading a file starts no sessions. Closing the editor loses unsaved changes."],
       ["git", 1, "Git worktrees", "How do we build one feature on separate branches?",
         "Give each member a separate Git worktree. Agree on the exact commit that reviewers and tests should inspect.",
         [
@@ -149,6 +158,15 @@
           "Нажмите *Preview workflow*. Рецензию, тестирование и решение руководителя нельзя поручить ни текущему, ни прежним авторам этой задачи."
         ],
         "Если задание уже доставлено или исход отправки неизвестен, замены не будет. Смена названия слота сохраняет прежние права. WhiteWh не синхронизирует файлы между компьютерами."],
+      ["new-team", 0, "Новая команда", "Как перейти от цели к плану?",
+        "Откройте *new-team.html* из комплекта. Редактор работает без сети. Можно начать с шаблона или запросить план у руководителя.",
+        [
+          "В разделе *Команда* укажите название и цель. В разделе *Участники* назовите слоты. Первый слот занимает руководитель, последний — рецензент, остальные — исполнители.",
+          "Чтобы получить план, вернитесь в раздел *Команда* и выберите *Запросить план у руководителя*. Прочитайте запрос, скачайте и передайте его отдельно. Нажмите *Вставить предложение* или *Загрузить JSON*, чтобы сравнить ответ с черновиком до замены.",
+          "В разделе *Задачи* проверьте каждое задание, исполнителя и процесс. Этап с барьером ждёт завершения всех предыдущих этапов. Для отдельных задач укажите зависимости.",
+          "В разделе *Проверка* выберите *Вернуть на доработку*, чтобы запросить изменения, или *Скачать JSON*, чтобы сохранить редактируемую копию. Перед установкой проверьте назначения."
+        ],
+        "Храните черновики и запросы в закрытой папке. Скачивание файла не запускает сеансы. При закрытии редактора несохранённые изменения пропадут."],
       ["git", 1, "Рабочие деревья Git", "Как вести разработку в отдельных ветках?",
         "Выделите каждому участнику своё рабочее дерево Git. Договоритесь, какой именно коммит должны увидеть рецензент и тесты.",
         [
@@ -231,11 +249,11 @@
         "Проверьте обе отметки *Passed* и *Result recorded*. Посмотрите в плане, какие решения ещё нужны. Если доставка под вопросом, уточните исход первоначального запроса."]
     ]
   };
-  const guide = $("guide");
+  const guide = $("guide"), help = $("help");
   const search = $("guideSearch"), topics = $("guideTopics"), article = $("guideArticle");
   const contents = $("guideContents"), prev = $("guidePrev"), next = $("guideNext");
   const compact = matchMedia("(max-width: 700px)");
-  let text, page = "graph", results, pattern;
+  let text, page = help.dataset.chapter || "graph", results, pattern, headerLanguage;
 
   // Index only the built-in copy. Never search the exported tasks or persist a query.
   const fold = value => value.toLowerCase().replaceAll("ё", "е");
@@ -328,9 +346,11 @@
   }
   function translate(language) {
     text = language === "ru" ? ru : en;
-    guide.lang = $("help").lang = language;
-    $("guideHelp").textContent = text.help;
-    $("help").title = text.title + " (?)";
+    guide.lang = language;
+    help.lang = headerLanguage || language;
+    const header = help.lang === "ru" ? ru : en;
+    $("guideHelp").textContent = header.help;
+    help.title = header.title + " (?)";
     $("guideTitle").textContent = text.title;
     $("guideLanguages").setAttribute("aria-label", text.language);
     $("guideEn").setAttribute("aria-pressed", String(language === "en"));
@@ -355,7 +375,7 @@
     search.focus();
   }
   translate(/^ru(-|$)/i.test(navigator.language) ? "ru" : "en");
-  $("help").onclick = open;
+  help.onclick = open;
   $("guideClose").onclick = () => guide.close();
   $("guideRu").onclick = () => translate("ru");
   $("guideEn").onclick = () => translate("en");
@@ -374,7 +394,8 @@
     if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     const {key, target} = event;
     if (!guide.open) {
-      if (key !== "?" || $("dialog").open || target.matches?.("input,textarea,select") || target.isContentEditable) return;
+      if (key !== "?" || document.querySelector("dialog[open]") ||
+          target.matches?.("input,textarea,select") || target.isContentEditable) return;
       open();
     } else if (key === "Escape") guide.close();
     else if (target === search) {
@@ -393,4 +414,10 @@
     } else return;
     event.preventDefault();
   });
+  // The wizard owns its header language. Changing a chapter's language
+  // never calls the wizard's translator or redraws its draft.
+  return language => {
+    headerLanguage = language;
+    translate(language);
+  };
 })();

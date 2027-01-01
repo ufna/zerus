@@ -101,10 +101,26 @@ The scale runs from zero to the longest Work total in the whole snapshot.
 Warmer cards took longer. Dots still show task state and the critical
 path still uses estimates.
 
-Open **Time** to rank tasks by Work, time over estimate, checks, gates,
-rework or longest single stage. Search by title or number to narrow the
-rows and totals. An amber bar means Work exceeded its estimate. Rework is
-the Work from earlier attempts on a retried task and is already included
+Open **Time** to compare phases. Each planned critical path starts inside
+its phase. The Graph still accounts for earlier dependencies and barriers.
+**Work on path** sums recorded Work on those same tasks once they are
+accepted. **Measured path** finds the longest chain by finished stage time
+including checks and gates. It can follow different tasks. It requires a
+complete set of accepted tasks with recorded spans.
+
+Select a phase to inspect both paths. Open a member to follow their stages
+and jump to a task. Estimates use the current work owner. Recorded time
+stays with the slot that handled each attempt. The timeline aligns slots
+by seconds from the first recorded stage in that phase. No absolute
+timestamps are added. **No recorded stage** totals the gaps between stages
+after merging overlaps. The gaps can include work outside this phase. The
+timeline and gaps require complete data. No idle cause is inferred.
+
+Rank tasks by Work, time over estimate, checks, gates, rework or longest
+single stage. Search by title or number to narrow the task rows and totals.
+The phase comparison always covers whole phases. An amber bar means Work
+exceeded its estimate. Rework is the Work from earlier attempts on a
+retried task and is already included
 in Work. Select a row to compare each stage with the longest stage on
 that task and see its attempt, role and outcome.
 
@@ -159,8 +175,9 @@ verdict. The browser has no command connection and exports no session
 handles, tickets or credentials. Its renderer uses text nodes for task
 data and has a content security policy that blocks network resources.
 See [designer.html](designer.html), [designer.css](designer.css) and
-[designer.js](designer.js) for the embedded renderer. The guide uses
-[guidebook.js](guidebook.js) and [guidebook.css](guidebook.css).
+[designer.js](designer.js) for the embedded renderer. Both Designer and
+New team embed [guidebook.html](guidebook.html), [guidebook.js](guidebook.js)
+and [guidebook.css](guidebook.css).
 
 Run the suite from the repository root. The Linux opt-in exercises the
 real isolated display worker with a simulated owner grant and checks

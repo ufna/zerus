@@ -25,8 +25,8 @@ FILES = [
     )),
     *("examples/whitewh/" + name for name in (
         "whitewh.py", "README.md", "designer.css", "designer.html",
-        "designer.js", "designer.md", "designer.py", "source_archive.py",
-        "guidebook.css", "guidebook.js", "test_standby.py", "test_standby_policy.py",
+        "designer.js", "designer.md", "designer.py", "profile.js", "test_profile.py", "source_archive.py",
+        "guidebook.html", "guidebook.css", "guidebook.js", "test_standby.py", "test_standby_policy.py",
         "test_plan_approval.py",
         "new-team.md", "new_team.html", "new_team.css", "new_team.js", "new_program.js",
         "new_planning.js", "new_changes.js", "test_planning.py", "test_changes.py",
@@ -80,6 +80,9 @@ def wizard(data):
         "new_program.js", "new_planning.js", "new_changes.js", "new_team.js"))
     for key, value in ((b"/*NEW_TEAM_CSS*/", asset("new_team.css")),
                        (b"/*NEW_TEAM_JS*/", js),
+                       (b"<!--GUIDEBOOK-->", asset("guidebook.html")),
+                       (b"/*GUIDEBOOK_CSS*/", asset("guidebook.css")),
+                       (b"/*GUIDEBOOK_JS*/", asset("guidebook.js")),
                        (b"__WHITEWH_SOURCE__", base64.b64encode(asset("whitewh.py")))):
         if page.count(key) != 1:
             raise ValueError("Unexpected New team template")

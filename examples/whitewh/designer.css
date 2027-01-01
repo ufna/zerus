@@ -175,6 +175,40 @@ dialog summary { cursor: pointer; color: var(--muted); font-size: 13px }
 .time-head h2 { margin: 0 }
 .time-head label, #profile p { color: var(--muted); font-size: 13px }
 .time-head select { padding: 7px 8px; margin-left: 6px; color: var(--text) }
+#timePhase { max-width: min(390px,75cqw) }
+#phaseStats { padding: 0 0 18px; margin-bottom: 20px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere }
+#phaseStats p { margin: 8px 0 12px }
+#phaseStats p:last-child { margin-bottom: 0 }
+.phase-line, .phase-cost, .member-lane > :first-child { display: grid; align-items: center; gap: 12px }
+.phase-line {
+  grid-template-columns: minmax(0,1.5fr) repeat(3,minmax(0,1fr)); padding: 12px; margin: 6px 0;
+  background: #101720; border: 1px solid var(--line); border-radius: 9px;
+  font-size: 13px; font-variant-numeric: tabular-nums; width: 100%; text-align: left;
+}
+.phase-line strong, .phase-cost strong, .member-lane small { display: block }
+.phase-line > span:first-child small { color: var(--mint) }
+.path-links { margin: 10px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted) }
+.path-links small { min-width: 68px }
+.path-links button, .member-lane button { padding: 4px 8px; font-size: 12px; color: var(--text) }
+.phase-cost { grid-template-columns: repeat(auto-fit,minmax(min(126px,100%),1fr)); font-size: 13px; margin-top: 16px }
+.phase-cost button { text-align: left; padding: 6px 9px }
+.member-lane { border-bottom: 1px solid var(--line); font-size: 13px }
+.member-lane > :first-child { grid-template-columns: minmax(0,1fr) 44% minmax(0,1fr); min-height: 48px; padding: 6px 0 }
+.member-lane summary { cursor: pointer; list-style: none }
+.member-lane summary:hover { background: #1d2531 }
+.member-lane summary strong::before { content: '▸'; margin-right: 6px; color: var(--muted) }
+.member-lane[open] summary strong::before { content: '▾' }
+.member-lane button { margin: 3px 4px 6px 0 }
+.member-time { text-align: right; font-size: 12px }
+.member-time span { display: block; color: var(--accent) }
+.intervals { position: relative; height: 12px; overflow: hidden; border-radius: 3px; background: #252e3d }
+.intervals i { position: absolute; top: 0; bottom: 0; background: var(--accent); border-right: 1px solid var(--panel) }
+@container (max-width: 570px) {
+  .phase-line { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px }
+  .phase-line > span:first-child { grid-column: 1 / -1 }
+  .member-lane > :first-child { grid-template-columns: 1fr 1fr; gap: 5px }
+  .intervals { grid-column: 1/-1; grid-row: 2; height: 8px }
+}
 #times > p { padding-bottom: 14px }
 .time-totals { margin: 18px 0; gap: 8px 26px; font-size: 13px; color: var(--muted) }
 .time-totals strong { font-weight: 600; color: var(--text) }

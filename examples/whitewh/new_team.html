@@ -18,6 +18,9 @@
     </div>
     <div class="actions">
       <span class="offline" id="offline"></span>
+      <button id="help" aria-haspopup="dialog" aria-controls="guide" aria-keyshortcuts="?" data-chapter="new-team">
+        <kbd aria-hidden="true">?</kbd><span id="guideHelp">Help</span>
+      </button>
       <input id="importFile" type="file" accept=".json,application/json" hidden>
       <button id="import">
         <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
@@ -59,6 +62,7 @@
       <button id="accept"></button>
     </div>
   </dialog>
+<!--GUIDEBOOK-->
   <script>/*NEW_TEAM_JS*/</script>
 </body>
 </html>

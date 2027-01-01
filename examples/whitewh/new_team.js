@@ -747,6 +747,7 @@
     $(focus).focus();
   }
   function translate(lang) {
+    setGuideLanguage(lang);
     if (lang === language) return;
     language = lang;
     // Localize sample text only while choosing an untouched template.
@@ -961,5 +962,8 @@
   window.addEventListener("beforeunload", event => {
     if (dirty) { event.preventDefault(); event.returnValue = true; }
   });
+  const element = el;
+  /*GUIDEBOOK_JS*/
+  setGuideLanguage(language);
   draw();
 })();

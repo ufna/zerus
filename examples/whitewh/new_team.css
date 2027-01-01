@@ -243,3 +243,20 @@ dialog.wide textarea { field-sizing: fixed }
 #provider { width: 100%; margin-top: 6px }
 #fingerprint { display: block; overflow-wrap: anywhere; font-size: 13px; margin-top: 8px }
 #stage.review .side details { margin: 10px 0 }
+/*GUIDEBOOK_CSS*/
+#help { padding: 7px 8px; gap: 6px }
+#help kbd {
+  display: grid; place-items: center; width: 19px; height: 19px; border: 1px solid #45655e;
+  border-radius: 5px; background: #193132; color: var(--mint); font: inherit; line-height: 1;
+}
+#help:hover { background: #203d39 }
+#guide .eyebrow { font-size: 11px; font-weight: 650; color: var(--mint); letter-spacing: 1px; text-transform: uppercase }
+@media (max-width: 860px) {
+  .offline { display: none }
+}
+@media (max-width: 400px) {
+  header .actions { gap: 4px }
+  #help { padding-inline: 3px }
+  #import { padding-inline: 8px }
+  #import svg { display: none }
+}

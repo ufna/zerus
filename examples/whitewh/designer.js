@@ -36,25 +36,7 @@ function status(t) {
   if (/Wait|Ready|Output/.test(t.state)) return "queued";
   return "active";
 }
-function compute() {
-  const waves = new Map(), costs = new Map(), chains = new Map();
-  let end = 0, peak = 0;
-  // Match WhiteWh's phase order. A barrier contributes earlier tasks to
-  // scheduling but does not insert extra editable dependencies.
-  for (const t of tasks.slice().sort((a,b) => a.phase - b.phase || a.id - b.id)) {
-    const deps = phases[t.phase - 1].barrier ?
-      tasks.filter(p => p.phase < t.phase || t.deps.includes(p.id)).map(p => p.id) : t.deps;
-    const wave = 1 + Math.max(0, ...deps.map(n => waves.get(n)));
-    waves.set(t.id, wave);
-    peak = Math.max(peak, wave);
-    const prev = deps.reduce((best,n) => costs.get(n) > (costs.get(best) || 0) ? n : best, 0);
-    const cost = t.minutes + (costs.get(prev) || 0);
-    costs.set(t.id, cost);
-    chains.set(t.id, [...(chains.get(prev) || []), t.id]);
-    if (cost > (costs.get(end) || 0)) end = t.id;
-  }
-  return { waves, peak, duration: costs.get(end) || 0, chain: chains.get(end) || [] };
-}
+/*PROFILE_JS*/
 const content = t => t ? { title: t.title, deps: t.deps, minutes: t.minutes } : null;
 const changed = t => JSON.stringify(content(t)) !== JSON.stringify(content(originals[t.id - 1]));
 function proposal() {
@@ -259,6 +241,7 @@ const elapsed = n => n==null ? "—" : [
 ].filter(Boolean).join(" ");
 const category = span => span.slot===0 ? "gates" : span.kind==="work" ? "work" : "checks";
 const stageName = span => span.kind[0].toUpperCase()+span.kind.slice(1)+" A"+span.attempt;
+const spanTime = span => span.unavailable ? "Unavailable" : span.seconds==null ? "Pending" : elapsed(span.seconds);
 // A total of zero is meaningful only if we measured a finished stage.
 // Timings belong to the snapshot. Offline edits never create history.
 const measurements=originals.map(t=>{
@@ -271,9 +254,101 @@ const measurements=originals.map(t=>{
   return {work,checks:value("checks"),gates:value("gates"),peak,longest:peak?.seconds,
     over:work==null?null:work-t.minutes*60,rework:retried?timing.rework:null};
 });
+const inPhase = t => $("timePhase").value==="0" || t.phase===Number($("timePhase").value);
+function inspectTime(id) {
+  select(id);
+  if (matchMedia("(max-width:860px)").matches) $("inspector").focus();
+}
+function pathLinks(area,label,chain) {
+  const line=element(area,"div",undefined,"path-links");
+  element(line,"small",label);
+  chain.forEach((id,i)=>{
+    if (i) line.append("→");
+    const b=button(line,"#"+id,()=>inspectTime(id));
+    b.title=tasks[id-1].title;
+    b.setAttribute("aria-label","#"+id+" "+b.title);
+  });
+}
+function memberLane(area,member,windowSeconds) {
+  const {name,runs,estimate,work,checks}=member;
+  const line=element(area,runs.length?"details":"div",undefined,"member-lane");
+  const row=element(line,runs.length?"summary":"div");
+  const title=element(row,"span");
+  element(title,"strong",name);
+  if (estimate) element(title,"small",elapsed(estimate*60)+" assigned");
+  const track=element(row,"span",undefined,"intervals");
+  track.setAttribute("aria-hidden","true");
+  if (windowSeconds) for (const s of runs) {
+    const mark=element(track,"i",undefined,category(s));
+    style(mark,{left:100*s.offset/windowSeconds+"%",width:100*s.seconds/windowSeconds+"%"});
+    mark.title="#"+s.task+"  "+stageName(s)+"  /  "+spanTime(s);
+  }
+  const totals=element(row,"span",undefined,"member-time");
+  for (const [label,n] of [["Work",work],["Checks",checks],["Gates",member.gates]]) {
+    if (n!=null) element(totals,"span",label+"  "+elapsed(n),label.toLowerCase());
+  }
+  if (runs.some(s=>s.seconds==null)) element(totals,"small","Incomplete","pending");
+  if (!runs.length) element(totals,"small","No recorded stage");
+  for (const s of runs) {
+    const start=s.offset==null?"":"  /  +"+elapsed(s.offset);
+    button(line,"#"+s.task+"  "+stageName(s)+start+"  /  "+spanTime(s)+"  /  "+s.state,()=>inspectTime(s.task));
+  }
+}
+function phaseDetails(area,info) {
+  const {planned,measured,window:period,gates,rework,gaps,longestCheck}=info;
+  pathLinks(area,"Planned",planned.chain);
+  if (measured) pathLinks(area,"Measured",measured.chain);
+  else element(area,"p","The measured path needs finished spans for every task and all tasks accepted.");
+  const cost=element(area,"div",undefined,"phase-cost");
+  for (const [label,n] of [["Rework",rework],["Gates",gates],["Gaps between stages",gaps]]) {
+    const cell=element(cost,"div");
+    element(cell,"small",label);
+    element(cell,"strong",elapsed(n));
+  }
+  if (longestCheck) {
+    const cell=button(cost,"",()=>inspectTime(longestCheck.task));
+    element(cell,"small","Longest check  /  #"+longestCheck.task);
+    element(cell,"strong",stageName(longestCheck)+"  "+elapsed(longestCheck.seconds));
+  }
+  element(area,"h3","Recorded stages by member");
+  element(area,"p",period==null?"No complete timeline. Open a member for recorded stages.":
+    elapsed(period)+" from first stage to last finish. Gaps may include other work outside this phase.");
+  for (const member of info.members) memberLane(area,member,period);
+  if (info.gateRuns.length) memberLane(area,{name:"Gates",runs:info.gateRuns,gates},period);
+  element(area,"p","Estimates use current assignments. Recorded time follows each slot and includes waits. Work on earlier attempts counts as rework.");
+}
+function phaseStats() {
+  const area=$("phaseStats"), pick=$("timePhase"), selected=Number(pick.value);
+  area.replaceChildren();
+  if (tasks.some(t=>inPhase(t) && t.timing?.incomplete)) {
+    element(area,"p","Some stages are missing or out of order. Recorded samples remain visible. Incomplete paths have no final measurement.");
+  }
+  element(area,"p","Critical paths stay within each phase. Work on path totals the recorded Work on the planned chain. The longest measured chain includes checks and gates.");
+  phases.forEach((phase,i)=>{
+    if (selected && selected!==i+1) return;
+    const info=phaseProfile(tasks,phases,i+1,roles);
+    const row=selected?element(area,"div",undefined,"phase-line"):button(area,"",()=>{
+      pick.value=String(i+1);
+      pick.onchange();
+      pick.focus();
+    },"phase-line");
+    const title=element(row,"span");
+    element(title,"strong","P"+(i+1)+"  "+phase.name);
+    element(title,"small",info.accepted+" / "+info.total+" accepted"+(selected?"":"  /  Inspect"));
+    const planned=info.total?info.planned.duration*60:null;
+    const stats=[["Planned path",planned],["Work on path",info.workOnPath],["Measured path",info.measured?.duration]];
+    for (const [label,n] of stats) {
+      const cell=element(row,"span");
+      element(cell,"small",label);
+      element(cell,"strong",elapsed(n),label==="Work on path" && n>planned?"over":"");
+    }
+    if (selected && info.total) phaseDetails(area,info);
+  });
+  element(area,"p","A dash means no applicable measurement. A recorded zero appears as 0s.");
+}
 function profile() {
   const area=$("times"), key=$("rank").value;
-  const rows=tasks.filter(matches).map(t=>({t,...measurements[t.id-1]}));
+  const rows=tasks.filter(inPhase).filter(matches).map(t=>({t,...measurements[t.id-1]}));
   rows.sort((a,b)=>(b[key] ?? -Infinity)-(a[key] ?? -Infinity) || a.t.id-b.t.id);
   area.replaceChildren();
   if (!rows.length) {
@@ -293,10 +368,7 @@ function profile() {
   const labels=["Task","Work / Est.","Checks","Gates","Rework","Longest"];
   for (const label of labels) element(headings,"span",label);
   for (const {t,work,checks,gates,rework,peak,longest,over} of rows) {
-    const row=button(area,"",()=>{
-      select(t.id);
-      if (matchMedia("(max-width:860px)").matches) $("inspector").focus();
-    },"time-grid time-row");
+    const row=button(area,"",()=>inspectTime(t.id),"time-grid time-row");
     row.id="time-"+t.id;
     row.setAttribute("aria-pressed",String(t.id===current));
     const title=element(row,"span",undefined,"time-task");
@@ -331,7 +403,7 @@ function spans(area,t) {
     const row=element(details,"div",undefined,category(span));
     const line=element(row,"div",undefined,"row");
     element(line,"strong",stageName(span));
-    element(line,"span",span.seconds==null?"Pending":elapsed(span.seconds));
+    element(line,"span",spanTime(span));
     const role=span.slot?roles[span.slot-1]:"Gate";
     element(row,"small",role+"  /  "+span.state);
     if (span.seconds!=null) progress(row,span.seconds,longest);
@@ -498,18 +570,29 @@ $("undo").onclick=()=>{
   render();
 };
 for(const id of ["critical","finished","heat"]) $(id).onclick=()=>{toggle(id);graph()};
-$("rank").onchange=()=>{
+phases.forEach((p,i)=>{element($("timePhase"),"option","P"+(i+1)+"  "+p.name).value=i+1});
+$("timePhase").onchange=()=>{
+  const task = tasks[current-1], first = tasks.find(inPhase);
+  // Keep the draft form open if it could contain uncommitted edits.
+  if (first && task && !inPhase(task) && task.state !== "Draft") select(first.id);
+  phaseStats();
   profile();
   $("profile").scrollTop=0;
 };
+$("rank").onchange=()=>{
+  profile();
+};
 $("search").oninput=()=>{
-  if (pressed("time")) profile();
-  else graph();
+  if (!pressed("time")) return graph();
+  profile();
+  const area=$("profile");
+  area.scrollTop+=$("rank").getBoundingClientRect().top-area.getBoundingClientRect().top-12;
 };
 $("search").onkeydown=e=>{
   if(e.key!=="Enter")return;
   const q=$("search").value.trim().toLowerCase();
-  const match=tasks.find(t=>String(t.id)===q || "#"+t.id===q) || tasks.find(matches);
+  const list=pressed("time")?tasks.filter(inPhase):tasks;
+  const match=list.find(t=>String(t.id)===q || "#"+t.id===q) || list.find(matches);
   if(match)select(match.id,true);
 };
 const panels={flow:"viewport",load:"workload",time:"profile",checks:"builds"};
@@ -525,6 +608,7 @@ for(const id of Object.keys(panels)) $(id).onclick=()=>{
     $("task-"+current)?.scrollIntoView({block:"nearest",inline:"nearest"});
   }
   if (id==="time") {
+    phaseStats();
     profile();
     $("profile").scrollTop=0;
     const details=$("inspector").querySelector(".spans");
@@ -541,7 +625,7 @@ for(const [id,delta] of [["minus",-.1],["plus",.1],["fit",0]])$(id).onclick=()=>
   scale();
 };
 function render() {
-  criticalPath=compute();
+  criticalPath=schedule(tasks,phases);
   const count=tasks.filter(changed).length;
   $("add").disabled=tasks.length>=64 || !drafts.length;
   $("undo").disabled=!undo.length;
@@ -553,7 +637,10 @@ function render() {
   graph();
   inspect();
   load();
-  if (pressed("time")) profile();
+  if (pressed("time")) {
+    phaseStats();
+    profile();
+  }
 }
 window.addEventListener("resize",scale);
 window.addEventListener("beforeunload",e=>{

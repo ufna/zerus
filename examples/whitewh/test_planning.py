@@ -60,6 +60,7 @@ try {
             self.assertIn("2–3", prompt)
             self.assertNotIn("whitewh.team/2", prompt)
             self.assertIn("Только планируйте" if lang == "ru" else "Plan only", prompt)
+            self.assertIn("файлы предыдущих этапов" if lang == "ru" else "earlier outputs", prompt)
 
     def test_complete_revisions_preserve_the_supplied_json_and_require_feedback(self):
         plan = test_new_team.plan()

@@ -37,6 +37,8 @@ function leadBrief(plan, feedback, revision, lang) {
       "Сохраните name, goal и список members в исходном порядке. Слот 1 ведёт группу, последний проверяет работу. В owner укажите слот исполнителя (" + workers + ")."),
     t("Make each task understandable on its own. Include testable criteria and realistic estimates. Use dependencies for tasks editing the same files.",
       "Каждая задача должна быть понятна без общей цели. Укажите проверяемый критерий приёмки и реалистичную оценку. Свяжите зависимостями правки одних и тех же файлов."),
+    t("Name earlier outputs that must stay in the shared folder. Check only this task’s changes. A reviewer may see files from earlier phases.",
+      "Укажите, какие файлы предыдущих этапов нужно сохранить в общей папке. Проверяйте изменения этой задачи. Рецензент может видеть результаты предыдущих этапов."),
     "",
     t("Follow this example’s exact structure. Use each key once. Only details is optional. The example content is fictional.",
       "Повторите структуру примера без лишних или повторных полей. Пропустить можно только details. Данные в примере вымышлены."),
