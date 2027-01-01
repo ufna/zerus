@@ -56,6 +56,141 @@ class Decisions(unittest.TestCase):
     def released(self):
         return [p["released"] for p in json.loads(self.team.sql("SELECT data FROM team")[0][0])["phases"]]
 
+    def test_from_waiting_to_phase_with_the_public_installation_target_digests(self):
+        source = self.queue.source
+        _, review = control.proposal(self.queue.root, str(source.config))
+        targets = review["scope"]["review"]["targets"]
+        self.click("add", "Prepare documentation")
+        self.click("workflow")
+        self.click("waiting")
+        proposal = self.review("draft", "approve")
+        slots = proposal["scope"]["authority"]["slots"]
+        self.assertEqual([s["targetSha256"] for s in slots], [decisions.digest(t) for t in targets])
+        self.assertEqual(proposal["scope"]["team"]["scopeSha256"], review["scopeSha256"])
+        self.assertEqual(self.resolve(proposal), {"status": "applied"})
+
+    def test_previous_target_digest_still_proves_the_original_outcome_only(self):
+        self.click("add", "Prepare documentation")
+        with patch.object(decisions, "_target_digest", decisions.digest):
+            proposal = self.review("draft", "approve")
+            with self.lost(committed=True):
+                self.assertEqual(self.resolve(proposal), {"status": "unknown"})
+        self.assertEqual(self.resolve(proposal, outcome=True), {"status": "applied"})
+        changed = deepcopy(proposal)
+        changed["scope"]["authority"]["slots"][0]["targetSha256"] = "0" * 64
+        changed["scopeSha256"] = decisions.digest(changed["scope"])
+        with self.assertRaisesRegex(control.Refused, "different_review"):
+            self.resolve(changed, outcome=True)
+
+    def watch(self, status="waiting"):
+        # All owner interactions stop at the isolated scripted transport.
+        source = self.queue.source
+        with patch.object(control.session_host.Host, "_run", source.owner), patch.object(control, "wait_cycle"):
+            self.assertEqual(source.cli("watch", "--seconds", 15, "--until-done")["status"], status)
+
+    def solo(self):
+        self.click("add", "Review the changelog")
+        self.team.use(1, "solo")
+        self.click("approve")
+
+    def test_return_and_accept_distinct_attempts_with_real_operator_receipts(self):
+        self.solo()
+        self.watch()
+        with self.assertRaisesRegex(control.Refused, "unexpected_note"):
+            self.review("decide", "accept", "extra")
+        proposal = self.review("decide", "return")
+        gate = proposal["scope"]["gate"]
+        self.assertTrue(gate["hasWork"] and gate["hasVerify"])
+        self.assertIsNone(gate["nextStage"])
+        self.assertEqual(gate["returnState"], "queued")
+        self.assertEqual([(e["id"], e["slot"], e["result"]) for e in gate["evidence"]],
+                         [("work-1-1", 2, 1), ("verify-1-1", 2, 1)])
+        ticket = self.team.sql("SELECT ticket FROM stage_run WHERE kind='decide'")[0][0]
+        for secret in [ticket, str(self.queue.source.folder), *self.queue.source.secrets]:
+            self.assertNotIn(secret, str(proposal))
+        with self.lost(committed=True):
+            self.assertEqual(self.resolve(proposal), {"status": "unknown"})
+        self.assertEqual(self.resolve(proposal, outcome=True), {"status": "applied"})
+        self.watch()
+        self.assertEqual((self.task()["ordinal"], self.task()["state"]), (2, "gate"))
+        with self.assertRaisesRegex(control.Refused, "changed_item"):
+            self.resolve(proposal)
+        accepted = self.review("decide", "accept")
+        self.assertEqual(accepted["scope"]["gate"]["attempt"], 2)
+        self.assertEqual(accepted["scope"]["gate"]["returnState"], "held")
+        self.assertEqual(self.resolve(accepted), {"status": "applied"})
+        self.assertEqual(self.task()["state"], "accepted")
+        self.watch("done")
+        for reviewed in (proposal, accepted):
+            self.assertEqual(self.resolve(reviewed, outcome=True), {"status": "applied"})
+
+    def test_guest_attempts_alone_are_not_operator_receipts(self):
+        self.solo()
+        self.team.state("waiting")
+        with self.assertRaisesRegex(control.Refused, "unverified_stage"):
+            self.review("decide", "accept")
+        self.assertEqual(self.task()["state"], "gate")
+
+    def test_direct_command_does_not_prove_a_queue_decision_on_the_same_offer(self):
+        self.solo()
+        self.watch()
+        proposal = self.review("decide", "accept")
+        offer = proposal["scope"]["offer"]
+        response = self.queue.source.cli("command", "--id", "accept", "--offer", offer)
+        self.assertEqual(response, {"status": "applied"})
+        with self.assertRaisesRegex(control.Refused, "different_review"):
+            self.resolve(proposal, outcome=True)
+        self.assertEqual(self.task()["state"], "accepted")
+
+    def test_custom_decision_discloses_no_verification_and_cannot_skip_next_stage(self):
+        for action in ("designer", "catalog", "builder"):
+            self.click(action)
+        self.click("append-gate", "decide")
+        self.click("append-lead")
+        self.click("save", "custom")
+        self.click("home")
+        self.click("add", "Review output")
+        self.team.use(1, "custom")
+        self.click("approve")
+        self.watch()
+        proposal = self.review("decide", "accept")
+        gate = proposal["scope"]["gate"]
+        self.assertFalse(gate["hasVerify"])
+        self.assertEqual([e["stage"] for e in gate["evidence"]], ["work"])
+        self.assertEqual(gate["nextStage"], "lead")
+        self.assertEqual(self.resolve(proposal), {"status": "applied"})
+        self.assertEqual(self.task()["state"], "queued")
+        self.watch("done")
+        self.assertEqual(self.task()["state"], "accepted")
+
+    def test_review_binds_all_evidence_and_rechecks_it_in_the_command_lease(self):
+        self.solo()
+        self.watch()
+        proposal = self.review("decide", "accept")
+        altered = deepcopy(proposal)
+        altered["scope"]["gate"]["evidence"].pop()
+        altered["scopeSha256"] = decisions.digest(altered["scope"])
+        with self.assertRaisesRegex(control.Refused, "different_review"):
+            self.resolve(altered)
+        ticket = decisions._ticket
+
+        def raced(host, scope):
+            row = ticket(host, scope)
+            with host.db:
+                host.db.execute("UPDATE effects SET result=0 WHERE id='verify-1-1'")
+            return row
+
+        with patch.object(decisions, "_ticket", raced), self.assertRaisesRegex(control.Refused, "unverified_stage"):
+            self.resolve(proposal)
+        self.assertEqual(self.task()["state"], "gate")
+
+    def test_build_and_landing_gates_cannot_be_accepted_or_returned(self):
+        for kind in ("owner", "build", "land"):
+            for action in ("accept", "return"):
+                with self.subTest(kind=kind, action=action), self.assertRaisesRegex(
+                        control.Refused, "unsupported_decision"):
+                    decisions._decision(dict(kind=kind), action, None)
+
     def test_whole_review_restarts_at_first_page_and_binds_prior_offer_history(self):
         self.drafts()
         self.click("prev")
@@ -197,6 +332,8 @@ class Decisions(unittest.TestCase):
         self.click("add", "Document the error")
         self.click("approve")
         self.team.state("blocked")
+        self.click("open", "1")
+        self.click("history")
         with self.assertRaisesRegex(control.Refused, "invalid_note"):
             self.review("held", "retry", "a" * 33)
         result = self.review("held", "retry", "Handle the empty file")

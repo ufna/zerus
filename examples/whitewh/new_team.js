@@ -64,7 +64,7 @@
 
   let selected = "feature", data = template(selected);
   let step = 0, group = 0, current = 0, dirty = false, pristine = true, reviewed = null;
-  let findings = false;
+  let findings = false, desktopKey = "";
   const tasks = plan => plan.phases.flatMap(p => p.tasks);
   const all = () => tasks(data);
   const names = () => t(["Team", "Members", "Tasks", "Review"], ["Команда", "Участники", "Задачи", "Проверка"]);
@@ -727,6 +727,7 @@
     // A language redraw can keep the choice. Navigation, including opening
     // a proposal directly in Review, always starts with numeric replies.
     findings = false;
+    desktopKey = "";
     const issue = issues(data).find(item => item.section < target);
     if (issue) {
       step = issue.section;
@@ -928,6 +929,28 @@
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
   function programOptions(side, snapshot) {
+    const separate = el(side, "details", undefined, "parallel");
+    separate.open = desktopKey !== "";
+    el(separate, "summary", t("Keep another team in Zerus", "Добавить ещё одну команду в Zerus"));
+    const field = el(separate, "label", t("Short name", "Короткое имя"));
+    field.htmlFor = "desktopKey";
+    const key = el(separate, "input");
+    key.id = "desktopKey";
+    key.dir = "ltr";
+    key.autocomplete = "off";
+    key.spellcheck = false;
+    key.setAttribute("autocapitalize", "none");
+    key.placeholder = "docs";
+    key.value = desktopKey;
+    const help = el(separate, "p", t(
+      "Each name gets separate access. Leave blank for the default installation. You can install up to four local providers in total.",
+      "У каждой команды со своим именем отдельный доступ. Оставьте поле пустым для обычной установки. В разделе «Локальные модули» всего четыре места."
+    ));
+    help.id = "keyHelp";
+    key.setAttribute("aria-describedby", "keyHelp identity");
+    const identity = el(side, "p");
+    identity.id = "identity";
+    identity.setAttribute("aria-live", "polite");
     const box = el(side, "div", undefined, "findings");
     const label = el(box, "label");
     const check = el(label, "input");
@@ -950,24 +973,36 @@
       // Remove the previous download and pin synchronously. Each digest
       // owns a fresh container, so an older completion cannot replace it.
       output.replaceChildren();
-      offerProgram(el(output, "div"), snapshot, findings);
+      desktopKey = key.value;
+      const bad = desktopKey !== "" && !validDesktopKey(desktopKey);
+      key.setAttribute("aria-invalid", String(bad));
+      identity.classList.toggle("warn", bad);
+      identity.textContent = bad ? t(
+        "Use 1–24 lowercase English letters, digits or hyphens. Start with a letter. End with a letter or digit.",
+        "Введите от 1 до 24 строчных латинских букв, цифр или дефисов. Начните с буквы, закончите буквой или цифрой."
+      ) : desktopKey ? "WhiteWh Teams / " + desktopKey : "";
+      if (!bad && desktopKey) el(identity, "code", "whitewh.teams-" + desktopKey);
+      identity.hidden = desktopKey === "";
+      if (!bad) offerProgram(el(output, "div"), snapshot, findings, desktopKey);
     };
+    key.oninput = refresh;
     check.onchange = () => {
       findings = check.checked;
       refresh();
     };
     refresh();
   }
-  async function offerProgram(side, snapshot, withNotes) {
+  async function offerProgram(side, snapshot, withNotes, tag) {
     try {
-      const program = makeTeamProgram(data, withNotes);
+      const program = makeTeamProgram(data, withNotes, tag);
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", program));
       if (!side.isConnected || snapshot !== reviewed) return;
       const pin = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
       const action = button(side, t("Download provider ↓", "Скачать расширение ↓"), () => {
-        if (!side.isConnected || $("findings").checked !== withNotes || step !== 3 ||
+        if (!side.isConnected || $("findings").checked !== withNotes || $("desktopKey").value !== tag || step !== 3 ||
             reviewed !== snapshot || snapshot !== JSON.stringify(data) || issues(data).length) return;
-        saveFile(program, "application/octet-stream", withNotes ? "whitewh-team-findings.py" : "whitewh-team.py");
+        const file = (withNotes ? "whitewh-team-findings" : "whitewh-team") + (tag ? "_" + tag : "");
+        saveFile(program, "application/octet-stream", file + ".py");
         $("notice").textContent = t("Provider download requested. Save the JSON too.", "Расширение подготовлено. Сохраните и JSON.");
       }, "primary");
       action.id = "provider";
@@ -975,7 +1010,8 @@
       el(detail, "summary", t("Verify SHA-256", "Проверить SHA-256"));
       el(detail, "code", pin).id = "fingerprint";
     } catch {
-      const command = "configure.py --plan FILE" + (withNotes ? " --findings" : "");
+      const command = "configure.py --plan FILE" + (withNotes ? " --findings" : "") +
+        (tag ? " --desktop-key " + tag : "");
       el(side, "p", t("Save JSON and prepare the program with ", "Сохраните JSON и подготовьте расширение командой ") +
         command + ".", "warn");
     }

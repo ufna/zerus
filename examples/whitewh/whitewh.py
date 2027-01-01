@@ -811,14 +811,27 @@ def estimate_operations(meta, tasks, pending, *, consult=False, phase_number=Non
                 outstanding += 1
     occupied = {int(i) for i in meta["sessions"]}
     occupied.update(row["slot"] for row in pending if row["kind"] == "start")
-    for item in meta.get("inbox", []):
+    inbox = meta.get("inbox", [])
+    for item in inbox:
         if item["state"] in ("queued", "starting"):
             outstanding += 1
             slots.add(1)
+    cost = outstanding + len(slots - occupied)
+    active = slots | occupied
+    lead_start = int(1 not in active)
     if consult:
-        outstanding += 1
-        slots.add(1)
-    return outstanding + len(slots - occupied)
+        # A specific request has priority and may itself be the due notice.
+        return cost + lead_start + 1
+    # Until a notice is queued, allow for each armed slot with past or
+    # planned activity. Sending one can itself trigger the Lead's time limit.
+    armed = {int(i) for i, limit in meta.get("budgets", {}).items()
+             if limit.get("auto") is True and "notice" not in limit}
+    if armed & active and 1 not in meta.get("unavailable", ()):
+        room = EFFECTS - meta.get("effects", 0) - cost - lead_start
+        notices = min(len(armed & (active | {1})), INBOX_LIMIT - len(inbox), room)
+        if notices > 0:
+            cost += lead_start + notices
+    return cost
 
 
 def validate_task(task):
@@ -3530,7 +3543,14 @@ def waiting(ui):
                     resolve_gate(p, passed, value)
                 ui.action(key, label, attest_manual, "Evidence digest, 64 lowercase hex characters")
         else:
-            ui.row("Review", "Check the work and the self-check before deciding.")
+            stages, index = p.stages(t), t["index"]
+            check = ("Inspect the work and the self-check." if "verify" in stages[:index]
+                     else "Inspect the work. No self-check precedes this decision.")
+            next_step = ("Next step on acceptance is " + stages[index + 1].title() + "."
+                         if index + 1 < len(stages) else "Acceptance completes the task.")
+            correction = ("Returning puts the task on hold." if "baseline" in t or t["ordinal"] >= t["rounds"]
+                          else "Returning requests another attempt.")
+            ui.row("Review", f"{check} {next_step} {correction}")
             ui.action("accept", "Accept this step", lambda: resolve_gate(p, True, "Owner accepted"))
             ui.action("return", "Return for correction", lambda: resolve_gate(p, False, "Owner returned"))
     # Reserve two rows for instructions on every page of an extended plan.

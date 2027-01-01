@@ -41,6 +41,23 @@ class NewTeam(unittest.TestCase):
         self.source.chmod(0o600)
         return configure.prepare_plan(self.source)
 
+    def test_desktop_keys_are_external_to_the_draft_and_private_operator(self):
+        data = plan()
+        _, plain = self.prepare(data)
+        for key in ("a", "new-2", "d" * 24):
+            preview, named = configure.prepare_plan(self.source, desktop_key=key)
+            self.assertEqual(preview["desktopPackage"], "whitewh.teams-" + key)
+            self.assertNotEqual(named, plain)
+            self.assertEqual(plain.partition(b"\n")[2], named.partition(b"\n")[2])
+            self.assertFalse(configure.recognized(named))
+            self.assertEqual(preview["plan"], data)
+        for key in ("", "2a", "-a", "1", "a-", "b.", "a" * 25, "док", "x\n", 'q"', "a/b", True, 9):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                configure.prepare_plan(self.source, desktop_key=key)
+        self.assertEqual(configure.prepare_plan(self.source)[1], plain)
+        with self.assertRaises(ValueError):
+            self.prepare(dict(data, desktopKey="example"))
+
     def provider(self, program):
         # Only load our own trusted kit's output from the synthetic plans below.
         self.assertTrue(configure.recognized(program))

@@ -52,18 +52,23 @@ class Download(unittest.TestCase):
             notes = configure.render(count, plan=plan, findings=True)
             estimate = whitewh.validate_plan(plan)
             self.assertNotEqual(default, notes)
+            named = configure.desktop_variant(notes, "docs-2")
             expected.append([hashlib.sha256(default).hexdigest(), hashlib.sha256(notes).hexdigest(),
+                             hashlib.sha256(named).hexdigest(),
                              {k: estimate[k] for k in ("starts", "sends", "operations")}])
         # Only the trusted generator runs. The fixtures are JSON data.
         script = Path(__file__).with_name("new_program.js").read_text()
         template = base64.b64encode(configure.BASE.read_bytes()).decode()
         script = script.replace("__WHITEWH_SOURCE__", template)
-        script += """
+        script += r"""
 const hash = require("node:crypto").createHash;
 const plans = JSON.parse(process.argv[2]);
 const digest = bytes => hash("sha256").update(bytes).digest("hex");
 const assert = require("node:assert/strict");
 assert.throws(() => makeTeamProgram(plans[0], "false"));
+for (const key of ["-lead", "docs-", "docs.", "ABC", "docs\n", 1, null, "а", "a".repeat(25)]) {
+  assert.throws(() => makeTeamProgram(plans[0], false, key));
+}
 console.log(JSON.stringify(plans.map(p => {
   const before = JSON.stringify(p);
   const ordinary = digest(makeTeamProgram(p));
@@ -71,7 +76,7 @@ console.log(JSON.stringify(plans.map(p => {
   assert.equal(JSON.stringify(p), before);
   assert.equal(digest(makeTeamProgram(p, false)), ordinary);
   assert.equal(digest(makeTeamProgram(p)), ordinary);
-  return [ordinary, notes, onePass(p)];
+  return [ordinary, notes, digest(makeTeamProgram(p, true, "docs-2")), onePass(p)];
 })));
 """
         answer = subprocess.check_output(["node", "-", json.dumps(plans)], input=script.encode(), timeout=12)

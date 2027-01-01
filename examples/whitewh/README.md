@@ -16,6 +16,7 @@ switching or native workflow canvas.
 | What you need | Start here |
 | --- | --- |
 | Create a draft from a template or a Lead's JSON proposal | [New team](new-team.md) |
+| Keep multiple teams with separate approvals in the app | [Named desktop installations](new-team.md#keep-several-teams-in-the-desktop) |
 | Ask a single Lead for a plan and return it for revision | [Planning rounds on Linux](planner.md) |
 | Operate from this kit via JSON with no desktop registry access | [Start a private operator](control.md) |
 | Pass a reviewer's exact finding to the worker on a correction | [Choose whether to share notes](findings.md) |
@@ -24,7 +25,7 @@ switching or native workflow canvas.
 | Let a member lead a group and report to the parent | [Delegate to a sub-team](subteams.md) |
 | Hold several shared files until work is accepted | [Declare outputs](outputs.md) |
 | Let the Lead request a correction after the attempt limit | [Choose a retry policy](escalation.md) |
-| Resolve one held task or proposal from the owner queue | [Review a decision](decisions.md) |
+| Approve a plan, decide on a report or resolve a held task | [Review a decision](decisions.md) |
 | More or fewer people, named roles, task priority or lead decisions | [Configure the roster](roster.md) |
 | A worker received an assignment but can no longer reply | [Inspect the original and choose a successor](recovery.md) |
 | Require a model or reasoning level for one task or check | [Match the draft to approved slots](models.md) in the source kit |

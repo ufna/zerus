@@ -32,6 +32,32 @@ class Estimate(unittest.TestCase):
         self.assertEqual(estimate_operations(meta, jobs, pending, all_phases=True), 7)
         self.assertEqual(estimate_operations(meta, jobs, [], phase_number=2), 5)
 
+    def test_notices_share_one_lead_start_and_do_not_spend_twice(self):
+        meta = dict(selected=1, roles=["Lead", "Writer", "Editor", "Reviewer"], sessions={},
+                    catalog={"docs": ["review"]}, phases=[{"released": False}])
+        job = dict(owner=2, routes=[0, 0, 0], state="queued", index=0, phase=1, pipeline="docs")
+
+        def cost(budgets, **updates):
+            return estimate_operations(dict(meta, budgets=budgets, **updates), [job], [])
+
+        auto = dict(minutes=1, auto=True)
+        self.assertEqual(cost({"2": {"minutes": 1}, "3": auto}), 4)  # Slot 3 has never worked.
+        self.assertEqual(cost({"2": auto}), 6)
+        self.assertEqual(cost({"2": auto}, sessions={"1": "a"}), 5)
+        self.assertEqual(cost({"2": auto, "4": auto}), 7)
+        self.assertEqual(cost({"1": auto}), 4)
+        self.assertEqual(cost({"1": auto, "2": auto}), 7)
+        self.assertEqual(cost({"2": auto}, effects=123), 4)  # No room to start and notify the Lead.
+        self.assertEqual(cost({"2": auto, "4": auto}, effects=122), 6)
+        self.assertEqual(estimate_operations(dict(meta, budgets={"2": auto}), [job], [], consult=True), 6)
+        self.assertEqual(cost({"2": auto}, unavailable=[1]), 4)
+        self.assertEqual(cost({"2": auto}, inbox=[{"state": "read"}] * 32), 4)
+        self.assertEqual(cost({"2": auto, "4": auto}, inbox=[{"state": "read"}] * 31), 6)
+        issued = {"2": dict(auto, notice=1)}
+        self.assertEqual(cost(issued, inbox=[{"state": "queued"}]), 6)
+        self.assertEqual(cost(issued, inbox=[{"state": "running"}], sessions={"1": "a"}), 4)
+        self.assertEqual(cost(issued, inbox=[{"state": "answered"}], sessions={"1": "a"}), 4)
+
 
 def plan(first=2, second=1, pipeline="docs"):
     def job(n, owner):
@@ -266,6 +292,25 @@ class QueuePlans(unittest.TestCase):
         self.assertEqual(kinds, ["draft", "draft"])
         self.assertEqual(len(self.team.messages), 1)
         self.assertFalse(any(p["released"] for p in self.phases()))
+
+    def test_phase_grant_includes_possible_automatic_notice_while_work_is_pending(self):
+        for limit in (4, 6):
+            with self.subTest(limit=limit):
+                self.install(plan(1, 1), limit=limit)
+                for command in ("workflow", "operations", "budgets"):
+                    self.team.click(command)
+                self.team.click("limit", "2 1 auto")
+                self.team.click("home")
+                if limit == 4:
+                    with self.assertRaisesRegex(control.Refused, "insufficient_budget"):
+                        self.review(1)
+                    self.assertFalse(any(p["released"] for p in self.phases()))
+                else:
+                    review = self.review(1)
+                    self.assertEqual(review["scope"]["authority"]["onePass"], 6)
+                    self.assertEqual(self.resolve(review), {"status": "applied"})
+                    self.assertEqual([p["released"] for p in self.phases()], [True, False])
+                self.untouched()
 
     def test_remaining_grant_and_guest_ceiling_are_independent_limits(self):
         self.install(plan(), limit=4)
