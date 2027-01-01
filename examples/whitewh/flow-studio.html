@@ -1,0 +1,1057 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Flow Studio — WhiteWh</title>
+<style>
+:root{color-scheme:dark;--bg:#101318;--panel:#181c22;--line:#30353d;--quiet:#a3acbb;--ink:#eff2f7;--mint:#92ebc9;--warn:#ffbc87;--focus:#b0d7ff;font:14px/1.45 system-ui,sans-serif}
+*{box-sizing:border-box}
+body,h1,h2,p{margin:0}
+body{background:var(--bg);color:var(--ink);height:100dvh;display:flex;flex-direction:column}
+button,input,select,textarea{font:inherit;color:inherit;min-width:0}
+button,select{cursor:pointer}
+button{border:1px solid transparent;border-radius:8px;display:inline-flex;justify-content:center;align-items:center;gap:8px;padding:8px 11px;background:transparent;white-space:nowrap;font-weight:550}
+button:hover:not(:disabled),button[aria-pressed=true]{background:#303641}
+button:active:not(:disabled){background:#39404b}
+button:disabled{opacity:.42;cursor:default}
+button svg,span svg{width:17px;height:17px;flex-shrink:0;vertical-align:middle}
+button.icon{padding:7px;color:var(--quiet)}
+button.icon:hover{color:white}
+button.border{border-color:#3a424e;background:#222730}
+button.primary{background:var(--mint);color:#123d32;font-weight:680}
+button.primary:hover:not(:disabled){background:#b4f7dc}
+:focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+[hidden]{display:none!important}
+.row,header,.buttons,.item,.title,.tools,.status{display:flex;align-items:center;gap:8px}
+.grow{flex:1;min-width:0}
+header{padding:0 20px;gap:14px;background:var(--panel);height:65px;flex-shrink:0;border-bottom:1px solid var(--line)}
+.mark{width:34px;height:34px}
+h1{font-size:18px;letter-spacing:-.6px;font-weight:670}
+.brand{font-size:11px;letter-spacing:1.6px;font-weight:700;color:var(--mint);line-height:1.1}
+.identity{display:flex;align-items:center;gap:11px}
+.divider{height:24px;width:1px;background:var(--line)}
+.muted,small,.hint{color:var(--quiet)}
+small,.hint{font-size:12px}
+h2,.caption{font-size:11px;line-height:1.4;letter-spacing:1.25px;font-weight:670;text-transform:uppercase;color:var(--quiet)}
+main{display:grid;grid-template-columns:198px minmax(0,1fr) 302px;flex:1;min-height:0}
+aside{background:var(--panel);overflow-y:auto;scrollbar-width:thin;padding:19px 16px}
+#library{border-right:1px solid var(--line);display:flex;flex-direction:column}
+#library h2{margin:2px 6px 12px}
+#palette{display:grid;gap:3px}
+#palette button{padding:7px;justify-content:flex-start;gap:11px;font-size:13px;font-weight:530}
+.swatch{width:30px;height:30px;border-radius:8px;background:color-mix(in srgb,var(--tone) 12%,transparent);color:var(--tone);display:inline-grid;place-items:center;flex-shrink:0}
+.swatch svg{width:17px;height:17px}
+#palette button:hover:after{content:"+";margin-left:auto;font-size:17px;color:var(--quiet)}
+hr{border:0;border-top:1px solid var(--line);margin:18px 0}
+#slots{padding:0 5px}
+.slot{display:flex;gap:9px;align-items:center;min-height:34px;overflow-wrap:anywhere;font-size:13px}
+.slot b{flex-shrink:0;background:#252b35;color:#bec9dc;border:1px solid #394251;font:12px/22px ui-monospace,monospace;text-align:center;width:24px;border-radius:7px}
+#library .hint{margin:9px 5px}
+.security{padding:16px 5px 0;margin-top:auto;font-size:12px;color:#bec9d7}
+.security svg{color:var(--mint)}
+#workspace{min-width:0;min-height:0;position:relative;display:flex;flex-direction:column}
+.tools{flex-wrap:wrap;padding:12px 16px;min-height:58px;background:#14181e;border-bottom:1px solid var(--line)}
+#examples{border:0;background-color:transparent;font-size:15px;letter-spacing:-.3px;font-weight:630;max-width:230px;width:auto;padding:5px}
+option{background:#20252d;color:var(--ink)}
+#check{border:1px solid color-mix(in srgb,currentColor 22%,transparent);color:var(--mint);padding:5px 10px;font-size:12px;border-radius:20px;gap:6px}
+#check svg{width:15px}
+#check.bad{color:var(--warn)}
+#viewport{flex:1;min-height:0;overflow:auto;scrollbar-width:thin;background-color:#101319;background-image:radial-gradient(#303641 1px,transparent 1px);background-size:20px 20px;overscroll-behavior:contain}
+#stage{position:relative}
+#board{position:absolute;inset:0 auto auto 0;transform-origin:top left;user-select:none}
+#wires,.group{position:absolute;pointer-events:none}
+#wires{inset:0;overflow:visible}
+#wires text{font:550 12px system-ui,sans-serif}
+.group{background:#78a7ff07;border:1.5px dashed #46546b;border-radius:24px}
+.group span{position:absolute;top:-12px;left:15px;padding:2px 8px;color:#a6bad7;background:#141922;font-size:12px;border-radius:6px}
+.card{position:absolute;display:flex;flex-direction:column;justify-content:center;align-items:stretch;gap:5px;white-space:normal;text-align:left;background:#1e242e;border:1.5px solid #414a59;border-radius:14px;padding:13px 15px;box-shadow:0 5px 14px #0003;cursor:grab;touch-action:none}
+.card:active:not(:disabled){cursor:grabbing}
+.card:hover:not(:disabled){background:#252d39;border-color:var(--tone)}
+.card[aria-pressed=true]{background:#232d3a;border-color:var(--mint);box-shadow:0 0 0 3px #8cebc32b,0 6px 13px #0004}
+.card .kind{display:flex;align-items:center;gap:7px;color:var(--tone);font-size:11px;font-weight:710;text-transform:uppercase;letter-spacing:1px}
+.card .kind svg{width:16px;height:16px}
+.card .name,.card .detail{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .name{font-size:16px;letter-spacing:-.35px;font-weight:620}
+.card .detail{font-size:12px;color:#b1bbcc;line-height:1.3;font-weight:450}
+.card.end{border-radius:36px;padding:10px 20px;background:#19262a;border-color:#3c574f;flex-direction:row;align-items:center;justify-content:flex-start;gap:10px}
+.card.end[aria-pressed=true]{border-color:var(--mint)}
+.card.end .kind{display:block;font-size:0}
+.card.end .kind svg{width:20px;height:20px}
+.card.end .name{font-size:15px}
+.card.invalid{border-color:var(--warn)}
+.picking .card:not([aria-pressed=true]){cursor:crosshair;border-style:dashed;border-color:var(--mint)}
+#notice{position:absolute;bottom:61px;left:50%;transform:translateX(-50%);width:max-content;max-width:94%;text-align:center;overflow-wrap:anywhere;border:1px solid #465363;border-radius:12px;padding:10px 16px;background:#242d37;box-shadow:0 4px 20px #0004;font-size:13px}
+.status{padding:6px 13px;min-height:48px;color:var(--quiet);font-size:12px;background:#14181e;border-top:1px solid var(--line)}
+.status button{padding:6px;gap:5px}
+#inspector{border-left:1px solid var(--line);padding:17px}
+#edit{display:grid;gap:13px;grid-template-columns:minmax(0,1fr);margin-top:16px}
+.title strong{font-size:16px;font-weight:610}
+label.field{display:grid;gap:6px;grid-template-columns:minmax(0,1fr);font-size:12px;color:#bec6d2;font-weight:530}
+input,select,textarea{background:#11151b;border:1px solid #38404c;padding:8px 9px;border-radius:7px;color:var(--ink);width:100%;font-size:13px;font-weight:440}
+input:focus,select:focus,textarea:focus{border-color:var(--mint)}
+input:invalid{border-color:var(--warn)}
+textarea{resize:vertical;min-height:74px}
+.mono,code{font:12px/1.55 ui-monospace,monospace}
+#edit hr{margin:2px 0}
+#edit .hint{margin-top:-6px}
+#edit .row>.field{flex:1;min-width:0}
+.route{display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
+.route button{justify-self:start;max-width:100%;font:600 12px/1.4 ui-monospace,monospace;padding:4px 6px;color:var(--mint)}
+.route button span{overflow:hidden;text-overflow:ellipsis}
+.route button[aria-pressed=true]{outline:1px solid var(--mint)}
+#edit .danger:hover{color:#ffb4a1}
+.rule{border:1px solid #3c4653;padding:11px;display:grid;gap:10px;border-radius:11px;grid-template-columns:minmax(0,1fr)}
+.rule .row strong{font-size:12px}
+.rule button.border,#edit button.border{font-size:12px}
+.rule .row.comp>.field:first-child{max-width:76px}
+dialog{background:var(--panel);color:var(--ink);border:1px solid #434c5a;border-radius:18px;width:min(670px,94vw);max-height:88dvh;overflow:auto;padding:22px}
+dialog::backdrop{background:#060a11b8;backdrop-filter:blur(3px)}
+dialog h2{text-transform:none;color:var(--ink);letter-spacing:-.3px;font-size:18px}
+dialog .hint{margin:10px 0}
+dialog p.error{color:var(--warn);font-size:13px;overflow-wrap:anywhere}
+#json{height:44dvh;margin:12px 0}
+#problems{display:grid;gap:5px;margin-top:12px;max-height:55dvh;overflow:auto}
+#problems button{justify-content:flex-start;white-space:normal;overflow-wrap:anywhere;text-align:left;font-size:13px}
+.sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+@media(max-width:1200px){
+  main{grid-template-columns:165px minmax(0,1fr) 274px}
+  aside,#inspector{padding:13px}
+  #palette button{gap:7px}
+  #counts{display:none}
+}
+@media(max-width:990px){
+  main{grid-template-columns:62px minmax(0,1fr) 258px}
+  #library{padding:12px 6px}
+  #library h2,#library .hint,#library hr,#slots,.security,#palette button span+span,#palette button:hover:after,.sub{display:none}
+  #palette button{justify-content:center}
+  #examples{max-width:180px}
+  .tools{padding:8px;gap:4px}
+}
+@media(max-width:760px){
+  body{height:auto;min-height:100dvh}
+  header{height:58px;padding:0 10px;gap:5px}
+  .identity{gap:6px}
+  .brand,.divider,header .text{display:none}
+  h1{font-size:16px}
+  main{display:flex;flex-direction:column}
+  #library{border:0;padding:5px;align-items:center}
+  #palette{display:flex;gap:1px}
+  #palette button{padding:3px}
+  #workspace{height:clamp(395px,62dvh,650px)}
+  #inspector{overflow:visible;padding:17px 20px;border:0}
+  #edit{max-width:580px}
+  #notice{bottom:52px}
+  .tools{min-height:46px}
+  #examples{font-size:14px;max-width:164px}
+  #counts{display:block}
+}
+@media(max-width:410px){#counts{display:none}.buttons{gap:3px}#examples{max-width:143px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="identity">
+    <svg class="mark" viewBox="0 0 36 36" aria-hidden="true">
+      <rect x="1" y="1" width="34" height="34" rx="10" fill="#92ebc9"/>
+      <path d="M10 10v12a4 4 0 0 0 8 0v-8a4 4 0 0 1 8 0v12" fill="none" stroke="#15463d" stroke-width="3.3" stroke-linecap="round"/>
+    </svg>
+    <div><div class="brand">WHITEWH</div><h1>Flow Studio</h1></div>
+  </div>
+  <span class="divider"></span><span class="muted sub">Session workflow</span><span class="grow"></span>
+  <div class="buttons">
+    <button class="icon" id="undo" data-icon="undo" title="Undo (Ctrl+Z)" aria-label="Undo"></button>
+    <button class="icon" id="redo" data-icon="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"></button>
+  </div>
+  <span class="divider"></span>
+  <button class="border" id="open" data-icon="open" aria-label="Import JSON" title="Import JSON"><span class="text">Import JSON</span></button>
+  <input type="file" id="file" hidden accept=".json,application/json">
+  <button class="primary" id="save" data-icon="save" aria-label="Export JSON" title="Export JSON"><span class="text">Export JSON</span></button>
+</header>
+<main>
+  <aside id="library" aria-label="Step library">
+    <h2>Add a step</h2>
+    <div id="palette"></div>
+    <hr>
+    <h2>Role order</h2>
+    <div id="slots"></div>
+    <p class="hint">Roles cycle through approved slots in this order. Check assignments in the provider.</p>
+    <div class="security row"><span data-icon="lock"></span>Offline editor</div>
+    <p class="hint">Nothing runs here. Export JSON to keep your work.</p>
+  </aside>
+  <section id="workspace" aria-label="Workflow">
+    <div class="tools">
+      <select id="examples" title="Choose an example or start fresh" aria-label="Workflow examples">
+        <option value="correction">Correction loop</option>
+        <option value="list">Review a list</option>
+        <option value="empty">Blank workflow</option>
+        <option value="custom" hidden>Imported workflow</option>
+      </select>
+      <span class="grow"></span>
+      <button id="check"></button>
+      <button id="source" class="icon" data-icon="code" title="Edit JSON and revision" aria-label="Edit JSON and revision"></button>
+    </div>
+    <div id="viewport" tabindex="0" aria-label="Graph. Select a step to edit it. Drag steps or use Alt and arrow keys to move them.">
+      <div id="stage"><div id="board"><div id="groups"></div><svg id="wires" aria-hidden="true"></svg><div id="cards"></div></div></div>
+    </div>
+    <div class="status">
+      <button class="icon" id="out" data-icon="minus" aria-label="Zoom out" title="Zoom out"></button>
+      <button id="scale" title="Fit graph" aria-label="Fit graph"></button>
+      <button class="icon" id="in" data-icon="plus" aria-label="Zoom in" title="Zoom in"></button>
+      <button id="fit" class="icon" data-icon="fit" title="Fit graph" aria-label="Fit graph"></button>
+      <span class="grow"></span><span id="counts"></span>
+      <button id="arrange" data-icon="arrange" title="Arrange steps">Arrange</button>
+    </div>
+    <div id="notice" role="status" hidden></div>
+  </section>
+  <aside id="inspector" aria-label="Step inspector">
+    <div id="heading" class="title"></div>
+    <div id="edit"></div>
+  </aside>
+</main>
+<dialog id="modal" aria-labelledby="modalName">
+  <div class="row"><h2 class="grow" id="modalName"></h2><button class="icon" id="close" data-icon="close" aria-label="Close"></button></div>
+  <div id="sheet"></div>
+</dialog>
+<script>
+'use strict';
+(() => {
+const $ = id => document.getElementById(id);
+function el(tag, cls, value) {
+  const x = document.createElement(tag);
+  if (cls) x.className = cls;
+  if (value != null) x.textContent = value;
+  return x;
+}
+const glyphs = {
+  start:'M4 12a8 8 0 1 0 16 0 8 8 0 1 0-16 0M10 8l6 4-6 4z',
+  finish:'M5 21V4m0 1c6-5 8 5 15 0v10c-7 5-9-5-15 0',
+  agent:'M5 20v-1a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v1M8 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0',
+  review:'M9 5H5v16h14V5h-4M9 3h6v4H9zM8 13l3 3 5-6',
+  command:'M3 4h18v16H3zM7 9l3 3-3 3m6 0h4',
+  decision:'M12 2l10 10-10 10L2 12zM12 15v-3m0 0L9 9m3 3 3-3',
+  loop:'M20 9V7a2 2 0 0 0-2-2H8L5 8m3-6L5 5l3 3M4 15v2a2 2 0 0 0 2 2h13m-3-3 3 3-3 3',
+  for_each:'M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10',
+  undo:'M9 5 3 11l6 6M4 11h10c5 0 7 3 7 8',redo:'M15 5l6 6-6 6m5-6H10c-5 0-7 3-7 8',
+  fit:'M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5',arrange:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  save:'M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5',open:'M3 18V5h7l3 3h8v3M3 19l3-7h16l-3 7z',
+  trash:'M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7',close:'M5 5l14 14M19 5 5 19',
+  plus:'M4 12h16M12 4v16',minus:'M4 12h16',link:'M4 12h16m-6-6 6 6-6 6',
+  ok:'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0m5 0 3 3 5-6',
+  issue:'M12 3 2 21h20L12 3zM12 10v4m0 3v.2',
+  code:'M7 6l-6 6 6 6M17 6l6 6-6 6M14 4l-4 16',
+  lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3'
+};
+function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+  const path = document.createElementNS(svg.namespaceURI,'path');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d', glyphs[name]);
+  for (const [k,v] of Object.entries({stroke:'currentColor',fill:'none','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round'})) path.setAttribute(k,v);
+  svg.append(path);
+  return svg;
+}
+document.querySelectorAll('[data-icon]').forEach(x=>x.prepend(icon(x.dataset.icon)));
+function button(text, glyph, click, cls='') {
+  const b=el('button',cls,text);
+  if (glyph) b.prepend(icon(glyph));
+  b.onclick=click;
+  return b;
+}
+const types = {
+  agent:['Agent','#82beff'],review:['Review','#c5a5ff'],command:['Command','#88d9e8'],
+  decision:['Decision','#ffca82'],loop:['Loop','#aba9ff'],for_each:['For each','#f4a8c3'],
+  finish:['Finish','#92ebc9'],start:['Start','#92ebc9']
+};
+const operators=['>','>=','<','<=','==','!='];
+const waits=k=>['agent','review','command'].includes(k.type);
+const container=k=>['loop','for_each'].includes(k.type);
+const role=k=>k.type==='agent'?k.role:k.type==='review'&&k.reviewer.type==='role'?k.reviewer.role:'';
+const roles=g=>[...new Set(g.nodes.map(n=>role(n.kind)).filter(Boolean))];
+const bytes=s=>new TextEncoder().encode(s).length;
+const maxBytes=65536;
+const ID=/^[a-z0-9_-]{1,64}$/;
+function ports(k) {
+  if (waits(k)) return k.outcomes;
+  if (k.type==='decision') return [...new Set(k.rules.map(x=>x.outcome).concat(k.otherwise))];
+  if (k.type==='loop') return k.on_exhausted==='exit'?['enter','exit']:['enter'];
+  if (k.type==='for_each') return ['enter','done'];
+  return k.type==='start'?['next']:[];
+}
+function sample(name) {
+  const g={schema:1,revision:1,nodes:[],edges:[]};
+  function node(id,label,type,fields={},parent) {
+    g.nodes.push({id,label,...(parent?{parent}:{}),kind:{type,...fields}});
+  }
+  function route(from,outcome,to) {g.edges.push({from,outcome,to});}
+  node('start','Request','start');
+  if (name==='correction') {
+    node('round','Correction round','loop',{max_iterations:3,on_exhausted:'ask_person'});
+    node('draft','Write a reply','agent',{role:'writer',instructions:'Draft a concise reply to the request. Correct any issues reported in the previous check.',outcomes:['ready']},'round');
+    node('check','Count issues','command',{command:'Report the remaining issue count as JSON, e.g. {"issues":0}',outcomes:['checked']},'round');
+    node('gate','Issues left?','decision',{rules:[
+      {when:[{input:'check',field:'issues',op:'>',value:0}],outcome:'revise'},
+      {when:[{input:'check',field:'issues',op:'==',value:0}],outcome:'clear'}
+    ],otherwise:'recheck'},'round');
+    node('approve','Final review','review',{reviewer:{type:'person'},outcomes:['accept']});
+    route('start','next','round');
+    route('round','enter','draft');
+    route('draft','ready','check');
+    route('check','checked','gate');
+    route('gate','revise','round');
+    route('gate','clear','approve');
+    route('gate','recheck','check');
+    route('approve','accept','finish');
+  } else if (name==='list') {
+    node('source','Collect topics','command',{command:'Supply a JSON array, e.g. {"topics":["Orbit","Moon"]}. A missing array skips the list.',outcomes:['ready']});
+    node('each','One topic at a time','for_each',{input:'source',field:'topics',max_items:8});
+    node('write','Write a caption','agent',{role:'writer',instructions:'Write one sentence about the current topic. Address any feedback from the reviewer.',outcomes:['written']},'each');
+    node('check','Review the caption','review',{reviewer:{type:'role',role:'reviewer'},outcomes:['accept','revise']},'each');
+    route('start','next','source');
+    route('source','ready','each');
+    route('each','enter','write');
+    route('write','written','check');
+    route('check','accept','each');
+    route('check','revise','write');
+    route('each','done','finish');
+  } else route('start','next','finish');
+  node('finish','Complete','finish');
+  return g;
+}
+function ancestors(g,n) {
+  const seen=new Set();
+  while (n?.parent && !seen.has(n.parent)) {
+    seen.add(n.parent);
+    n=g.nodes.find(i=>i.id===n.parent);
+  }
+  return seen;
+}
+function validate(g) {
+  let id;
+  function need(value,msg) {
+    if (!value) throw Object.assign(new Error(msg),{step:id});
+  }
+  function shape(obj,keys) {
+    need(obj && typeof obj==='object' && !Array.isArray(obj) &&
+         Object.keys(obj).every(k=>keys.split(' ').includes(k)),'Unexpected field or invalid object.');
+  }
+  function line(s,max,optional=false) {
+    return typeof s==='string' && (optional || s) && s===s.trim() && [...s].length<=max &&
+      !/[\p{C}\p{Z}]/u.test(s.replaceAll(' ',''));
+  }
+  const token=v=>typeof v==='string' && ID.test(v);
+  const bounded=n=>Number.isInteger(n) && n>=1 && n<=1000;
+  shape(g,'schema revision nodes edges');
+  need(g.schema===1 && (!('revision' in g) || (Number.isSafeInteger(g.revision) && g.revision>=0)),'Use schema 1 and a nonnegative safe integer revision.');
+  need(Array.isArray(g.nodes) && g.nodes.length<=32 && Array.isArray(g.edges) && g.edges.length<=128,'Use at most 32 steps and 128 routes.');
+  const index=new Map(), destinations=new Map();
+  for (const n of g.nodes) {
+    shape(n,'id label parent kind');
+    need(token(n.id) && !index.has(n.id),'Use unique step IDs of 1–64 lowercase letters, digits, hyphens or underscores.');
+    id=n.id;
+    need(!('label' in n) || line(n.label,96,true),'Labels may contain up to 96 printable characters on one line.');
+    need(!('parent' in n) || token(n.parent),'Invalid parent ID.');
+    const k=n.kind;
+    need(k && typeof k.type==='string' && Object.hasOwn(types,k.type),'Unknown step type.');
+    index.set(id,n);
+  }
+  const producer=input=>{
+    const ref=index.get(input);
+    need(ref && (waits(ref.kind)||ref.kind.type==='for_each'),'Choose a result from a reporting step or a list.');
+  };
+  id=undefined;
+  const byType=t=>g.nodes.filter(n=>n.kind.type===t);
+  need(byType('start').length===1 && byType('finish').length,'Include one start and at least one finish.');
+  for (const n of g.nodes) {
+    id=n.id;
+    const k=n.kind;
+    if (n.parent) {
+      const p=index.get(n.parent), chain=ancestors(g,n);
+      need(p && container(p.kind) && !['start','finish'].includes(k.type) &&
+           !chain.has(id) && chain.size<=8,'Use at most eight nested groups with the start and finishes outside.');
+    }
+    switch(k.type) {
+      case 'agent':
+        shape(k,'type role instructions outcomes');
+        need(!('instructions' in k)||line(k.instructions,384,true),'Use up to 384 printable characters on one line for instructions.');
+        break;
+      case 'review':
+        shape(k,'type reviewer outcomes');
+        need(['person','role'].includes(k.reviewer?.type),'Choose a reviewer.');
+        shape(k.reviewer,k.reviewer.type==='person'?'type':'type role');
+        break;
+      case 'command':
+        shape(k,'type command outcomes');
+        need(line(k.command,128),'Enter a command description of 1–128 printable characters.');
+        break;
+      case 'loop':
+        shape(k,'type max_iterations on_exhausted');
+        need(bounded(k.max_iterations) && (!('on_exhausted' in k)||['ask_person','exit'].includes(k.on_exhausted)),'Choose a limit from 1 to 1,000 and an action at the limit.');
+        break;
+      case 'for_each':
+        shape(k,'type input field max_items');
+        producer(k.input);
+        need(k.input!==id && !ancestors(g,index.get(k.input)).has(id),'Read a list from outside this group.');
+        need(typeof k.field==='string' && k.field.trim() && bounded(k.max_items),'Enter a list field and an item limit from 1 to 1,000.');
+        break;
+      case 'decision':
+        shape(k,'type rules otherwise');
+        need(token(k.otherwise) && Array.isArray(k.rules) && k.rules.length<=32,'Use a fallback outcome and up to 32 ordered rules.');
+        for (const r of k.rules) {
+          shape(r,'when outcome');
+          need(token(r.outcome) && Array.isArray(r.when) && r.when.length,'Every rule needs an outcome and at least one condition.');
+          for (const c of r.when) {
+            shape(c,'input field op value');
+            producer(c.input);
+            need(typeof c.field==='string' && c.field.trim() && operators.includes(c.op) && Number.isFinite(c.value),'Each comparison needs a field, operator and finite number.');
+          }
+        }
+        break;
+      default: shape(k,'type');
+    }
+    if (k.type==='agent'||k.reviewer?.type==='role') need(line(role(k),64),'Enter a role of 1–64 printable characters.');
+    if (waits(k)) need(Array.isArray(k.outcomes) && k.outcomes.length>=1 && k.outcomes.length<=16 &&
+        k.outcomes.every(token) && new Set(k.outcomes).size===k.outcomes.length,
+        'Use 1–16 distinct outcomes. Each may contain 1–64 lowercase letters, digits, hyphens or underscores.');
+    destinations.set(id,new Map());
+  }
+  id=undefined;
+  need(roles(g).length<=8,'Use at most eight distinct roles.');
+  for (const edge of g.edges) {
+    shape(edge,'from outcome to');
+    const a=index.get(edge.from), b=index.get(edge.to);
+    need(a && b,'A route references an unknown step.');
+    id=a.id;
+    const map=destinations.get(id);
+    need(ports(a.kind).includes(edge.outcome) && !map.has(edge.outcome),'Every route needs one distinct declared outcome.');
+    need(b.kind.type!=='start','A route cannot return to Start.');
+    if (container(a.kind)) {
+      if (edge.outcome==='enter') need(b.parent===id,'Enter must lead to a direct child in this group.');
+      else need(b.id!==id && !ancestors(g,b).has(id),'The exit must leave this group.');
+    }
+    if (b.parent) need(b.parent===id || ancestors(g,a).has(b.parent),'Only enter a group through its loop or list step.');
+    map.set(edge.outcome,b.id);
+  }
+  for (const n of g.nodes) {
+    id=n.id;
+    for (const p of ports(n.kind)) need(destinations.get(id).has(p),'Choose a destination for “'+p+'”.');
+  }
+  const walk=(seeds,reverse)=>{
+    const seen=new Set(seeds.map(n=>n.id));
+    for (const step of seen) for (const edge of g.edges) {
+      if (step===(reverse?edge.to:edge.from)) seen.add(reverse?edge.from:edge.to);
+    }
+    return seen;
+  };
+  const reached=walk(byType('start'),false), stops=walk(byType('finish'),true);
+  for (const n of g.nodes) {
+    id=n.id;
+    need(reached.has(id),'Connect this step to a path from Start.');
+    need(stops.has(id),'Connect this step to a path to Finish.');
+  }
+  id=undefined;
+  need(bytes(JSON.stringify(g))<=maxBytes,'The graph exceeds 65,536 UTF-8 bytes.');
+}
+let current='correction', graph=sample(current), selected='draft', layout=new Map(), zoom=0, factor=1;
+let pending, problem, lastEdit, timer, drag;
+const past=[],future=[];
+const find=id=>graph.nodes.find(n=>n.id===id);
+const dest=(id,outcome)=>graph.edges.find(e=>e.from===id && e.outcome===outcome)?.to;
+function connect(from,outcome,to) {
+  const edge=graph.edges.find(e=>e.from===from && e.outcome===outcome);
+  if (!to) graph.edges=graph.edges.filter(e=>e!==edge);
+  else if (edge) edge.to=to;
+  else graph.edges.push({from,outcome,to});
+}
+function capture() {
+  return JSON.stringify([graph,selected,[...layout],current]);
+}
+function remember(snapshot) {
+  past.push(snapshot);
+  if (past.length>60) past.shift();
+  future.length=0;
+}
+function restore(stack,other) {
+  if (!stack.length) return;
+  other.push(capture());
+  let coords,which;
+  [graph,selected,coords,which]=JSON.parse(stack.pop());
+  layout=new Map(coords);
+  $('examples').value=current=which;
+  pending=lastEdit=null;
+  hide();
+  draw();
+}
+function edit(fn,field) {
+  if (!field || field!==lastEdit) remember(capture());
+  lastEdit=field;
+  pending=null;
+  hide();
+  fn();
+  draw(!field);
+}
+function hide() {clearTimeout(timer);$('notice').hidden=true;}
+function notice(message,keep=false) {
+  hide();
+  $('notice').textContent=message;
+  $('notice').hidden=false;
+  if (!keep) timer=setTimeout(hide,4500);
+}
+function choose(id,focus=false) {
+  if (pending) {
+    const {from,outcome}=pending;
+    edit(()=>connect(from,outcome,id));
+    notice('Connected “'+outcome+'” to '+(find(id).label||id));
+  } else {
+    selected=id;
+    $('inspector').scrollTop=0;
+    draw();
+  }
+  if (focus) $('cards').querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+}
+const W=200,H=98, stepX=298,stepY=178;
+function arrange(name='') {
+  const examples={
+    correction:[[0,0],[1,0],[2,0],[2,1],[1,1],[1,2],[0,2]],
+    list:[[0,0],[1,0],[1,1],[2,1],[2,2],[0,1]]
+  };
+  layout.clear();
+  graph.nodes.forEach((n,i)=>{
+    const row=Math.floor(i/3),col=i%3;
+    const [x,y]=examples[name]?.[i]||[row%2?2-col:col,row];
+    layout.set(n.id,{x:x*stepX,y:y*stepY});
+  });
+  zoom=0;
+}
+function extent() {
+  const coords=[...layout.values()];
+  return {w:Math.max(...coords.map(p=>p.x))+W,h:Math.max(...coords.map(p=>p.y))+H};
+}
+function fit() {
+  const {w,h}=extent(),view=$('viewport'),vw=view.clientWidth,vh=view.clientHeight;
+  const min=w>1000 ? .55 : .32;
+  factor=zoom||Math.max(min,Math.min(1.16,vw/(w+78),vh/(h+104)));
+  const sw=Math.max(vw,Math.ceil((w+74)*factor)),sh=Math.max(vh,Math.ceil((h+100)*factor));
+  Object.assign($('stage').style,{width:sw+'px',height:sh+'px',overflow:'hidden'});
+  Object.assign($('board').style,{width:w+'px',height:h+'px',left:(sw-w*factor)/2+'px',
+    top:(sh-h*factor)/2+'px',transform:'scale('+factor+')'});
+  $('scale').textContent=Math.round(factor*100)+'%';
+}
+function groups() {
+  $('groups').replaceChildren();
+  for (const n of graph.nodes.filter(n=>container(n.kind))) {
+    const set=graph.nodes.filter(item=>item===n || ancestors(graph,item).has(n.id)).map(item=>layout.get(item.id));
+    if (set.length<2) continue;
+    const x=set.map(p=>p.x), y=set.map(p=>p.y), minX=Math.min(...x),minY=Math.min(...y);
+    const group=el('div','group');
+    Object.assign(group.style,{left:minX-22+'px',top:minY-27+'px',
+      width:Math.max(...x)-minX+W+44+'px',height:Math.max(...y)-minY+H+49+'px'});
+    const tag=el('span','',types[n.kind.type][0]+' group');
+    group.append(tag);
+    $('groups').append(group);
+  }
+}
+function terminal(n) {return n.kind.type==='start'||n.kind.type==='finish';}
+function svg(tag,attrs,parent=$('wires')) {
+  const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for (const [k,v] of Object.entries(attrs)) e.setAttribute(k,v);
+  parent.append(e);
+  return e;
+}
+function wires() {
+  const layer=$('wires');
+  layer.replaceChildren();
+  const colors=['#65748a','#8de7c6'];
+  colors.forEach((fill,i)=>{
+    const marker=svg('marker',{id:'head'+i,refX:8,refY:5,markerWidth:10,markerHeight:10,orient:'auto',markerUnits:'userSpaceOnUse'});
+    svg('path',{d:'M0 0L9 5 0 10 2 5Z',fill},marker);
+  });
+  const labels=[];
+  for (const e of graph.edges) {
+    const a=layout.get(e.from), b=layout.get(e.to);
+    const hi=Number(e.from===selected || e.to===selected);
+    const dx=b.x-a.x,dy=b.y-a.y,dirX=Math.sign(dx),dirY=Math.sign(dy);
+    const back=graph.edges.some(i=>i.from===e.to && i.to===e.from);
+    const parallels=graph.edges.filter(i=>i.from===e.from && i.to===e.to);
+    const offset=back?(Math.abs(dy)>Math.abs(dx)?39:24):(parallels.indexOf(e)-(parallels.length-1)/2)*28;
+    const x=a.x+W/2,y=a.y+H/2,sx=b.x+W/2,sy=b.y+H/2;
+    const h1=terminal(find(e.from))?30:H/2,h2=terminal(find(e.to))?30:H/2;
+    let d;
+    if (e.from===e.to) {
+      d='M'+(x+W/2)+' '+(y+12)+'c42 0 42 -30 2 -30';
+    } else if (Math.abs(dx)>Math.abs(dy)*2) {
+      const px=x+dirX*W/2,qx=sx-dirX*(W/2+3),mid=(px+qx)/2;
+      const py=y+offset*dirX,qy=sy+offset*dirX;
+      d='M'+px+' '+py+'C'+mid+' '+py+' '+mid+' '+qy+' '+qx+' '+qy;
+    } else if (Math.abs(dy)>Math.abs(dx)*1.3) {
+      const py=y+dirY*h1,qy=sy-dirY*(h2+3),mid=(py+qy)/2;
+      const px=x+offset*dirY,qx=sx+offset*dirY;
+      d='M'+px+' '+py+'C'+px+' '+mid+' '+qx+' '+mid+' '+qx+' '+qy;
+    } else {
+      const px=x+dirX*W/2,qy=sy-dirY*(h2+3);
+      d='M'+px+' '+y+'Q'+sx+' '+y+' '+sx+' '+qy;
+    }
+    const p=svg('path',{d,fill:'none',stroke:colors[hi],'stroke-width':hi?2.3:1.75,'marker-end':'url(#head'+hi+')'});
+    const mid=p.getPointAtLength(p.getTotalLength()/2);
+    labels.push({mid,hi,outcome:e.outcome});
+  }
+  for (const {mid,hi,outcome} of labels) {
+    const name=outcome.length>9?outcome.slice(0,8)+'…':outcome;
+    const width=Math.max(40,7*name.length+14);
+    svg('rect',{x:mid.x-width/2,y:mid.y-11,width,height:22,rx:7,
+      fill:hi?'#19342d':'#1c2430',stroke:hi?'#396655':'#394554'});
+    svg('text',{x:mid.x,y:mid.y+4,'text-anchor':'middle',fill:hi?'#a4f3d4':'#c3cddc'}).textContent=name;
+  }
+}
+function detail(k) {
+  if (k.type==='agent') return k.role;
+  if (k.type==='command') return 'Manual input';
+  if (k.type==='review') return role(k)||'Person';
+  if (k.type==='loop') return k.max_iterations+' rounds max';
+  if (k.type==='for_each') return k.field+' / up to '+k.max_items;
+  const c=k.rules[0]?.when[0];
+  return c?[c.field,c.op,c.value].join(' '):'Otherwise '+k.otherwise;
+}
+function position(card,p) {
+  const h=Number(card.dataset.h);
+  Object.assign(card.style,{left:p.x+'px',top:p.y+(H-h)/2+'px',width:W+'px',height:h+'px'});
+}
+function cards() {
+  $('cards').replaceChildren();
+  $('board').classList.toggle('picking',!!pending);
+  for (const n of graph.nodes) {
+    const k=n.kind,[name,tone]=types[k.type];
+    const c=button('',null,ev=>choose(n.id,ev.detail===0),'card');
+    c.classList.toggle('end',terminal(n));
+    c.classList.toggle('invalid',problem?.step===n.id);
+    c.dataset.id=n.id;
+    c.dataset.h=terminal(n)?60:H;
+    c.style.setProperty('--tone',tone);
+    c.setAttribute('aria-pressed',String(n.id===selected));
+    c.title=n.label||n.id;
+    const title=el('span','kind',name);
+    title.prepend(icon(k.type));
+    c.append(title,el('span','name',n.label||n.id));
+    if (!terminal(n)) c.append(el('span','detail',detail(k)));
+    position(c,layout.get(n.id));
+    c.onpointerdown=e=>{
+      if (e.button!==0 || pending) return;
+      drag={id:n.id,card:c,p:{...layout.get(n.id)},x:e.clientX,y:e.clientY,before:capture(),moved:false};
+      c.setPointerCapture(e.pointerId);
+    };
+    c.onpointermove=e=>{
+      if (drag?.card!==c) return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if (!drag.moved && Math.abs(dx)+Math.abs(dy)<5) return;
+      drag.moved=true;
+      const snap=v=>Math.max(0,Math.round(v/8)*8);
+      const point={x:snap(drag.p.x+dx/factor),y:snap(drag.p.y+dy/factor)};
+      layout.set(n.id,point);
+      position(c,point);
+      groups();
+      wires();
+    };
+    c.onpointerup=c.onpointercancel=()=>{
+      if (drag?.card!==c) return;
+      if (drag.moved) {remember(drag.before);choose(n.id);}
+      drag=null;
+    };
+    c.onkeydown=e=>{
+      if (!e.altKey || !e.key.startsWith('Arrow')) return;
+      e.preventDefault();
+      edit(()=>{
+        const p=layout.get(n.id);
+        selected=n.id;
+        p.x=Math.max(0,p.x+(e.key==='ArrowRight'?16:e.key==='ArrowLeft'?-16:0));
+        p.y=Math.max(0,p.y+(e.key==='ArrowDown'?16:e.key==='ArrowUp'?-16:0));
+      });
+      $('cards').querySelector('[aria-pressed=true]').focus();
+    };
+    $('cards').append(c);
+  }
+  groups();
+  wires();
+  fit();
+}
+function fresh(prefix,used) {
+  let name=prefix;
+  for (let i=2;used.includes(name);i++) name=prefix+'-'+i;
+  return name;
+}
+function producers(n) {
+  return graph.nodes.filter(p=>(waits(p.kind)||p.kind.type==='for_each') &&
+    (n.kind.type!=='for_each'||(p!==n&&!ancestors(graph,p).has(n.id))));
+}
+function condition(n) {
+  return {input:producers(n).at(-1)?.id||'',field:'count',op:'>',value:0};
+}
+function add(type) {
+  if (graph.nodes.length>=32) return;
+  edit(()=>{
+    const id=fresh(type.replace('_','-'),graph.nodes.map(n=>n.id));
+    const k={type}, n={id,label:types[type][0],kind:k}, chosen=find(selected);
+    let from=chosen,port=ports(chosen.kind)[0];
+    if (chosen.kind.type==='finish') {
+      const incoming=graph.edges.find(e=>e.to===selected);
+      if (incoming) {from=find(incoming.from);port=incoming.outcome;}
+    }
+    const parent=container(from.kind)&&port==='enter'?from.id:from.parent;
+    if (parent && type!=='finish') n.parent=parent;
+    const target=dest(from.id,port)||parent;
+    if (type==='agent') Object.assign(k,{role:roles(graph)[0]||'writer',outcomes:['done']});
+    if (type==='review') Object.assign(k,{reviewer:{type:'person'},outcomes:['accept']});
+    if (type==='command') Object.assign(k,{command:'Record a measurement',outcomes:['ready']});
+    if (type==='loop') Object.assign(k,{max_iterations:3,on_exhausted:'exit'});
+    if (type==='for_each') Object.assign(k,{input:producers(n).at(-1)?.id||'',field:'items',max_items:8});
+    if (type==='decision') Object.assign(k,{rules:[{when:[condition(n)],outcome:'yes'}],otherwise:'no'});
+    graph.nodes.splice(graph.nodes.indexOf(from)+1,0,n);
+    if (port) connect(from.id,port,id);
+    if (target) for (const p of ports(k)) if (p!=='enter') connect(id,p,target);
+    selected=id;
+    arrange();
+  });
+  $('inspector').scrollTop=0;
+  $('cards').querySelector('[aria-pressed=true]').scrollIntoView({block:'nearest',inline:'nearest'});
+  if (container(find(selected).kind)) notice('Add a step inside this group, then check its return route.');
+}
+function remove() {
+  const n=find(selected);
+  if (n.kind.type==='start') return;
+  edit(()=>{
+    const incoming=graph.edges.find(e=>e.to===n.id && e.from!==n.id);
+    const next=dest(n.id,ports(n.kind)[0]);
+    graph.nodes=graph.nodes.filter(p=>p!==n);
+    graph.edges=graph.edges.filter(e=>e.from!==n.id && e.to!==n.id);
+    if (next && next!==n.id && incoming && !container(n.kind)) connect(incoming.from,incoming.outcome,next);
+    for (const p of graph.nodes) {
+      if (p.parent===n.id) {delete p.parent;if(n.parent)p.parent=n.parent;}
+      inputs(p.kind).forEach(item=>{if(item.input===n.id)item.input='';});
+    }
+    layout.delete(n.id);
+    selected=incoming?.from||graph.nodes[0].id;
+  });
+}
+function inputs(k) {
+  return k.type==='decision'?k.rules.flatMap(r=>r.when):k.type==='for_each'?[k]:[];
+}
+function rename(n,id) {
+  if (id===n.id) return;
+  if (!ID.test(id)||find(id)) {notice('Choose a unique lowercase ID with up to 64 letters, digits, hyphens or underscores.');inspect();return;}
+  edit(()=>{
+    for (const p of graph.nodes) {
+      if (p.parent===n.id) p.parent=id;
+      for (const c of inputs(p.kind)) if(c.input===n.id)c.input=id;
+    }
+    for (const edge of graph.edges) {
+      if (edge.from===n.id) edge.from=id;
+      if (edge.to===n.id) edge.to=id;
+    }
+    layout.set(id,layout.get(n.id));
+    layout.delete(n.id);
+    selected=n.id=id;
+  });
+}
+const hint=s=>el('p','hint',s);
+function field(title,value,change,options={}) {
+  const label=el('label','field',title);
+  const x=el(options.lines?'textarea':'input');
+  if (options.num) {
+    x.type='number';x.step=options.num===true?'any':1;
+    if (options.num!==true) {x.min=1;x.max=options.num;}
+  }
+  if (options.lines) x.rows=3;
+  x.value=value??'';
+  if(options.code)x.className='mono';
+  x.autocomplete='off';
+  if (options.commit) x.onchange=()=>change(x.value);
+  else x.oninput=()=>edit(()=>change(options.num?(x.value===''?null:Number(x.value)):x.value),x);
+  x.onblur=()=>{lastEdit=null;};
+  label.append(x);
+  return label;
+}
+function select(title,items,value,change) {
+  const label=el('label','field',title),s=el('select');
+  for (const item of items) {
+    const [key,name]=Array.isArray(item)?item:[item,item];
+    s.add(new Option(name,key));
+  }
+  s.value=value;
+  s.onchange=()=>edit(()=>change(s.value));
+  label.append(s);
+  return label;
+}
+function action(glyph,label,fn) {
+  const b=button('',glyph,fn,'icon');
+  b.title=label;b.setAttribute('aria-label',label);
+  return b;
+}
+function pair(...children) {const r=el('div','row');r.append(...children);return r;}
+function choices(list) {return list.map(n=>[n.id,(n.label||n.id)+(n.label && n.label!==n.id?' / '+n.id:'')]);}
+function replacePorts(n,change) {
+  const before=ports(n.kind);
+  change();
+  const after=ports(n.kind);
+  const used=new Set(after);
+  graph.edges=graph.edges.filter(e=>{
+    if (e.from!==n.id||used.has(e.outcome)) return true;
+    const i=before.indexOf(e.outcome);
+    if (before.length===after.length && i>=0 && after[i] && !before.includes(after[i])) {
+      e.outcome=after[i];
+      return true;
+    }
+    return false;
+  });
+}
+function comparison(n,r,c,box) {
+  const input=select('Read result', [['','Choose a step'],...choices(producers(n))],c.input,v=>c.input=v);
+  const op=select('Operator',operators,c.op,v=>c.op=v);
+  const number=field('Value',c.value,v=>c.value=v,{num:true});
+  const row=pair(op,number);
+  row.classList.add('comp');
+  if (r.when.length>1) row.append(action('trash','Remove condition',()=>edit(()=>r.when.splice(r.when.indexOf(c),1))));
+  box.append(input,field('Field',c.field,v=>c.field=v),row);
+}
+function decision(n,box) {
+  const k=n.kind;
+  box.append(hint('The first matching rule wins. Every condition in that rule must pass.'));
+  k.rules.forEach((r,i)=>{
+    const card=el('div','rule'), tools=pair(el('strong','grow','Rule '+(i+1)));
+    if(i) tools.append(button('Move up',null,()=>edit(()=>{[k.rules[i-1],k.rules[i]]=[r,k.rules[i-1]];}),'icon'));
+    tools.append(action('trash','Delete rule '+(i+1),()=>edit(()=>replacePorts(n,()=>k.rules.splice(i,1)))));
+    card.append(tools);
+    for (const c of r.when) comparison(n,r,c,card);
+    card.append(button('Add condition','plus',()=>edit(()=>r.when.push(condition(n))),'border'));
+    card.append(field('Then route to',r.outcome,v=>edit(()=>replacePorts(n,()=>r.outcome=v)),{commit:true,code:true}));
+    box.append(card);
+  });
+  const add=button('Add rule','plus',()=>edit(()=>k.rules.push({when:[condition(n)],outcome:fresh('match',ports(k))})),'border');
+  add.disabled=k.rules.length>=32;
+  box.append(add,field('Otherwise',k.otherwise,v=>edit(()=>replacePorts(n,()=>k.otherwise=v)),{commit:true,code:true}));
+}
+function routing(n,box) {
+  const outcomes=ports(n.kind);
+  if (!outcomes.length) return;
+  box.append(el('hr'),el('h2','','Routes'),hint('Choose a destination below or click an outcome and then a step on the graph.'));
+  for (const outcome of outcomes) {
+    const route=el('div','route');
+    const pick=button('','link',()=>{
+      if (pending?.outcome===outcome) {pending=null;hide();}
+      else {
+        pending={from:n.id,outcome};
+        notice('Choose a step for “'+outcome+'”. Press Esc to cancel.',true);
+      }
+      draw();
+    });
+    pick.append(el('span','',outcome||'Unnamed'));
+    pick.title='Connect '+outcome;
+    pick.setAttribute('aria-pressed',String(pending?.outcome===outcome));
+    const options=graph.nodes.filter(p=>p.kind.type!=='start');
+    const to=select('',[['','Choose a destination'],...choices(options)],dest(n.id,outcome)||'',id=>connect(n.id,outcome,id));
+    to.firstElementChild.setAttribute('aria-label','Destination for '+outcome);
+    route.append(pick,to);
+    box.append(route);
+  }
+}
+function inspect() {
+  const box=$('edit'),n=find(selected),k=n.kind,[name,tone]=types[k.type];
+  const mark=el('span','swatch');
+  mark.style.setProperty('--tone',tone);
+  mark.append(icon(k.type));
+  $('heading').replaceChildren(mark,el('strong','grow',name));
+  if (k.type!=='start') {
+    const del=action('trash','Delete step',remove);
+    del.classList.add('danger');
+    $('heading').append(del);
+  }
+  box.replaceChildren(field('Step name',n.label,v=>n.label=v),
+    field('Step ID',n.id,v=>rename(n,v),{commit:true,code:true}));
+  const parents=graph.nodes.filter(p=>container(p.kind) && p!==n && !ancestors(graph,p).has(n.id));
+  if (!terminal(n) && parents.length) box.append(select('Group',[['','Outside groups'],...choices(parents)],n.parent||'',v=>{
+    if(v)n.parent=v;else delete n.parent;
+  }));
+  if (k.type==='agent') {
+    box.append(field('Role',k.role,v=>k.role=v),field('Instructions',k.instructions,v=>{
+      if(v)k.instructions=v;else delete k.instructions;
+    },{lines:true}),hint('Keep this short and on one line. The request and prior result share a 1,024-byte prompt.'));
+  }
+  if (k.type==='review') {
+    box.append(select('Reviewed by',[['person','Person'],['role','Agent role']],k.reviewer.type,v=>{
+      k.reviewer=v==='person'?{type:v}:{type:v,role:'reviewer'};
+    }));
+    if (k.reviewer.type==='role') box.append(field('Reviewer role',k.reviewer.role,v=>k.reviewer.role=v),
+      hint('Bind a different approved slot for independent review.'));
+  }
+  if (k.type==='command') box.append(field('Command description',k.command,v=>k.command=v,{lines:true}),
+    hint('The provider waits for a person to enter the measured JSON result. This description never runs as a command.'));
+  if (waits(k)) box.append(field('Outcomes',k.outcomes.join(', '),v=>edit(()=>replacePorts(n,()=>{
+    k.outcomes=v.split(',').map(s=>s.trim());
+  })),{commit:true,code:true}),hint('Separate outcomes with commas. Use lowercase IDs.'));
+  if (k.type==='loop') box.append(field('Maximum rounds',k.max_iterations,v=>k.max_iterations=v,{num:1000}),
+    select('At the limit',[['ask_person','Ask a person'],['exit','Take the exit']],k.on_exhausted||'ask_person',
+      v=>replacePorts(n,()=>k.on_exhausted=v)));
+  if (k.type==='for_each') box.append(select('Read list from',[['','Choose a step'],...choices(producers(n))],k.input,v=>k.input=v),
+    field('List field',k.field,v=>k.field=v),field('Maximum items',k.max_items,v=>k.max_items=v,{num:1000}));
+  if (container(k)) box.append(hint('Add a child step here. Return to this group to advance to the next pass.'));
+  if (k.type==='decision') decision(n,box);
+  if (k.type==='finish') box.append(hint('This step ends a path. There are no outgoing routes.'));
+  routing(n,box);
+}
+function draw(refresh=true) {
+  problem=null;
+  try {validate(graph);} catch(error) {problem=error;}
+  $('check').replaceChildren(icon(problem?'issue':'ok'),problem?'Fix issue':'Valid');
+  $('check').classList.toggle('bad',!!problem);
+  $('check').title=problem?.message||'View workflow summary';
+  $('save').disabled=!!problem;
+  $('undo').disabled=!past.length;
+  $('redo').disabled=!future.length;
+  const labels=roles(graph);
+  $('counts').textContent=graph.nodes.length+' steps / '+labels.length+(labels.length===1?' role':' roles');
+  $('slots').replaceChildren();
+  labels.forEach((name,i)=>{
+    const line=el('div','slot');
+    line.append(el('b','',i+1),el('span','',name));
+    $('slots').append(line);
+  });
+  if(!labels.length)$('slots').append(hint('No roles assigned'));
+  for(const button of $('palette').children) button.disabled=graph.nodes.length>=32;
+  cards();
+  if (refresh) inspect();
+}
+function modal(title,...items) {
+  $('modalName').textContent=title;
+  $('sheet').replaceChildren(...items);
+  $('modal').showModal();
+}
+function check() {
+  const size=bytes(JSON.stringify(graph));
+  const summary=hint(graph.nodes.length+' steps / '+graph.edges.length+' routes / '+size.toLocaleString('en-US')+' of 65,536 bytes');
+  if (problem) {
+    const n=find(problem.step);
+    const message=el('p','error',problem.message);
+    modal(n?(n.label||n.id):'Check the workflow',message,summary);
+    if(n)$('sheet').append(button('Edit this step','link',()=>{
+      $('modal').close();
+      pending=null;
+      choose(n.id);
+      $('cards').querySelector('[aria-pressed=true]').scrollIntoView({block:'nearest',inline:'nearest'});
+      $('edit').querySelector('input').focus();
+    },'border'));
+    return;
+  }
+  modal('Ready for export',summary,hint('The graph passes local structure checks. The provider checks role bindings, available budget and prompt sizes before work proceeds.'));
+}
+// JSON.parse keeps the last repeated key. Check each object before accepting the graph.
+function parse(text) {
+  if (bytes(text)>maxBytes) throw new Error('Choose a JSON file of up to 65,536 UTF-8 bytes.');
+  let value;
+  try {value=JSON.parse(text);} catch {throw new Error('Invalid JSON. Check the quotes, commas and brackets.');}
+  const keys=[];
+  for(const m of text.matchAll(/"(?:\\.|[^"\\])*"|[{}]/g)) {
+    if(m[0]==='{') keys.push(new Set());
+    else if(m[0]==='}') keys.pop();
+    else if (/^\s*:/.test(text.slice(m.index+m[0].length))) {
+      const current=keys.at(-1),key=JSON.parse(m[0]);
+      if (current.has(key)) throw new Error('Remove duplicate JSON keys.');
+      current.add(key);
+    }
+    if(keys.length>12) throw new Error('The JSON is too deeply nested.');
+  }
+  validate(value);
+  return value;
+}
+function replace(value,which) {
+  edit(()=>{
+    graph=value;
+    selected=graph.nodes.find(n=>n.kind.type==='agent')?.id||graph.nodes.find(n=>n.kind.type==='start').id;
+    $('examples').value=current=which;
+    arrange(which);
+  });
+  $('inspector').scrollTop=0;
+}
+function source() {
+  const box=el('textarea','mono'),error=el('p','error');
+  box.id='json';box.spellcheck=false;box.setAttribute('aria-label','Workflow JSON');
+  const pretty=JSON.stringify(graph,null,2);
+  box.value=bytes(pretty)<=maxBytes?pretty:JSON.stringify(graph);
+  error.setAttribute('role','alert');
+  const apply=button('Apply JSON','ok',()=>{
+    try {
+      const g=parse(box.value);
+      $('modal').close();
+      replace(g,'custom');
+    } catch (e) {error.textContent=e.message;}
+  },'primary');
+  modal('Workflow JSON',hint('Edit the schema 1 definition or paste a complete graph. Layout and role bindings stay outside this file.'),box,error,apply);
+}
+for (const [type,[label,tone]] of Object.entries(types)) {
+  if (type==='start') continue;
+  const b=button('',null,()=>add(type));
+  b.title='Add '+label;
+  b.setAttribute('aria-label',b.title);
+  const mark=el('span','swatch');
+  mark.style.setProperty('--tone',tone);
+  mark.append(icon(type));
+  b.append(mark,el('span','',label));
+  $('palette').append(b);
+}
+$('examples').onchange=e=>replace(sample(e.target.value),e.target.value);
+$('open').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const file=e.target.files[0];
+  e.target.value='';
+  if (!file) return;
+  try {
+    if (file.size>maxBytes) throw new Error('Choose a JSON file of up to 65,536 UTF-8 bytes.');
+    const text=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+    replace(parse(text),'custom');
+    notice('Workflow imported. Undo restores the previous graph.');
+  } catch(error) {
+    modal('Could not import workflow',el('p','error',error.message),hint('Your current workflow is unchanged.'));
+  }
+};
+$('save').onclick=()=>{
+  if (problem) return check();
+  const link=el('a');
+  link.href=URL.createObjectURL(new Blob([JSON.stringify(graph)],{type:'application/json'}));
+  link.download='session-workflow.json';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+$('arrange').onclick=()=>edit(()=>arrange());
+$('undo').onclick=()=>restore(past,future);
+$('redo').onclick=()=>restore(future,past);
+$('out').onclick=()=>{zoom=Math.max(.22,factor-.12);fit();};
+$('in').onclick=()=>{zoom=Math.min(2,factor+.12);fit();};
+$('fit').onclick=$('scale').onclick=()=>{
+  const {w,h}=extent();
+  zoom=Math.min(1.16,$('viewport').clientWidth/(w+78),$('viewport').clientHeight/(h+104));
+  fit();
+};
+$('check').onclick=check;
+$('source').onclick=source;
+$('close').onclick=()=>$('modal').close();
+document.addEventListener('keydown',e=>{
+  if ($('modal').open) return;
+  if (e.key==='Escape') {pending=null;hide();draw();}
+  if (e.target.matches('input,textarea,select')) return;
+  if ((e.ctrlKey||e.metaKey) && e.key.toLowerCase()==='z') {
+    e.preventDefault();
+    (e.shiftKey?$('redo'):$('undo')).click();
+  }
+  if (e.key==='Delete' && e.target.closest('.card')) {
+    selected=e.target.closest('.card').dataset.id;
+    remove();
+  }
+});
+arrange('correction');
+draw();
+new ResizeObserver(fit).observe($('viewport'));
+})();
+</script>
+</body>
+</html>
