@@ -9,6 +9,7 @@ import { priorities } from "../store/catalogStart";
 import { observeMarks } from "../store/marks";
 import { applyGrouping } from "../store/organization";
 import { projectListFixture } from "../store/projectListFixture";
+import { revealBench } from "./revealBench";
 import { ROW_DENSITY_KEY } from "../store/rowDensity";
 import { setSetting, settingsReady } from "../store/settings";
 import { findTaskSession, taskProject } from "../store/taskContext";
@@ -53,6 +54,7 @@ async function run() {
 
   render(() => <><SessionList /><MenuLayer /></>, document.getElementById("root")!);
   await settle();
+  if (import.meta.env.VITE_BENCH_REVEAL === "1") return revealBench(apply);
   const mixed = import.meta.env.VITE_BENCH_MIXED === "1";
   const paged = Number(import.meta.env.VITE_BENCH_PAGES);
   if (paged) {

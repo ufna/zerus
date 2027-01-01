@@ -128,6 +128,15 @@ buffer after scrolling to the end of the list.
 
 ### Session catalog pages
 
+For the [launch comparison](../../docs/benchmarks/2027-01-01-catalog-order.md),
+use the project filter commands above with `VITE_BENCH_REVEAL=1` on
+the build and `--label early` or `--label late` on the runner. This
+standalone case fixes the page size at 256 for 50,000 saved sessions.
+It checks the selected badge after every page following selection
+and verifies the final order. `result.apply` sums synchronous appends
+after the initial page. `result.elapsed` also includes the reveal,
+frame waits, hit tests and final selection check. Both are in milliseconds.
+
 Use the same entry point and set `VITE_BENCH_PAGES=2000`, `10000`, `50000` or
 `100000` on the **build** command. This replaces the filter sequence with
 1,000-row upsert batches across 500 projects. Set `VITE_BENCH_PAGE_PROJECTS`
