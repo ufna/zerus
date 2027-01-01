@@ -114,6 +114,20 @@ scripted session responses, isolated compiler and Git state changes.
   build through the [observer](../examples/whitewh/conditions.md). Verify
   the resumed message has a new request ID, the same member and attempt,
   and a receipt of its own. Reject a result for a superseded wait.
+* On a team with review notes, [allow one question](../examples/whitewh/findings.md#ask-the-owner)
+  before releasing Work. Give the worker a task with a missing input.
+  Choose that input only after receiving the question. Confirm the
+  aggregate notice contains only the task number. Restart the operator
+  before answering and again before dispatch. Compare the output
+  independently. Require one continuation on the same slot, attempt
+  and session. A later check must omit the answer from its prompt.
+  Separately try declining, removing the worker and changing the question.
+* Open the [team report](../examples/whitewh/README.md#read-the-team-report)
+  after a completed phase. Compare each final attempt and its member
+  slots with the journal. Distinguish unchecked work, a self-check, a
+  human decision, an independent review and a measured build. Check
+  pagination in both directions. A missing stage must be visible and
+  opening a report must consume no session operations.
 * Approve Free mode, issue a limited [intake key](../examples/whitewh/operator.md#give-a-monitor-one-urgent-action)
   and interrupt the monitor before and after the provider's commit.
   Only the original request may settle. Check the atomic five-task limit
@@ -136,6 +150,14 @@ These are separately exercised behaviors. They do not prove unattended
 orchestration across computers.
 
 ## Inspect elapsed time and measured builds
+
+For a pending local Build, [check the prerequisites](../examples/whitewh/attention.md#inspect-local-build-prerequisites)
+of a reviewed recipe from the owner queue. Verify the step numbers and
+ensure a changed gate invalidates the response. A missing tool must
+cause neither installation nor build admission. For a quarantined suite,
+test the [minimum waiting period](../examples/whitewh/runner.md#diagnose-flaky-tests-and-release-quarantine)
+before and at its boundary. Only an applied fresh full pass clears a
+hold. Recover a lost notification without rerunning the build.
 
 Open **History** for a task in the desktop. Compare completed work with
 the estimate, then check time spent on earlier attempts, reviews and

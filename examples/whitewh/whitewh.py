@@ -1772,7 +1772,10 @@ def notices(p):
     asking = [t["n"] for t in tasks.values() if t["state"] == "parked" and t["park"]["kind"] == "owner"]
     if asking:
         more = f" and {len(asking) - 5} more" if len(asking) > 5 else ""
-        labels.append(f"Member questions. Open tasks {numbers(asking[:5])}{more} in Plan.")
+        if len(asking) == 1:
+            labels.append(f"Member question. Open task #{asking[0]} in Plan.")
+        else:
+            labels.append(f"Member questions. Open tasks {numbers(asking[:5])}{more} in Plan.")
     # A newly submitted operation is normally unconfirmed until the next poll.
     if m["error"] or any(r["state"] == "missing" for r in p.pending.values()):
         labels.append("Blocked. Inspect the operator and pending receipts in Workflow.")
@@ -2365,12 +2368,91 @@ def review_plan(ui, index):
         ui.action("approve-plan", "Approve and run all " + scope, release)
 
 
+def report_path(p, task):
+    """Describe the final attempt from its journal, never from the template alone."""
+    n, ordinal = task["n"], task["ordinal"]
+    stages = p.stages(task)
+    attempt = p.db.execute("SELECT slot,state,ended FROM attempt WHERE task=? AND ordinal=?",
+                           (n, ordinal)).fetchone()
+    if (task["index"] != len(stages) or not attempt or attempt["slot"] != task["owner"]
+            or attempt["state"] != "accepted" or attempt["ended"] is None):
+        return None
+    labels = {"verify": "Self-check", "decide": "Decision", "owner": "Manual build"}
+    steps = []
+    resumed = None
+    for kind in stages:
+        key = f"{kind}-{n}-{ordinal}"
+        slot = executor(task, kind)
+        # Check both possible primary keys. Do not fetch prompts, findings,
+        # answers or the history of earlier attempts to render a report.
+        records = p.db.execute("""SELECT id,state,result,ended,evidence,ticket FROM stage_run
+            WHERE id IN (?,?) AND task=? AND ordinal=? AND kind=? AND slot=? ORDER BY id""",
+                               (key, key + "-resume", n, ordinal, kind, slot)).fetchall()
+        if not records or records[0]["id"] != key:
+            return None
+        if len(records) == 2:
+            first = records[0]
+            if (resumed or kind not in ("work", "review") or first["state"] != "parked"
+                    or first["result"] != "6" or first["ended"] is None):
+                return None
+            resumed = kind
+        last = records[-1]
+        if last["state"] != "passed" or last["result"] != "1" or last["ended"] is None:
+            return None
+        if kind in GATES:
+            if not valid_id(last["ticket"]):
+                return None
+            if kind == "decide":
+                if last["evidence"] != "Owner accepted":
+                    return None
+            elif not re.fullmatch("[0-9a-f]{64}", last["evidence"] or ""):
+                return None
+        steps.append(labels.get(kind, kind.title()) + (f" {slot}" if slot else ""))
+    if task.get("run") != last["id"] or task.get("continuation") != resumed:
+        return None
+    if len(steps) == 1:
+        steps.append("No checks")
+    return " → ".join(steps)
+
+
+def report_page(p, offset):
+    # Keep the saved route readable by earlier versions. An intervening
+    # command or a change to the plan always returns to an ordinary page.
+    p.goto("home")
+    p.meta["wrapup"] = dict(revision=p.meta["revision"] + 1, offset=offset)
+
+
+def wrapup(ui, offset):
+    p, m = ui.p, ui.m
+    count = len(p.tasks)
+    ui.view["title"] = m["name"] + " / Team report"
+    phases = len(m["phases"])
+    ui.row("Done", f"{count} of {count} accepted, {m['returns']} returned, "
+           + ("1 phase" if phases == 1 else f"{phases} phases"))
+    ui.row("Last accepted attempt", "Numbers identify member slots. These are recorded outcomes. "
+           "Inspect the files and original receipts before relying on them.")
+    for task in list(p.tasks.values())[offset:offset + 5]:
+        ui.row(f"#{task['n']}  /  Phase {task['phase']}", task["text"])
+        ui.row(f"Attempt {task['ordinal']}", report_path(p, task) or "Incomplete history")
+    if offset:
+        ui.action("prev", "Previous", lambda: report_page(p, offset - 5))
+    if offset + 5 < count:
+        ui.action("next", "Next", lambda: report_page(p, offset + 5))
+    ui.action("home", "Back to plan", lambda: m.pop("wrapup"))
+
+
 def plan(ui):
     p, m = ui.p, ui.m
     whole = not m["page"] and initial_plan(p)
     review = m.get("plan_review")
     if whole and review and review["revision"] == m["revision"] and review["scope"] == plan_scope(p):
         return review_plan(ui, review["page"])
+    if (p.tasks and all(t["state"] == "accepted" for t in p.tasks.values())
+            and p.report()["status"] == "done"):
+        saved = m.get("wrapup")
+        if saved and saved["revision"] == m["revision"]:
+            return wrapup(ui, saved["offset"])
+        ui.action("wrapup", "Team report", lambda: report_page(p, 0))
     tasks = p.rows()
     draft = not p.phase()["released"]
     ui.summary()

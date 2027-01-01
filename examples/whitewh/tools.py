@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sqlite3
 import stat
 import sys
+import time
 from types import SimpleNamespace
 
 if __name__ == "__main__" and sys.platform != "linux":
@@ -14,8 +16,11 @@ if __name__ == "__main__" and sys.platform != "linux":
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
+    if sys.platform == "linux":
+        import fcntl
+        import attention
     import runner
-    from runner import ReviewError, _require, sandbox
+    from runner import ReviewError, _require, sandbox, source
 finally:
     sys.path.pop(0)
 
@@ -41,7 +46,7 @@ _REJECTED = {
 }
 
 
-def _recipe(path, expected):
+def _recipe(path, expected, root):
     _require(runner._hex(expected), "invalid_recipe_digest")
     _require(path.is_absolute() and str(path).isprintable() and len(os.fsencode(path)) <= 1024
              and path.resolve(strict=True) == path, "external_recipe_required")
@@ -49,8 +54,7 @@ def _recipe(path, expected):
     _require(stat.S_ISDIR(parent.st_mode) and stat.S_ISREG(pin.st_mode)
              and all(i.st_uid == os.geteuid() and not i.st_mode & 0o077 for i in (parent, pin)),
              "private_recipe_required")
-    # No operator exists yet in some preflights. The real plan checks its own root.
-    spec, actual, identity = runner._recipe(SimpleNamespace(recipe=path), None)
+    spec, actual, identity = runner._recipe(SimpleNamespace(recipe=path), root)
     _require(actual == expected, "changed_recipe")
     return spec, identity
 
@@ -72,10 +76,10 @@ def _issue(path, steps, *, runtime=False):
                     reason=reason, offer=_REJECTED[reason])
 
 
-def check(recipe, expected):
+def check(recipe, expected, *, root=None):
     """Check all steps, independent of tickets, Git state or affected-only selection."""
     _require(sys.platform == "linux", "unsupported_host")
-    spec, identity = _recipe(recipe, expected)
+    spec, identity = _recipe(recipe, expected, root)
     steps = [spec["build"], *spec["suites"]]
     names, roots = sandbox._requirements(steps)
     issues = []
@@ -87,9 +91,105 @@ def check(recipe, expected):
         issue = _issue(path, roots[path], runtime=True)
         if issue:
             issues.append(issue)
-    _require(_recipe(recipe, expected)[1] == identity, "changed_recipe")
+    _require(_recipe(recipe, expected, root)[1] == identity, "changed_recipe")
     return dict(status="blocked" if issues else "checked", recipeSha256=expected,
                 recipeFile=identity, stepCount=len(steps), issues=issues)
+
+
+class _GateReader:
+    """Only the queries used by source.gate. Opening a Host can migrate or expire it."""
+
+    _current = source.session_host.Host._current
+    _has = source.session_host.Host._has
+    control = source.session_host.Host.control
+    unsettled = source.session_host.Host.unsettled
+    state_dir = source.session_host.Host.state_dir
+
+    def __init__(self, root, db):
+        self.root, self.db = root, db
+        self.install = attention.one(db, "SELECT * FROM installation")
+        self.generation = self.install["generation"]
+        envelope, slots = json.loads(self.install["targets"], object_pairs_hook=runner._unique)
+        _require(source.session_host._id(self.generation) and slots
+                 and envelope == source.session_host.Host.session_envelope(self.install["program"]),
+                 "wrong_installation")
+
+    def active(self, generation):
+        if (generation == self.generation and self.install["state"] == "active"
+                and time.time() < self.install["expires"]):
+            return dict(digest=self.install["digest"])
+
+
+def _gate_pin(root, ticket, task, attempt, generation, revision):
+    """Read the same Build gate as the runner, never the Land or manual gate."""
+    _require(root.is_absolute() and root.resolve(strict=True) == root, "noncanonical_operator")
+    directory = attention.stamp(root, folder=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        _require(os.path.samestat(os.fstat(fd), root.lstat()), "changed_operator")
+        journal = root / "operator.db"
+        with attention.snapshot(journal, operator=True) as db:
+            host = _GateReader(root, db)
+            _require(generation is None or host.generation == generation, "changed_operator")
+            _require(host.active(host.generation), "inactive_operator")
+            directory_pin = attention.stamp(host.state_dir, folder=True)
+            checkpoint = host.state_dir / "checkpoint"
+            marker = attention.stamp(host.state_dir / "checkpoint.initialized", private=False)
+            with attention.snapshot(checkpoint) as store:
+                files = attention.stamp(journal)[:2], attention.stamp(checkpoint, private=False)[:2]
+                # source.gate opens a second read-only connection. A WAL file
+                # without its sidecars could otherwise cause SQLite to create them.
+                with checkpoint.open("rb") as stream:
+                    _require(stream.read(20)[18:] == b"\x01\x01", "unsupported_checkpoint")
+                team = source.checked_team(store, host.install["program"])
+                current = team["gate"]
+                _require(current and current["kind"] == "build"
+                         and (revision is None or revision == team["revision"]), "stale_gate")
+                pin = source.gate(host, current["ticket"] if ticket is None else ticket, measured=True)
+                n, ordinal = pin["task"], pin["attempt"]
+                _require(pin["ticket"] == current["ticket"] and type(n) is int and 1 <= n <= 64
+                         and type(ordinal) is int and 1 <= ordinal <= 10
+                         and (task is None or (n, ordinal) == (task, attempt)), "stale_gate")
+                row = store.execute("SELECT data FROM task WHERE number=?", (n,)).fetchone()
+                item = json.loads(row[0], object_pairs_hook=runner._unique)
+                index, stages = item["index"], team["catalog"][item["pipeline"]]
+                _require(type(item["n"]) is int and item["n"] == n and type(index) is int
+                         and 1 <= index <= len(stages) and stages[index - 1] == "build", "changed_gate")
+                _require(not runner._row(db, pin["ticket"]) and not source._row(db, pin["ticket"]),
+                         "already_reserved")
+        _require(attention.stamp(root, folder=True) == directory, "changed_operator")
+        return pin, directory[:2], directory_pin[:2], marker, files
+    finally:
+        os.close(fd)
+
+
+def _offer(root, ticket, task, attempt, recipe, expected, generation=None, revision=None):
+    _require(sys.platform == "linux", "unsupported_host")
+    try:
+        if ticket is None or task is not None or attempt is not None:
+            _require(type(task) is int and type(attempt) is int, "invalid_selection")
+        _require(revision is None or type(revision) is int and revision > 0, "invalid_selection")
+        before = _gate_pin(root, ticket, task, attempt, generation, revision)
+        # Release the shared operator lock while hashing the fixed system tools.
+        report = check(recipe, expected, root=root)
+        pin = before[0]
+        _require(_gate_pin(root, pin["ticket"], task, attempt, generation, revision) == before, "changed_gate")
+        return dict(report, task=pin["task"], attempt=pin["attempt"])
+    except (OSError, sqlite3.Error, ValueError, RuntimeError, TypeError, KeyError, IndexError, AttributeError,
+            OverflowError, source.channel.ProtocolError):
+        raise ReviewError("preflight_unavailable") from None
+
+
+def gate(root, ticket, recipe, expected, *, task=None, attempt=None):
+    """Check all recipe steps for an exact, unreserved local Build ticket."""
+    runner.validate_ticket(ticket)
+    return _offer(root, ticket, task, attempt, recipe, expected)
+
+
+def current_gate(root, task, attempt, recipe, expected, *, generation=None, revision=None):
+    """Queue projection. The current ticket stays private, including on failure."""
+    return _offer(root, None, task, attempt, recipe, expected, generation, revision)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -101,10 +201,16 @@ def main(argv=None):
     parser = _Parser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--recipe", type=Path, action="append", required=True)
     parser.add_argument("--recipe-sha256", action="append", required=True)
+    parser.add_argument("--operator", type=Path, action="append", default=[])
+    parser.add_argument("--ticket", action="append", default=[])
     try:
         args = parser.parse_args(argv)
-        _require(len(args.recipe) == len(args.recipe_sha256) == 1, "invalid_arguments")
-        result = check(args.recipe[0], args.recipe_sha256[0])
+        _require(len(args.recipe) == len(args.recipe_sha256) == 1
+                 and len(args.operator) == len(args.ticket) <= 1, "invalid_arguments")
+        if args.operator:
+            result = gate(args.operator[0], args.ticket[0], args.recipe[0], args.recipe_sha256[0])
+        else:
+            result = check(args.recipe[0], args.recipe_sha256[0])
         output = json.dumps(result, sort_keys=True, separators=(",", ":"))
         _require(len(output) < 4096, "report_limit")
     except ReviewError as error:

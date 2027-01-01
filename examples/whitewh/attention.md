@@ -86,6 +86,25 @@ The queue grants no authority.
 | `parked`, `budget` | Check the task's condition or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
 | `question` | In that team's **Plan**, open the task and choose **Read question**. [Answer the member or decline](findings.md#ask-the-owner). The queue omits the text and cannot resume this wait. |
 
+## Inspect local build prerequisites
+
+For one active **Build** on the current page, add the operator label, a
+reviewed [recipe](tools.md) and its lowercase SHA-256. For example, with
+the same `tool`, `DOCS` and `SHIP` variables used above, run
+
+```sh
+python3 -IB "$tool" --operator "docs=$DOCS" --operator "ship=$SHIP" \
+  --tools ship "$RECIPE" "$RECIPE_SHA256" --json
+```
+
+Look at `toolCheck` for the step numbers, missing tools and suggested
+actions. The check covers the entire recipe on this Linux computer.
+It uses the generation, revision, task and attempt from the displayed page.
+It cannot install tools, start a build or change an approval. A different
+page, a changed gate or a stale digest needs a new check. The advisory
+result sits outside `queueSha256`. Exit 1 also indicates blocked tools
+when this option is present. Exit 2 means the check could not complete.
+
 ## Limits
 
 The queue checks private paths, the saved coordinator binding, program
