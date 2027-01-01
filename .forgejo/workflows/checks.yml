@@ -79,7 +79,7 @@ jobs:
   isolated-check:
     name: Build and verify only (no deployment)
     if: ${{ inputs.ticket != '' }}
-    runs-on: hgdev-build
+    runs-on: hgdev-guest
     timeout-minutes: 50
     steps:
       - name: Build and verify the requested revision
