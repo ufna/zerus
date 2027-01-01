@@ -595,14 +595,16 @@ class WhiteWh(workflow.Workflow):
         self.assertTrue(dispatch("tick", **pin)["idle"])
         self.assertFalse(self.test.admissions)
 
-        # A regular desktop cannot issue a measured build receipt. Check the
-        # actual registry, then correct the draft in place without a restart.
+        # Without an attached tool the team must offer a way to connect one
+        # or choose manual review. Correct the draft without a restart.
         self.click("open", "1")
         self.click("pipeline", "release")
         self.click("home")
         blocked = self.request(dict(self.page, op="view"))["view"]
         self.assertNotIn("approve", {a["id"] for a in blocked["actions"]})
-        self.assertTrue(any("Linux source operator" in r["value"] for r in blocked["rows"]))
+        guidance = "\n".join(row["value"] for row in blocked["rows"])
+        self.assertIn("console.py installed attach", guidance)
+        self.assertIn("manual review", guidance)
         self.assertTrue(dispatch("tick", **pin)["idle"])
         self.assertFalse(self.test.admissions)
         self.click("open", "1")
