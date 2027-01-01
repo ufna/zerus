@@ -107,6 +107,20 @@ Build and Command suites also hold the operator lock in a separate
 process during measurement settlement. Check a source change after
 reservation, hold the task without credit and reject the late result.
 
+### One desktop review for several builds
+
+Use [Run build series](../examples/whitewh/console.md#approve-a-build-series)
+on two parallel release phases in an installed team. Try to include
+the second task before Work finishes. Expect a refusal. After both
+tasks finish Work, verify that the chosen commit includes both changes.
+Check the task and attempt list, decline once and confirm that the first
+ticket is unspent. Approve once. Expect two fresh results with different
+tickets and the same approval digest. Neither ticket may run again.
+
+Run `test_series.py`. Change the recipe between builds, and separately
+pause and resume before the next poll. The second gate must remain
+unspent. Interrupt a reserved attempt and inspect its original receipt.
+
 ## Which fork features carry over?
 
 Use the [20 feature checks](../examples/whitewh/compatibility.md#feature-scorecard) for
@@ -258,10 +272,12 @@ tools on macOS, exercise the native controller and a private registry.
 cargo test --locked --manifest-path client/src-tauri/Cargo.toml --lib installed_companion_round_trip -- --ignored --nocapture
 ```
 
-The test drives two named teams through staged tool code. It scripts the
+The test drives three named teams through staged tool code. It scripts the
 pickers, approvals and owner responses. It uses real worker processes,
 a compiler and a private Git branch. It cancels the first measurement,
-checks the latest record after disable and verifies removal.
+checks the latest record after disable and verifies removal. The third
+team advances through independent desktop ticks while one tool action
+measures two attempts. Read both outcomes through the native controller.
 
 The [provider tests](../examples/whitewh/test_whitewh.py) check local
 decisions and failure handling with a simulated operator. The

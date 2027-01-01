@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 MODULES = HERE / "examples/whitewh"
 sys.path.insert(0, str(MODULES if MODULES.is_dir() else HERE))
 try:
+    import auto
     import console_gate
     from console_gate import control, runner, source
     from control import require
@@ -63,6 +64,10 @@ def _arguments(request):
             if name in ("task", "attempt"):
                 require(re.fullmatch("[1-9][0-9]?", value), "need_attempt")
                 value = int(value)
+            elif name == "pairs":
+                pairs = value.split(" ")
+                require(2 <= len(pairs) <= 4, "invalid_policy_size")
+                auto.parse_pairs(pairs)
         setattr(args, name, value)
     return args
 
@@ -73,6 +78,8 @@ def _stage(summary):
         return "Attach tools"
     if action == "recover-attach":
         return "Recover attachment"
+    if summary["action"] == "series":
+        return f"Run build series starting with task #{summary['task']}, attempt {summary['attempt']}"
     return f"{action.capitalize()} for task #{summary['task']}, attempt {summary['attempt']}"
 
 
@@ -87,6 +94,26 @@ def _build(rows, scope):
         label = "Build step" if not index else f"Suite {index}"
         rows[label] = (f"{step['name']} / {step['tool']} / {step['seconds']} s / "
                        f"{step['memoryMiB']} MiB / retries {step['retries']}")
+
+
+def _series(rows, args, summary, scope):
+    inputs = scope["inputs"]
+    attempts = scope["attempts"]
+    pairs = [f"{item['task']}:{item['attempt']}" for item in attempts]
+    require(sorted(pairs) == sorted(args.pairs.split(" "))
+            and f"{summary['task']}:{summary['attempt']}" in pairs
+            and scope["seconds"] == 1800 and inputs["source"]["head"] == summary["commit"]
+            and inputs["full"] and inputs["fresh"] and not inputs.get("recheck"), "changed_proposal")
+    # Keep one row per title. Four attempts and nine recipe steps fill the native review.
+    rows["Approval expires"] = (
+        f"30 minutes after the series starts or when access ends at {rows['Approval expires']}, "
+        "whichever comes first. Pause stops new builds. An admitted build can finish.")
+    for item in attempts:
+        rows[f"Task #{item['task']}, attempt {item['attempt']}"] = item["title"]
+    _build(rows, inputs)
+    rows["Build"] = ("Confirm this commit contains the work for every listed attempt. "
+                     "Each can run once on this exact commit and recipe without another prompt. "
+                     "No Command or Land. " + rows["Build"] + " Limits apply per attempt.")
 
 
 def _policy(rows, check):
@@ -119,6 +146,8 @@ def _review(args, summary, proposal):
     scope = proposal.get("scope", {})
     if args.action == "build":
         _build(rows, scope)
+    elif args.action == "series":
+        _series(rows, args, summary, scope)
     elif args.action == "command":
         _policy(rows, scope["check"])
     elif args.action == "land":
@@ -190,9 +219,14 @@ def _status(summary, saved):
 
 def _outcome(summary, result):
     stage, state = _stage(summary), result["status"]
+    if summary["action"] == "series":
+        require(set(result) == {"status", "message"} and state in ("done", "refused", "unknown")
+                and type(result["message"]) is str and 0 < len(result["message"]) <= 480
+                and result["message"].strip() == result["message"] and result["message"].isprintable(), "invalid_reply")
+        return result
     if state == "applied":
         if summary["action"] in ("attach", "recover-attach"):
-            return dict(status="done", message="Tools attached to this team. Review each measured action separately.")
+            return dict(status="done", message="Tools attached to this team. Each action needs its own review.")
         receipt = result.get("receipt", {})
         decision = result.get("decision") or receipt.get("verdict") or receipt["decision"]
         return dict(status="done", message=f"{stage} / {decision}. Result recorded by the team.")
@@ -209,6 +243,9 @@ def _outcome(summary, result):
 
 
 def _unknown(summary):
+    if summary["action"] == "series":
+        return dict(status="unknown", message="The build series could not be confirmed. "
+                    "Use Check status for each listed task and attempt. Do not repeat an uncertain build.")
     if summary["action"] in ("attach", "recover-attach"):
         return dict(status="unknown", message="Attachment could not be confirmed. "
                     "Use Recover attachment to look up the original request.")
@@ -240,6 +277,8 @@ def handle(request):
                 result = execute()
             except (Exception, KeyboardInterrupt) as error:
                 if console_gate.unapplied(host, args.action, proposal):
+                    if args.action == "series":
+                        return _refusal(error, "The series did not start. Use Check status for each task and attempt.")
                     return _refusal(error, "The action failed before reservation. Check the inputs and review again.")
                 return _unknown(summary)
             return _outcome(summary, result)
@@ -269,6 +308,17 @@ MESSAGES = {
     "unresolved_input": "An earlier input is unresolved. Inspect its outcome before attaching tools.",
     "changed_notification": "The original request could not be verified. Inspect the team journal before proceeding.",
     "need_attempt": "Enter a task number from 1 to 64 and an attempt number from 1 to 10.",
+    "invalid_policy_size": "Enter 2–4 task and attempt pairs, including the current Build.",
+    "invalid_pair": "Use distinct tasks from 1 to 64 and attempts from 1 to 10, separated as in 1:1 2:1.",
+    "unsupported_policy_task": "Choose Build tasks without Command, Land or a baseline requirement.",
+    "inactive_attempt": "Check that the team is active and each task belongs to a released phase.",
+    "no_pending_build": "Choose tasks with one remaining Build each.",
+    "wrong_stage": "A selected task is waiting at another stage. Check Workflow before continuing.",
+    "changed_attempt": "A task or attempt changed. Check the current attempts in Workflow.",
+    "work_pending": "Wait for Work to finish on every listed attempt. Check that the selected commit includes all changes.",
+    "unapproved_gate": "Include the current Build task and attempt in the series.",
+    "series_unavailable": "This team cannot run a build series right now. Check the current Build in Workflow.",
+    "recipe_too_long": "The recipe takes too long for a series. Choose a shorter recipe or review one Build.",
     "no_attempt": "Check the task number, stage and attempt on this team.",
     "no_saved_result": "No recoverable result. Check status for the original attempt.",
     "missing_notification": "Missing notification record. Inspect the original attempt. Do not retry.",

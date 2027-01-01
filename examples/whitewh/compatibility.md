@@ -51,7 +51,7 @@ can establish an invariant without demonstrating a real deployment.
 | Command and land | Partial | [Installed tools](console.md#use-tools-with-an-installed-team) can check a committed command or move an exact local ref after a full build. Linux and macOS support a restricted command format and require separate Git review. |
 | Add-to-phase and proposals | Partial | [Roster changes](roster.md) and [intake](intake.py) operate within approved slots. A proposal cannot enroll another account. |
 | Plan modes | Covered | [Standard](standard-auto.md) and [Free](operator.md) support drafts and ongoing intake. Use [the quota test](test_quota.py) to exercise more than 31 Code tasks. |
-| Concurrent phases | Partial | [Outputs](outputs.md) and barriers constrain ready work. Auto can release eligible submitted drafts. A pending operator gate can still block unrelated work. |
+| Concurrent phases | Partial | [Outputs](outputs.md) and barriers constrain ready work. [Independent phases](test_parallel_gates.py) can progress during Build, Command and manual decisions. The team still has one gate. Land, urgent work, Free builds and shared baselines require a quiet team. |
 | Rebalancing | Partial | [Standby](test_standby.py) and [model checks](models.md) stay inside the approved routes. No arbitrary roster substitution. |
 | Stuck or crashed members | Different | [Activity checks](test_member_status.py) detect a changed member without spending the queue. An ambiguous delivery cannot authorize a writer restart. |
 | Stalled lead | Partial | [Notices](attention.md) cover waiting requests and current member activity. Request age includes pauses. The [phone view](phone-status.md) is a snapshot. |
@@ -60,7 +60,7 @@ can establish an invariant without demonstrating a real deployment.
 | Budgets | Covered | [Set a slot budget](budget.md) with one automatic Lead notification and verify the second poll sends no duplicate. |
 | Sub-teams | Partial | [A child plan](subteams.md) has its own Lead and report within the existing roster and budget. |
 | Model servers | Partial | [Reuse an existing session](models.md) with a pinned original identity. The desktop preview owns the endpoint. The team cannot launch a new server-backed session itself. |
-| Test discipline | Partial | Check [selection](selection.md), [isolation and reuse](runner.md), [offload](offload.md) and [policy](auto.md). A standing policy covers explicit attempts on one revision. |
+| Test discipline | Partial | Check [selection](selection.md), [isolation and reuse](runner.md), [offload](offload.md) and [policy](auto.md). A standing policy covers explicit attempts on one revision. The [desktop series](console.md#approve-a-build-series) covers two to four after Work. |
 | Build cache | Partial | [C and C++ units](runner.md#use-ccache-for-header-changes) support ccache with fresh verification. No distributed sccache service. |
 | Build broker | Partial | [Shared inputs](workspace.md) and [per-task branches](branches.md) use reviewed snapshots. Agents do not automatically receive a new worktree per task. |
 | Test isolation | Partial | [Isolation](runner.md#isolation) covers the selected inputs and a bounded runtime. It does not record every user path the fork can monitor. |

@@ -38,6 +38,7 @@ provides a separate offline graph editor and a session provider in the kit.
 | Share accepted results with one dependent task | [Predecessors](predecessors.md) |
 | Release reviewed drafts automatically | [Standard mode](standard-auto.md) |
 | Choose a larger source operation limit | [Operation limits](quota.md) |
+| Approve 2–4 Builds on one commit | [Run a build series](console.md#approve-a-build-series) |
 | Review and recover installed checks | [Installed tools](console.md#use-tools-with-an-installed-team) |
 | Set up a local team and operate it graphically on Linux | [Open the desktop launcher](launcher.md) |
 | Draw a branching workflow, preview it and run it in one or more sessions | [Session Workflow](workflow.md) |

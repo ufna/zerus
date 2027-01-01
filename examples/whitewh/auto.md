@@ -16,6 +16,12 @@ attempt. Run one coordinator and keep the verified kit unchanged. Closing
 the terminal can interrupt an operation. Neither command installs a
 background service or changes the desktop registry.
 
+For a team installed in Zerus, [review a build series](console.md#approve-a-build-series)
+on the team's page. This uses the desktop scheduler and checks that
+Work has finished on each attempt. The source policy below targets a
+fixed committed snapshot. If work will change that snapshot, wait for
+the changes and review the new commit before measuring it.
+
 ## Approve several exact builds in advance
 
 For several Build gates on the **same committed source**, a standing

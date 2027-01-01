@@ -72,7 +72,7 @@ FILES = [
         "test_park.py", "conditions.py", "test_conditions.py", "conditions.md",
         "attention.py", "test_attention.py", "attention.md", "test_queue_plans.py", "test_queue_reports.py",
         "selection.py", "test_selection.py", "selection.md",
-        "auto.py", "test_auto.py", "test_auto_policy.py", "auto.md",
+        "auto.py", "test_auto.py", "test_auto_policy.py", "auto.md", "series.py", "test_series.py",
         "guide.md", "test_guide.py",
         "offload.py", "test_offload.py", "offload.md",
         "link.py", "worker_link.py", "test_link_flow.py", "test_worker_link.py",

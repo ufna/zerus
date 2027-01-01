@@ -935,7 +935,11 @@ def plan(host, job):
     return _prepare(host, job)[0]
 
 
-def _reserve(host, scope, expected, gate, *, deadline=None):
+class AdmissionExpired(ReviewError):
+    """The runner transaction ended before recording a build."""
+
+
+def _reserve(host, scope, expected, gate, *, deadline=None, on_reserve=None):
     request = secrets.token_hex(16)
     # A reviewed automatic policy may already have consumed the attempt.
     with host._lock(seconds=source.SETTLE_SECONDS if deadline else 1), host.db:
@@ -966,11 +970,15 @@ def _reserve(host, scope, expected, gate, *, deadline=None):
         if "offload" in scope:
             _require(time.time() < scope["offload"]["expires"] and time.monotonic() < host._until,
                      "invalid_expiry")
+        if on_reserve is not None:
+            # Commit the desktop approval use and its unique ticket together.
+            on_reserve()
         if deadline is not None:
             # The operator lock and artifact verification can outlast an
             # earlier check. Check both clocks at admission under the lock.
             until, end = deadline
-            _require(time.time() < until and time.monotonic() < min(host._until, end), "deadline")
+            if not (time.time() < until and time.monotonic() < min(host._until, end)):
+                raise AdmissionExpired("deadline")
         host.db.execute("INSERT INTO whitewh_runs VALUES(?,?,?,?,?,?)", row)
         if not offer and _cache_build(scope) and _exists(host.db, "whitewh_builds"):
             # A fresh attempt invalidates the previous output, even on failure.
@@ -1119,7 +1127,7 @@ def _measure(host, job, gate, inputs, data, cached, handles):
         return measured, raw
 
 
-def run(host, job, expected, *, authorize=None, deadline=None):
+def run(host, job, expected, *, authorize=None, deadline=None, on_reserve=None):
     with ExitStack() as stack:
         waited = None
         if job.pool is not None:
@@ -1129,10 +1137,10 @@ def run(host, job, expected, *, authorize=None, deadline=None):
             lease = stack.enter_context(slots(job.pool, count=job.slots, wait=job.wait))
             waited = lease.pop("waitedMs")
             _require(lease == review["scope"]["resource"], "changed_pool")
-        return _run(host, job, expected, stack, waited, authorize=authorize, deadline=deadline)
+        return _run(host, job, expected, stack, waited, authorize=authorize, deadline=deadline, on_reserve=on_reserve)
 
 
-def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=None):
+def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=None, on_reserve=None):
     proposal, gate, inputs, data, handles = _prepare(host, job, stack)
     _require(proposal["scopeSha256"] == expected, "different_proposal")
     scope = proposal["scope"]
@@ -1143,7 +1151,7 @@ def _run(host, job, expected, stack, waited=None, *, authorize=None, deadline=No
         authorize()
     if handles:
         assets.check(job.assets, scope["assets"], job.repo)
-    request, cached = _reserve(host, scope, expected, gate, deadline=deadline)
+    request, cached = _reserve(host, scope, expected, gate, deadline=deadline, on_reserve=on_reserve)
     if scope["reuse"]:
         prior = _read_result(host.db, scope["reuse"]["ticket"], original=True)
         _require(prior["status"] == "applied" and prior["evidenceSha256"] == scope["reuse"]["evidenceSha256"],

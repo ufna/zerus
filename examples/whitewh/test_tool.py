@@ -59,7 +59,7 @@ class Protocol(unittest.TestCase):
     def test_descriptor_and_form_types(self):
         actions = json.loads(ENTRY.with_suffix(".json").read_bytes())["actions"]
         self.assertEqual([a["id"] for a in actions],
-                         ["attach", "recover-attach", "build", "command", "land", "status", "recover", "cancel"])
+                         ["attach", "recover-attach", "build", "series", "command", "land", "status", "recover", "cancel"])
         self.assertEqual(actions[1]["fields"], [])
         self.assertTrue(all(0 < len(a["description"]) <= 240 for a in actions))
         request = dict(version=1, registry=str(HERE), generation="a"*32, provider="whitewh.teams",

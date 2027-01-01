@@ -17,6 +17,7 @@ try:
     import control
     import integration
     import runner
+    import series
     import tools
     from runner import ReviewError, _digest, _require, source
     from scripts.extensions.provider_lab import session_desktop
@@ -465,7 +466,7 @@ def _unused(host, action, ticket):
 
 def unapplied(host, action, proposal):
     """Positive evidence only. A failed lookup or a changed gate proves nothing."""
-    if action not in ("attach", "build", "command", "land"):
+    if action not in ("attach", "build", "series", "command", "land"):
         return False
     try:
         if host.db.in_transaction:
@@ -484,6 +485,9 @@ def unapplied(host, action, proposal):
                 return len(decisions) < 100 and not any(
                     d["action"] == "notify" and d["request"] == request for d in decisions)
             scope = proposal["scope"]
+            if action == "series":
+                # A series always begins by spending this exact ticket.
+                action, scope = "build", scope["first"]
             proof = scope["build"] if action == "land" else scope
             gate, _ = _pending(host)
             return (gate["kind"] == action and gate["task"] == proof["task"]
@@ -525,7 +529,8 @@ def _installed_review(args, host, *, desktop):
                 return _desktop_attachment(host, program, pin, binding, action)
             return dict(pin, action=action), dict(binding=binding), lambda: _attach(host, binding)
         gate, _ = _pending(host)
-        control.require(gate["kind"] == action, "different_gate")
+        stage = "build" if action == "series" else action
+        control.require(gate["kind"] == stage, "different_gate")
         with attention.snapshot(host.state_dir / "checkpoint") as db:
             control.require(source.checked_team(db, program).get("local_tools") == binding,
                             "attach_to_this_team_first")
@@ -539,7 +544,7 @@ def _installed_review(args, host, *, desktop):
         source.validate_ticket(ticket)
         if desktop:
             # Never offer to run a reserved attempt again after a lost reply.
-            control.require(_unused(host, action, ticket), "already_reserved")
+            control.require(_unused(host, stage, ticket), "already_reserved")
     control.require(args.repo, "missing_head")
     for path in (args.repo, args.recipe, args.policy):
         if path is not None:
@@ -552,6 +557,9 @@ def _installed_review(args, host, *, desktop):
     control.require(head and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", head), "missing_head")
     summary = dict(pin, action=action, task=gate["task"], attempt=gate["ordinal"],
                    repository=str(args.repo), commit=head)
+    if action == "series":
+        control.require(desktop and args.recipe and not args.policy and not args.branch, "need_recipe")
+        return series.prepare(host, args, summary, ticket, binding)
     if action == "build":
         control.require(args.recipe and not args.policy and not args.branch, "need_recipe")
         job = runner.Job(ticket, args.repo, head, args.recipe, full=True, fresh=True, recheck=args.recheck)

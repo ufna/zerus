@@ -1,13 +1,15 @@
-"""Two private desktop installations. The Rust test owns all tool dialogs.
+"""Three private desktop installations. The Rust test owns all tool dialogs.
 
 Run the ignored desktop test installed_companion_round_trip. The worker
 and Git operations are real. No owner, model or live provider is contacted.
 """
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 from unittest.mock import patch
 
 
@@ -17,6 +19,7 @@ sys.path.insert(0, str(MODULE))
 import export_kit
 import integration
 import test_installed_tools as installed
+import test_new_team
 
 
 def kit(root):
@@ -54,13 +57,74 @@ def exercise(manifest, key):
         team.assertEqual(run("attach", values={})["status"], "done")
         team.assertEqual(send("receipt")["operation"], "attach")
 
+    def exercise_series():
+        run_attach = run("attach", values={})
+        team.assertEqual(run_attach["status"], "done", run_attach)
+        team.click("approve")
+        team.run_until("build")
+        team.click("phases")
+        team.click("select", "2")
+        team.click("approve")
+        for _ in range(24):
+            if team.tick()["idle"]:
+                break
+        else:
+            team.fail("Parallel task did not finish Work and Review")
+        values = dict(repo=True, head="", recipe=True, pairs="1:1 2:1")
+        paths = [team.repo, team.fixture.recipe]
+        team.assertEqual(run("series", values=values, paths=paths, accept=False)["status"], "cancelled")
+        team.assertEqual(send("receipt")["operation"], "attach")
+
+        # Keep the actual desktop scheduler ticking while Rust waits on the
+        # reviewed kit process. Neither the kit nor its children own sessions.
+        stop = threading.Event()
+
+        def advance():
+            for _ in range(160):
+                if stop.wait(0.25):
+                    return
+                try:
+                    team.tick()
+                except (installed.manager.Failure, BlockingIOError):
+                    continue
+            team.click("pause")
+            team.fail("No series outcome")
+
+        with ThreadPoolExecutor(1) as pool:
+            ticks = pool.submit(advance)
+            try:
+                result = run("series", values=values, paths=paths)
+            finally:
+                stop.set()
+            ticks.result(timeout=10)
+        team.assertEqual(result["status"], "done", result)
+        team.assertIn("2 of 2 passed", result["message"])
+        for task in ("1", "2"):
+            status = run("status", values=dict(stage="build", task=task, attempt="1"))
+            team.assertIn("pass", status["message"])
+        team.assertEqual(send("receipt")["operation"], "series")
+
     try:
-        team.setUp()
+        if key == "qa-series":
+            tasks = [test_new_team.task("Build app", pipeline="release"),
+                     test_new_team.task("Check app", owner=3, pipeline="release")]
+            plan = dict(test_new_team.plan(), members=["Lead", "Writer", "Editor", "Reviewer"],
+                        phases=[dict(name="Release", barrier=True, tasks=tasks[:1]),
+                                dict(name="Checks", barrier=False, tasks=tasks[1:])])
+            with tempfile.TemporaryDirectory() as work:
+                source = Path(work) / "provider.py"
+                source.write_bytes(installed.configure.render(4, plan=plan))
+                with patch.object(installed.control, "BASE", source):
+                    team.setUp()
+        else:
+            team.setUp()
         team.tick()
         panel = send("connect", paths=[manifest])
         team.assertEqual(panel["status"], "connected")
         with patch.object(team, "tool", attach):
-            if key == "qa-check":
+            if key == "qa-series":
+                exercise_series()
+            elif key == "qa-check":
                 _, repo, _, head, _, policy = team.command_inputs()
                 result = run("command", paths=[repo, policy], values=dict(repo=True, head=head, policy=True))
                 team.assertEqual(result["status"], "done", result)
@@ -96,5 +160,5 @@ def exercise(manifest, key):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         manifest = kit(Path(directory))
-        for key in ("qa-build", "qa-check"):
+        for key in ("qa-build", "qa-check", "qa-series"):
             exercise(manifest, key)
