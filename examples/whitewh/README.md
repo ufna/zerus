@@ -12,12 +12,12 @@ or writes the built-in Tasks or Teams stores.
 1. [Choose a template](new-team.md) or open a Lead's JSON. Review the
    tasks and choose whether to include short review notes. Save the program.
 2. [Install the team](#choose-a-project-and-sessions) in Zerus on Linux or
-   macOS. Check the accounts, folders and limits. Open the plan, approve
-   the first phase and follow **Needs attention** for decisions.
+   macOS. Check the accounts, folders and limits. Open the plan.
 3. For measured builds, command checks or a local branch update on Linux,
    [attach the matching kit](console.md#use-tools-with-an-installed-team)
    to this installation before approving that phase. Keep the default
    package ID for this path. The desktop continues to schedule the team.
+4. Approve the first phase and follow **Needs attention** for decisions.
 
 Already running a source team through the [Linux launcher](launcher.md)?
 Keep that team and use its [connected console](console.md#connect) in
@@ -160,14 +160,12 @@ you set an estimate, name an output lock and override stage slots.
 **Preview workflow** lets you simulate passes, failures and blocks without
 sending a message or changing the task.
 
-If **Before approval** names an operator requirement, open the indicated
-draft and use **Change pipeline**. Select `desktop` for a manual build
-decision. A stage named **Build**, **Command** or **Land** needs trusted evidence from
-the [private Linux operator](control.md). Run the entire plan there if
-you need those checks. This applies to custom pipelines and Free intake
-too. Installing the same file a second time cannot finish a pending check
-in the first installation. For a team already waiting there, keep it
-paused and reconcile its existing work before approving any new attempts.
+If **Before approval** names a **Build**, **Command** or **Land** stage,
+[attach the matching Linux kit](console.md#use-tools-with-an-installed-team)
+to the default installation. For a manual build decision, open the
+draft and use **Change pipeline → desktop**. This applies to custom
+pipelines and Free intake too. Check a [pending result](console.md#recover-a-tool-result)
+in its original installation.
 
 Return to the plan and choose **Approve and run phase 1**. Workers A and B
 can work concurrently. Each report waits for the reviewer before the
@@ -346,15 +344,18 @@ adds the result ticket and submission instructions to each message.
 ## Choose the build gate before approval
 
 A gate waits for outstanding assignments to drain and pauses the whole
-team. **Desktop users should choose `desktop`** for a build. Run and
+team. For a manual build decision, choose `desktop`. Run and
 inspect the build separately. In **Workflow → Waiting for you** record the
 pass or failure and a lowercase SHA-256 digest of the evidence. The decision
 is marked `owner`. A `decide` stage asks for a verdict without a digest.
 
-Use `release` only with a [trusted source operator](../../docs/provider-sessions.md#display-and-trusted-input).
-A `build` stage has no manual bypass. The operator waits for
-`host.step()` to return `status="build"`, checks `build_task` and
-`build_attempt`, and independently verifies the build for that exact
+For a measured `release` in the desktop, follow the
+[installed tool guide](console.md#use-tools-with-an-installed-team).
+A `build` stage has no manual bypass.
+
+If you implement a [separate trusted operator](../../docs/provider-sessions.md#display-and-trusted-input),
+wait for `host.step()` to return `status="build"`, check `build_task` and
+`build_attempt`, and independently verify the build for that exact
 candidate and ticket. Keep the evidence, including the candidate identity,
 outside the provider. Persist a fresh 32-character lowercase hexadecimal
 request and the exact payload before notifying the operator.

@@ -8,7 +8,9 @@ the committed source with the operator's approved recipe. Lead decides
 whether to proceed. Land needs a receipt for the exact local fast-forward.
 The existing `release` pipeline still ends at Lead.
 
-Use the [Linux source operator](control.md) from this kit. Keep one
+For an installed team, [attach the Linux kit](console.md#use-tools-with-an-installed-team)
+before approving the phase. Use its `build` and `land` commands.
+The low-level examples below use the [private operator](control.md). Keep one
 installation and one version for the whole attempt. Finish every queued
 update and deliver its receipt before changing the installation. Keep
 the primary checkout and all agent folders separate from operator data.

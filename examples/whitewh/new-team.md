@@ -43,8 +43,8 @@ The module accepts one UTF-8 JSON document up to 64 KiB. It refuses
 duplicate keys, invalid dependencies, first-pass costs above the
 installation limit or a different number of slots. The desktop limit
 is 128. For a [larger plan](quota.md), save the JSON and open it in
-the Linux launcher. A plan with a Build or
-Land stage needs the [Linux source operator](control.md). For manual
+the Linux launcher. For Build, Command or Land on the default desktop ID,
+[attach the Linux kit](console.md#use-tools-with-an-installed-team) before approval. For manual
 build review use the `desktop` pipeline.
 
 The empty program uses 256-byte messages. Use up to 108 UTF-8 bytes
@@ -172,7 +172,7 @@ requires a separate choice on the task. Reserve one extra send for the reply.
 The choice applies to the downloaded **whitewh-team-findings.py** for a
 new installation. It changes the SHA-256 and enables longer messages.
 Use compatible versions of Zerus on every computer. A `release` task
-still requires the Linux source operator. The JSON file and requests to
+still requires the trusted Linux tools. The JSON file and requests to
 a Lead contain only plan data and your planning instructions. Clear the
 checkbox to use numeric results only. Your choice survives going back,
 editing the plan or opening a new proposal in the same wizard.
@@ -199,8 +199,8 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    program. A changed assignment requires a fresh review. Keep the plan and
    generated Python program together. Do not mix a new plan with an older
    team's history or use a plan as an update to an existing installation.
-3. If any task uses `release`, run the whole plan with the private Linux
-   [source operator](control.md). Keep the file in a private directory
+3. If any task uses `release`, [attach the matching Linux kit](console.md#use-tools-with-an-installed-team)
+   to the default installation before phase approval. Keep the file in a private directory
    with file mode 0600. The CLI writes that mode by default. The measured
    Build must belong to that same installation. For a manual build decision in the [desktop](README.md),
    change each such task to `desktop` before generating the program.
