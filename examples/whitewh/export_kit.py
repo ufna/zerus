@@ -34,6 +34,8 @@ FILES = [
         "test_new_team.py", "test_plan_lineage.py", "test_new_program.py", "test_brief.py",
         "checks.css", "checks.js", "measurements.py", "test_measurements.py",
         "workspace.py", "workspace.md", "test_stream.py", "test_workspace.py",
+        "stream_service.py", "stream-service.md", "test_stream_service.py",
+        "free-build.md", "test_free_build.py",
         "test_designer.py", "test_source_archive.py", "test_whitewh.py",
         "compatibility.md", "configure.py", "import_fork.py", "test_import_fork.py",
         "roster.md", "test_roster.py", "test_operations.py",

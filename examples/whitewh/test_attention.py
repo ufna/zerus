@@ -53,6 +53,22 @@ class Queue(unittest.TestCase):
     def kinds(self):
         return {r["kind"]: r for r in attention.report(self.inputs)["rows"]}
 
+    def test_free_build_failure_points_to_the_build_review_instead_of_an_ordinary_retry(self):
+        self.click("phases")
+        self.click("mode")
+        self.click("home")
+        self.click("approve")
+        self.click("append", "Check calculations")
+        self.team.state("open")
+        self.click("workflow")
+        self.click("builds")
+        self.team.owner.votes["work-2-1"] = 2
+        self.click("build-close", location=dict(test_whitewh.PAGE, sourceOperator=1))
+        self.assertEqual(self.team.state("blocked")["held"], [2])
+        rows = self.kinds()
+        self.assertNotIn("held", rows)
+        self.assertEqual(rows["phase_build"]["task"], 2)
+
     def two_phases(self):
         self.click("add", PRIVATE)
         self.click("add", "[1] First follow-up")

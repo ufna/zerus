@@ -135,7 +135,7 @@ def _cleared(host, ticket):
                  "need_accepted_attempt")
         source.check_commit(source.commit_requirement(host, current), verified)
         runs = _release_runs(db, key, current)
-        pipeline = team["catalog"][current["pipeline"]]
+        pipeline = source.pipeline_stages(team, current)
         if "land" in pipeline:
             gate = team["gate"]
             _require(pipeline == ["review", "test", "build", "lead", "land"] and

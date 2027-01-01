@@ -80,7 +80,14 @@ For example, save this as `team.json` in a private folder.
 }
 ```
 
-This format creates a Standard plan. Use the fields shown, once each,
+This format defaults to a Standard plan. For a Free draft choose
+**Support queue**, or select **Keep the last phase open** in any template.
+The optional top-level field `"intake":"free"` applies to the last phase,
+even if you add or remove a phase. Review its name and assignment before
+releasing it. The draft grants no intake key or automatic approval.
+Earlier kits reject this field. Omit it for Standard plans.
+
+Use the fields shown, once each,
 in one UTF-8 JSON file up to 65,536
 bytes. Use printable, trimmed strings. Numeric fields are integers. The
 first slot is the Lead. The last slot reviews. Names are labels only.
@@ -175,7 +182,10 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    for independent teams and keep the desktop key with each saved plan.
 4. Open **Plan**. Review the actual workers and check routes. Initializing
    the program creates editable drafts with no session requests. Release a
-   single phase with **Approve and run** or review the initial plan together.
+   single phase with **Approve and run** or review the initial Standard plan
+   together. With Free intake, review phases separately and choose
+   **Approve and open** on the last one. You can [request a measured build](free-build.md)
+   when the queue drains.
    The original seed applies only when creating the checkpoint. Later edits
    persist.
 

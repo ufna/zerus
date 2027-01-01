@@ -21,9 +21,11 @@ import tempfile
 
 if __package__:
     from .configure import recognized, checkpoint_team
+    from .whitewh import FREE_BUILD, pipeline_stages
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from configure import recognized, checkpoint_team
+    from whitewh import FREE_BUILD, pipeline_stages
     sys.path.pop(0)
 
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -277,8 +279,10 @@ def _inspect(host, ticket, *, measured, allow_landing):
                  and current["id"] == f"{current['kind']}-{n}-{ordinal}"
                  and task["state"] == "gate" and task["ordinal"] == ordinal and task["run"] == current["id"],
                  "changed_gate")
-        landing = "land" in team["catalog"][task["pipeline"]]
+        landing = "land" in pipeline_stages(team, task)
         _require(not landing or measured, "need_full_committed_run")
+        phase_build = task["pipeline"] == FREE_BUILD
+        _require(not phase_build or measured, "need_fresh_phase_build")
     result = dict(installation=install[0]["generation"], project=install[0]["project"],
                   generation=host.generation, program=active["digest"], ticket=ticket,
                   task=n, attempt=ordinal, taskSha256=_sha(canonical(task)))
@@ -286,6 +290,8 @@ def _inspect(host, ticket, *, measured, allow_landing):
         result["reviewCommit"] = commit
     if landing:
         result["requiresLanding"] = True
+    if phase_build:
+        result["requiresFreshBuild"] = True
     return result
 
 

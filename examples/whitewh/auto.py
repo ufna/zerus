@@ -70,7 +70,9 @@ def attempt(host, args):
             require(row, "missing_task")
             task = json.loads(row[0])
             team = runner.source.checked_team(db, program)
-        stages = team["catalog"][task["pipeline"]]
+        stages = whitewh.pipeline_stages(team, task)
+        if task["pipeline"] == whitewh.FREE_BUILD:
+            require(not args.prior, "phase_build_has_no_writer")
         require(task["n"] == args.task and task["ordinal"] == args.attempt
                 and task["state"] in ("queued", "running", "starting", "gate")
                 and team["phases"][task["phase"] - 1]["released"]
@@ -190,6 +192,7 @@ def review(args):
                  recipeSha256=sha, recipeFile=file_id, platformSha256=runner._digest(platform),
                  pool=args.pool, resource=resources, buildFile=str(ticket_file))
     if args.path and recipe.get("cacheWorkingFiles"):
+        require(target["task"]["pipeline"] != whitewh.FREE_BUILD, "need_fresh_phase_build")
         scope["cacheWorkingFiles"] = True
         scope["buildCacheSeconds"] = recipe["buildCacheSeconds"]
     if args.prior:

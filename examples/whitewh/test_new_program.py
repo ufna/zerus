@@ -47,6 +47,8 @@ class Download(unittest.TestCase):
                 plan["phases"][0]["tasks"][-1]["details"] = 'Read "$&" / ' + "Ж" * 223
             elif count % 3 == 2:
                 plan["phases"][0]["tasks"][0]["text"] = "界" * 96
+            if count % 2:
+                plan["intake"] = "free"
             plans.append(plan)
             default = configure.render(count, plan=plan)
             notes = configure.render(count, plan=plan, findings=True)

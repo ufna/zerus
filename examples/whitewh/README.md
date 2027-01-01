@@ -218,6 +218,12 @@ To see decisions across several private source installations, use the
 
 ## Keep a phase open
 
+Start from the **Support queue** template in [New team](new-team.md) or
+set the last draft phase to Free in a running team. A [background operator](stream-service.md)
+can keep the queue running after you close the terminal. Use
+[Tests and builds](free-build.md) to request a fresh measurement on an idle
+queue. Choose whether a pass should close intake.
+
 In **Phases** select the last draft and choose **Use Free mode**. Go back
 to the plan and choose **Approve and open**. You can start with an empty
 queue. **Add and approve** shows the worker and default pipeline. Each

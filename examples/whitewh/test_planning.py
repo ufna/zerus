@@ -62,6 +62,14 @@ try {
             self.assertIn("Только планируйте" if lang == "ru" else "Plan only", prompt)
             self.assertIn("файлы предыдущих этапов" if lang == "ru" else "earlier outputs", prompt)
 
+    def test_lead_brief_carries_the_free_draft_mode_but_no_assignments(self):
+        fixed = test_new_team.plan()
+        for lang in ("en", "ru"):
+            initial = self.generate(dict(fixed, intake="free"), "", lang=lang)["prompt"]
+            self.assertIn('"intake":"free"', initial)
+            self.assertNotIn("Explain café settings", initial)
+            self.assertNotIn('"intake":"free"', self.generate(fixed, "", lang=lang)["prompt"])
+
     def test_complete_revisions_preserve_the_supplied_json_and_require_feedback(self):
         plan = test_new_team.plan()
         plan["phases"][0]["tasks"][1]["details"] = "Ж" * 240

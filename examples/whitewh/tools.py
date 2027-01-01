@@ -153,7 +153,7 @@ def _gate_pin(root, ticket, task, attempt, generation, revision):
                          and (task is None or (n, ordinal) == (task, attempt)), "stale_gate")
                 row = store.execute("SELECT data FROM task WHERE number=?", (n,)).fetchone()
                 item = json.loads(row[0], object_pairs_hook=runner._unique)
-                index, stages = item["index"], team["catalog"][item["pipeline"]]
+                index, stages = item["index"], source.pipeline_stages(team, item)
                 _require(type(item["n"]) is int and item["n"] == n and type(index) is int
                          and 1 <= index <= len(stages) and stages[index - 1] == "build", "changed_gate")
                 _require(not runner._row(db, pin["ticket"]) and not source._row(db, pin["ticket"]),

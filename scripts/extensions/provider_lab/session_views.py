@@ -139,6 +139,10 @@ def _project_groups(host, report, *, notices=False):
 class SessionViews:
     """Closed registry. A reinstallation must be bound by the supervisor again."""
 
+    # A standalone client may adapt its own page events. The registry still
+    # resolves the installation, selection and one-use tickets on every call.
+    display_type = _Display
+
     def __init__(self, hosts):
         self.registry = {}
         self._installed = False
@@ -233,7 +237,7 @@ class SessionViews:
                     projection = self._projection(host, name, generation)
                     return projection[1].get(selection) if projection is not None else None
 
-                return views.Views(_Display(host), project, [name], resolve_member=resolve_member).request(req)
+                return views.Views(self.display_type(host), project, [name], resolve_member=resolve_member).request(req)
 
     @staticmethod
     @contextmanager
