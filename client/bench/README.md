@@ -137,6 +137,12 @@ and verifies the final order. `result.apply` sums synchronous appends
 after the initial page. `result.elapsed` also includes the reveal,
 frame waits, hit tests and final selection check. Both are in milliseconds.
 
+Add `VITE_BENCH_DELAY_PLACEMENT=1` to that build to hold the first
+session's project assignment until the last catalog notice. The default
+project comes first so the unranked session stays outside the launch
+neighbours. Use the same flag on both versions. See the
+[task chooser comparison](../../docs/benchmarks/2027-01-01-task-placements.md).
+
 Use the same entry point and set `VITE_BENCH_PAGES=2000`, `10000`, `50000` or
 `100000` on the **build** command. This replaces the filter sequence with
 1,000-row upsert batches across 500 projects. Set `VITE_BENCH_PAGE_PROJECTS`

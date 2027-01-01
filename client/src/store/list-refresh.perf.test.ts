@@ -1,9 +1,10 @@
-import { batch, createMemo, createRoot } from "solid-js";
+import { batch, createMemo, createRoot, createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { emptyBatch, type Batch } from "../types";
 import { filterCounts, groupMembers, membersByGroup, mergeRankedPage, rerankOne, hasParents, listParts, listRows, pickerCounts, projectChoices, rowsAllOpen, shownSummary, summarize, type Row } from "../ui/sessions/model";
 import { applyBatch, catalog, computerFresh, orderedRows } from "./catalog";
-import { applyGrouping, createMembershipReader, defaultProject, groups } from "./organization";
+import { applyGrouping, bindArchivedGroups, createMembershipReader, defaultProject, groups } from "./organization";
+import { archive } from "./archive";
 import { projectListFixture } from "./projectListFixture";
 import { counts, setAccountFilter, setCompactRows, setMachineFilter, setProjectFilter, setSelectedKey, setStateFilter } from "./ui";
 import { accountBinding } from "../ui/sessions/scope-filters";
@@ -132,6 +133,9 @@ it("keeps late assignments, ties and mixed moves equal to the full stable sort",
   const { initial, row } = projectListFixture(12, 2);
   const grouping = { ...initial.grouping, default_project: "p0" };
   apply({ ...initial, grouping, replaces: [{ computer: "", rows: [row(0), row(2)] }], groups: [initial.groups[2]] });
+  setSelectedKey("\nrun:2");
+  const original = projectSessions();
+  expect(original.map(s => s.key)).toEqual(["\nrun:0", "\nrun:2"]);
   const check = () => {
     const full = groupMembers(catalog.order, catalog.rows, groups, defaultProject());
     const keys = (m: typeof full) => Array.from(m, ([id, rows]) => [id, rows.map(s => s.key)]);
@@ -139,13 +143,17 @@ it("keeps late assignments, ties and mixed moves equal to the full stable sort",
   };
   apply({ upserts: [row(0, true), row(1)], groups: [initial.groups[0], initial.groups[1]] });
   check();
+  expect(projectSessions()).toBe(original);
   apply({ upserts: [row(3)], groups: [{ ...initial.groups[0], rank: initial.groups[2].rank }, initial.groups[3]] });
   check();
+  expect(projectSessions()).toBe(original);
   apply({ upserts: [row(4)], groups: [{ ...initial.groups[0], group: "p1" }, initial.groups[4]] });
   check();
+  expect(projectSessions().map(s => s.key)).toEqual(["\nrun:2", "\nrun:4"]);
   apply({ upserts: [row(5)], groups: [{ ...initial.groups[1], rank: 6000 },
     { ...initial.groups[2], rank: 7000 }, initial.groups[5]] });
   check();
+  setSelectedKey(undefined);
 });
 
 it("keeps the page order in parts until a command requests the whole list", () => {
@@ -230,6 +238,44 @@ it("keeps live header counts across block boundaries, project moves, disconnects
   expect(shownSummary()).toEqual({ shown: 1, attention: 0, working: 0 });
   expect(projectChoices().map(p => p.count)).toEqual([0, 1]);
   setProjectFilter([]);
+});
+
+it("keeps earlier task targets while a placement is pending and follows archive changes", () => {
+  apply({ replaces: [{ computer: "", rows: [] }] });
+  const { initial, row } = projectListFixture(10, 2);
+  const key = "\nrun:2";
+  const first = new Map([[key, { group: "p0" }]]);
+  const lookup = vi.spyOn(first, "get");
+  const [page, changePage] = createSignal(first);
+  bindArchivedGroups(page);
+  try {
+    apply({ ...initial, replaces: [{ computer: "", rows: [row(0), row(1), row(2)] }], groups: initial.groups.slice(0, 2) });
+    setSelectedKey("\nrun:0");
+    const targets = projectSessions();
+    expect(targets.map(s => s.key)).toEqual(["\nrun:0", key]);
+    lookup.mockClear();
+    for (const i of [3, 5, 7]) apply({ upserts: [row(i)], groups: [initial.groups[i]] });
+    expect(lookup).not.toHaveBeenCalledWith(key);
+    expect(projectSessions()).toBe(targets);
+
+    // Neither a page on its own nor one arriving in the same batch as
+    // another append may drop the archive subscription.
+    changePage(new Map());
+    expect(projectSessions().map(s => s.key)).toEqual(["\nrun:0"]);
+    batch(() => {
+      changePage(new Map([[key, { group: "p0" }]]));
+      apply({ upserts: [row(4)], groups: [initial.groups[4]] });
+    });
+    expect(projectSessions().map(s => s.key)).toEqual(["\nrun:0", key, "\nrun:4"]);
+    apply({ groups: [{ ...initial.groups[2], group: "p1" }] });
+    expect(projectSessions().map(s => s.key)).toEqual(["\nrun:0", "\nrun:4"]);
+    setSelectedKey("\nrun:1");
+    expect(projectSessions().map(s => s.key)).toEqual([1, 2, 3, 5, 7].map(i => "\nrun:" + i));
+  } finally {
+    bindArchivedGroups(archive.byKey);
+    setSelectedKey(undefined);
+    apply({ replaces: [{ computer: "", rows: [] }] });
+  }
 });
 
 it("keeps task targets and reactive rows through same-project selection and assignment replays", () => {

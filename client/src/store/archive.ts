@@ -440,7 +440,7 @@ export function createArchive(deps: ArchiveDeps) {
     for (const id in all) list.push(...all[id].rows);
     return list.sort(newestFirst);
   });
-  const byKey = createMemo(() => new Map(rows().map((s) => [s.key, s])));
+  const byKey = createMemo<ReadonlyMap<string, ArchivedSession>>(() => new Map(rows().map((s) => [s.key, s])));
   const status = createMemo(() => { const [from, until] = bounds(); return statusOf(pages(), hosts(), from < until); });
 
   return {
@@ -448,6 +448,7 @@ export function createArchive(deps: ArchiveDeps) {
     applyGroups,
     /** Every loaded archived row, newest first. */
     rows,
+    byKey,
     /** A loaded archived row by key. */
     row: (key: string): ArchivedSession | undefined => byKey().get(key),
     range,
@@ -531,4 +532,4 @@ export function bindRetainedRows(lookup: (key: string) => Session | undefined) {
 bindSelectedRows((key) => archive.row(key) ?? retained(key));
 bindActionRows(archive.row);
 
-bindArchivedGroups((key) => archive.row(key)?.group);
+bindArchivedGroups(archive.byKey);
