@@ -581,7 +581,8 @@ class Installed(unittest.TestCase):
                 self.assertEqual(settled["status"], "done")
         exhausted = companion("attest", fields)
         self.assertEqual(exhausted["status"], "refused")
-        self.assertIn("four attempts", exhausted["message"])
+        self.assertIn("4 attempts", exhausted["message"])
+        self.assertEqual(settled["message"], exhausted["message"])
 
     def test_existing_kimi_keeps_the_native_conversation_on_remote_approval(self):
         ready = self.add()

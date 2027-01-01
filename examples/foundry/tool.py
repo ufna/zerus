@@ -11,6 +11,8 @@ import sys
 
 
 HERE = Path(__file__).resolve().parent
+MAX_ATTEMPTS = 4
+EXHAUSTED = f"All {MAX_ATTEMPTS} attempts were refused. Inspect the operator journal."
 sys.path.insert(0, str(HERE))
 try:
     from provider_lab import channel, desktop, session_desktop, session_update
@@ -125,7 +127,7 @@ def _matches(record, note):
 def _attempt(host, plan, approval, digest):
     # Only a final refusal for the same approval, value and build ticket
     # makes another attempt available. Every attempt gets a separate review.
-    for number in range(1, 5):
+    for number in range(1, MAX_ATTEMPTS + 1):
         record = dict(activation=host.generation, ticket=plan["ticket"], evidence=digest,
                       approval=approval, attempt=number)
         pin = _pin(record)
@@ -168,7 +170,7 @@ def _recover(host, request):
         record = _saved(host, note["request"])
         if (not record or record["ticket"] != plan.get("ticket") or plan["completed"] != 15
                 or not desktop._hex(record["ticket"]) or not desktop._hex(record["evidence"], 64)
-                or not desktop._hex(record["approval"], 64) or record["attempt"] not in range(1, 5)
+                or not desktop._hex(record["approval"], 64) or record["attempt"] not in range(1, MAX_ATTEMPTS + 1)
                 or not _matches(record, note)):
             raise ValueError()
         committed = plan["status"] == "active" and plan.get("evidence") == record["evidence"] \
@@ -197,6 +199,8 @@ def _recover(host, request):
     if status == "applied" and committed:
         return dict(status="done", message="The original confirmation was recorded. The batch can continue.")
     if status == "refused" and not committed:
+        if record["attempt"] == MAX_ATTEMPTS:
+            return dict(status="done", message=EXHAUSTED)
         return dict(status="done", message="The original confirmation was not applied. Review the build again.")
     return _unknown()
 
@@ -236,8 +240,8 @@ def handle(request):
         with host._lock():
             pin, record = _attempt(host, plan, approval, digest)
         if record is None:
-            return dict(status="refused", message="All four attempts were refused. Inspect the operator journal.")
-        rows.append(dict(label="Confirmation attempt", value=f"{record['attempt']} of 4"))
+            return dict(status="refused", message=EXHAUSTED)
+        rows.append(dict(label="Confirmation attempt", value=f"{record['attempt']} of {MAX_ATTEMPTS}"))
         notification = pin[:32]
         if request["expect"] is None:
             reply = dict(status="review", scopeSha256=pin, review=rows)
@@ -264,6 +268,8 @@ def handle(request):
                     pass  # An unavailable proof leaves delivery uncertain.
         if outcome == "applied":
             return dict(status="done", message="Foundry recorded the verified build and resumed the batch.")
+        if outcome == "refused" and record["attempt"] == MAX_ATTEMPTS:
+            return dict(status="refused", message=EXHAUSTED)
         if outcome in ("refused", "stale"):
             return dict(status="refused", message="Foundry declined this verification. Check batch status.")
         return _unknown()
