@@ -105,6 +105,21 @@ class Follow(unittest.TestCase):
                 self.plan("--base", self.build.head, "--path", path)
         self.assertFalse(self.cli.messages)
 
+    def test_units_require_committed_inputs_before_dispatch(self):
+        self.build.spec["build"].update(argv=["/usr/bin/cc"], units=dict(
+            sources=["sum.c", "missing.c"], headers=[], cacheSeconds=60))
+        self.build.save()
+        calls = self.cli.calls.copy()
+        with patch.object(runner.sandbox, "toolchain", return_value={"missing": []}), patch.object(
+                auto, "watch", side_effect=AssertionError):
+            with self.assertRaisesRegex(control.Refused, "local_committed_units_only"):
+                self.plan("--base", self.build.fixture.head, "--path", "src/input.txt")
+            with self.assertRaisesRegex(runner.ReviewError, "invalid_unit_entry"):
+                self.follow("f" * 64, "--full")
+        self.assertEqual(self.cli.calls, calls)
+        self.assertFalse(self.cli.messages)
+        self.assertFalse(self.saved.exists())
+
     def test_existing_recovery_file_refuses_before_work(self):
         pin = self.plan("--full")
         self.saved.write_text("kept")

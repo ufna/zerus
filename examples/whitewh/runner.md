@@ -219,14 +219,82 @@ check once immediately before reservation, after any wait. Raise to refuse.
 
 ## Reuse across worktrees
 
-The recipe above keeps both caches off. Enable at most one mode for
+The recipe above keeps all caches off. Enable at most one mode for
 deterministic work. Full runs always rebuild and run every suite.
 
 | Recipe fields | What an affected run can reuse | What runs on a hit |
 |---|---|---|
-| `cacheSeconds: 0` with no `buildCacheSeconds` | Nothing | Build and selected suites |
+| `cacheSeconds: 0` with no other cache | Nothing | Build and selected suites |
+| `cacheSeconds: 0`, `build.units.cacheSeconds: 900` | Objects for individual unchanged C files | Compile changed units, link and run selected suites |
 | `cacheSeconds: 0`, `buildCacheSeconds: 1800` | The single pinned artifact | Every selected suite |
 | `cacheSeconds: 1800` with no `buildCacheSeconds` | A passing verdict for the same ordered steps | No project command |
+
+### Reuse C objects across commits
+
+On Linux, use the [prerequisite check](tools.md) to check a local recipe
+without running it. For a small C project built from committed sources,
+use this shape for the recipe's `build` step. Replace the digest with the
+verified SHA-256 of a trusted clean link for the selected revision.
+Keep the top-level `cacheSeconds` at zero and omit `buildCacheSeconds`.
+
+```json
+{
+  "argv": ["/usr/bin/cc"],
+  "seconds": 30,
+  "memoryMiB": 512,
+  "output": "program",
+  "sha256": "<reviewed final binary digest>",
+  "units": {
+    "sources": ["src/main.c", "src/value.c"],
+    "headers": ["src/answer.h"],
+    "cacheSeconds": 900
+  }
+}
+```
+
+List 2–8 C sources in link order and up to 64 common headers, at most
+16 MiB together. Use relative ASCII paths. Components start with a
+letter, digit or underscore and may also contain dots and hyphens.
+Every compiler call sees the selected source and **all** listed headers
+in a private read-only tree. Only `/usr/bin/cc` or `/usr/bin/gcc` is
+supported. For the first source the fixed command uses
+`-I/src -c /src/src/main.c -o /tmp/unit0.o`. The linker sees a fresh
+tree containing just the numbered objects. One deadline covers all
+compilation and linking. There are no extra flags. Working files, assets
+and remote workers are ineligible. Keep using ordinary recipes for them.
+
+1. Review and approve a full or fresh build to seed the cache. Use
+   deterministic inputs and a trusted, stable system toolchain. The runner
+   checks direct tools and system directory identities. It cannot detect
+   every change to a nested system header or compiler component. Clear
+   cached data after changing the system SDK.
+2. For a new ticket, plan an affected build in a linked worktree of the
+   same repository. Check the revised commit, final digest, suite map and
+   `scope.objectReuse` in source order. A null entry requires compilation.
+   Each hit identifies the original ticket, time, evidence and object
+   digest. Change a single source and only its unit needs rebuilding.
+   Change a shared header and every unit rebuilds.
+3. Check `receipt.objects`, the final binary digest and each selected test.
+   A hit always requires a new link. The runner checks it against the
+   expected binary before launching any suite. Use `--fresh` to compare
+   against a complete rebuild. `--full` also forces a rebuild.
+
+The key binds the installation, project, generation, program, private
+store, common repository, runner, system tools, input names, modes and
+Git blob IDs. All parsed recipe fields except the expected final binary
+digest must match. A separate clone misses. Each approval still covers
+the complete source and exact recipe. No cache directory enters a build.
+The operator retains at most 16 objects of 2 MiB each in private SQLite.
+Only a passing, applied run compiled entirely from source can supply a
+future hit. A mixed run never refreshes that evidence.
+
+The lifetime is 1–86400 seconds. The runner checks it again at admission.
+An eviction during a build leaves its private copies and receipt valid.
+If the original notification is missing or unresolved, inspect that
+ticket first. Expiry alone cannot repair missing evidence. Use a fresh
+build on a new ticket or clear the operator cache. Never rerun an
+uncertain ticket. [Tests](test_object_cache.py) compare compiler calls,
+final outputs, expiry, corrupt entries and receipt checks after eviction.
 
 ### Share a built artifact
 

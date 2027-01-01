@@ -119,6 +119,12 @@ class WorkerLink(unittest.TestCase):
         self.path.symlink_to(target)
         self.assertEqual(self.exchange(code=2, startup=False), [])
 
+    def test_local_units_refused_before_worker_greeting(self):
+        self.fixture.unit_recipe()
+        self.configure()
+        self.assertEqual(self.exchange(code=2, startup=False), [])
+        self.assertEqual(self.fixture.current(), {"status": "missing"})
+
     def test_greeting_status_and_malformed_commands(self):
         self.assertEqual(self.exchange(), [])
         self.assertEqual(self.exchange(self.lookup), [{"status": "missing"}])

@@ -78,6 +78,11 @@ def _item(db, ticket):
     origin = scope.get("reuse") or scope.get("buildReuse")
     if origin:
         _bounded(db, origin["ticket"])
+    references = scope.get("objectReuse", [])
+    _check(type(references) is list and len(references) <= 8)
+    if references:
+        for ticket_id in {ref["ticket"] for ref in references if ref is not None}:
+            _bounded(db, ticket_id)
     result = runner._read_result(db, ticket)
     scope, receipt = result["scope"], result.get("receipt")
     generation, budgets = scope["generation"], scope["steps"]
@@ -93,6 +98,10 @@ def _item(db, ticket):
                                                 result["request"]]),
                 status=result["status"], verdict=None, mode=mode, measuredAt=None, resourceWaitMs=None)
     recorded, fallback = [], "unconfirmed"
+    if references:
+        item["objectCount"] = len(references)
+        if receipt and receipt.get("objects"):
+            item["reusedObjects"] = sum(ref is not None for ref in references)
     if receipt is not None:
         item.update(verdict=receipt["verdict"], measuredAt=_integer(receipt["measuredAt"], 1, 253402300799))
         timing = receipt.get("offload", receipt)

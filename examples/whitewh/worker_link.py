@@ -60,7 +60,7 @@ def _policy():
     folder = worker._folder(recipe.parent)
     recipe_stamp = workspace._stamp(worker._file(recipe, 32768))
     spec, sha, _ = runner._recipe(SimpleNamespace(recipe=recipe), root)
-    _require(sha == config["recipeSha256"] and not spec["cacheSeconds"] and not spec.get("buildCacheSeconds")
+    _require(sha == config["recipeSha256"] and worker._supports_recipe(spec)
              and workspace._stamp(worker._file(recipe, 32768)) == recipe_stamp
              and workspace._stamp(CONFIG.lstat()) == workspace._stamp(before), "changed_policy")
     hello = dict(version=1, workerSha256=identity, recipeSha256=sha, slots=pool["count"], wait=pool["wait"])

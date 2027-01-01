@@ -144,6 +144,18 @@ class Worker(unittest.TestCase):
         with self.assertRaisesRegex(ReviewError, "worker_cache_disabled"):
             worker.plan(self.job)
 
+    def unit_recipe(self):
+        self.recipe["build"].update(argv=["/usr/bin/cc"], units=dict(
+            sources=["main.c", "value.c"], headers=[], cacheSeconds=60))
+        self.save()
+
+    def test_local_units_refused_before_worker_admission(self):
+        self.unit_recipe()
+        with patch.object(worker.sandbox, "toolchain", side_effect=AssertionError), self.assertRaisesRegex(
+                ReviewError, "worker_cache_disabled"):
+            worker.run(self.job, "f" * 64)
+        self.assertEqual(self.current(), {"status": "missing"})
+
     def test_request_pins_one_worker_before_admission(self):
         other = self.job.root.parent / "other-worker"
         other.mkdir(mode=0o700)

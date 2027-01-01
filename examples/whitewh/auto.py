@@ -167,6 +167,9 @@ def review(args):
     admin = runner.workspace._checkout(job.repo)
     source, entries = runner.source.manifest(job.repo, job.head)
     runner.workspace._paths(entries)
+    if "units" in recipe["build"]:
+        require(not args.path, "local_committed_units_only")
+        runner.compile_units.identifiers(recipe["build"], entries)
     if args.path:
         candidates = selection._candidates(entries, selection._validate(args.path))
         # Fail before any dispatch if the policy allows a file with no test.
