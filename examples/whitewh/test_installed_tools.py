@@ -193,6 +193,22 @@ class InstalledTools(unittest.TestCase):
         self.assertEqual(saved["evidenceSha256"], first["evidenceSha256"])
         self.run_until("land")
 
+        # A missing replacement notification is not a new opportunity to
+        # send the original result, even if the first request was refused.
+        with manager.local_tool(self.registry, self.name, self.row["digest"]) as host:
+            with host._lock(), host.db:
+                ticket, request = host.db.execute("SELECT ticket, request FROM whitewh_runs").fetchone()
+                host.db.execute("DELETE FROM notifications WHERE request=?", (runner._notification(request, 1),))
+                broken = runner._read_result(host.db, ticket)
+            self.assertEqual(broken["status"], "unconfirmed")
+            self.assertTrue(broken["missingNotification"])
+            with patch.object(host, "notify", side_effect=AssertionError), self.assertRaisesRegex(
+                    runner.ReviewError, "changed_notification"):
+                runner.recover(host, ticket, reviewed=broken)
+        self.assertTrue(self.status("build")["scope"]["missingNotification"])
+        with self.assertRaisesRegex(control.Refused, "missing_notification"):
+            console.installed(args)
+
     def test_disabled_during_measurement_does_not_record_an_approval(self):
         _, inputs = self.publish()
         measure = runner._measure

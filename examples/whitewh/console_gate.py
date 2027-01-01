@@ -338,6 +338,9 @@ def _installed_receipt(args, host, pin, binding, program):
     if stage == "build" and "receipt" in saved:
         summary.update(notificationAttempt=saved.get("notificationAttempt", 1),
                        verdict=saved["receipt"]["verdict"], commit=saved["scope"]["source"]["head"])
+        if saved.get("missingNotification"):
+            summary["missingNotification"] = True
+            control.require(action == "status", "missing_notification")
     if stage == "land" and "scope" in saved:
         summary.update(branch=saved["scope"].get("branch"), head=saved["scope"].get("head"))
     if action == "cancel" and stage == "land" and state == "absent":
