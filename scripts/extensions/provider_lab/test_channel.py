@@ -68,9 +68,12 @@ class FramingTests(unittest.TestCase):
                     id="read", token="0" * 32)
         document = "x" * channel.MAX_BYTES
         request = dict(body, document=document)
+        # This test sends and receives on one thread. Keep each write below
+        # the 8192-byte macOS socket buffer and fail promptly if that changes.
+        self.child.settimeout(1)
         for invalid in (dict(body, value=document), dict(request, op="view"),
                         dict(request, surface="tab"), dict(request, document=document + "\x1b"),
-                        dict(request, id=document), dict(request, filename="name")):
+                        dict(request, id=document, document="x"), dict(request, filename="name")):
             channel._send(self.child, invalid, channel.COMMAND_BYTES)
             with self.assertRaises(channel.ProtocolError):
                 channel._receive(self.parent, command_limit=channel.display_limit)
