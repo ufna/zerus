@@ -1026,7 +1026,7 @@ class Operator(unittest.TestCase):
             inspect.assert_not_called()
             h.pump()
             h.pump()
-            inspect.assert_called_once_with(self.machine, ["inspect", origin["name"], "--summary"])
+            inspect.assert_called_once_with(self.machine, ["inspect", origin["name"], "--summary", "--work-count"])
             self.assertEqual(self.port(query), dict(bare, activity=dict(
                 state="needs_attention", since=now, sampled=now)))
             self.assertEqual(self.port(dict(op="receipt", request=send)), bare)
@@ -1081,6 +1081,36 @@ class Operator(unittest.TestCase):
             queries.append(dict(op="receipt", request=send, activity=1))
             self.assertEqual(self.port(queries[-1]), {"status": "confirmed"})
         return h, queries
+
+    def test_provisional_codex_does_not_read_an_unpinned_conversation_or_report_a_fault(self):
+        h, (query,) = self.watching()
+        row = h.db.execute("SELECT * FROM effects WHERE op='send'").fetchone()
+        origin = dict(json.loads(row["origin"]), conversation_id="")
+        with h.db:
+            h.db.execute("UPDATE effects SET origin=? WHERE seq=?", (host._bytes(origin), row["seq"]))
+        with patch.object(h, "_provider", return_value=dict(status="waiting", active=True)), \
+                patch.object(h, "_call") as inspect:
+            h.pump()
+            inspect.assert_not_called()
+            self.assertEqual(self.port(query), {"status": "confirmed"})
+
+    def test_activity_on_older_owner_keeps_identity_checks_and_never_guesses_idle(self):
+        h, _ = self.watching()
+        row = h.db.execute("SELECT * FROM effects WHERE op='send'").fetchone()
+        origin = json.loads(row["origin"])
+        snap = dict(origin, schema=1, process_state="running", runtime_state="live",
+                    activity="idle", agent="codex")
+        for extra, expected in (({}, None), ({"activity": "busy"}, "working"),
+                                ({"activity": "busy", "run_id": "changed"}, "unreadable")):
+            with patch.object(h, "_call", side_effect=[host._OwnerCliFailure(), dict(snap, **extra)]) as read:
+                self.assertEqual(h._activity(row), expected)
+                self.assertEqual([call.args[1] for call in read.call_args_list], [
+                    ["inspect", origin["name"], "--summary", "--work-count"],
+                    ["inspect", origin["name"], "--summary"]])
+        with patch.object(h, "_call", side_effect=TimeoutError()) as read:
+            with self.assertRaises(TimeoutError):
+                h._activity(row)
+            self.assertEqual(read.call_count, 1)
 
     def test_activity_timeout_does_not_replace_or_refresh_good_evidence(self):
         h, (query,) = self.watching()

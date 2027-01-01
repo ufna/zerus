@@ -190,6 +190,24 @@ pub(crate) struct WorkSample {
     watch: bool,
 }
 impl WorkSample {
+    /// An idle hint requires every candidate in this owner's current sample
+    /// to survive verification. The best-effort fleet display may omit rows.
+    pub(in crate::state) fn current_count(record: &Value) -> Option<usize> {
+        let root = u32::try_from(record["pid"].as_u64()?).ok()?;
+        if string(record, "run_id").is_empty() || string(record, "conversation_id").is_empty()
+            || !process_alive(record)
+        {
+            return None;
+        }
+        let candidates = ProcessTree::new(crate::platform::process_table().ok()?).candidates(root);
+        let expected = candidates.len();
+        let rows = verified_table(record, candidates, None).ok()?;
+        if !process_alive(record) {
+            return None;
+        }
+        complete_count(record, expected, &rows)
+    }
+
     /// One pinned owner's bounded subtree. Unlike a display sample, a
     /// changed, missing or unverifiable candidate must never establish idle.
     #[cfg(target_os = "linux")]
@@ -242,6 +260,12 @@ impl WorkSample {
             "command":first.map(|p|journal::clipped(&json!(p.command),240)).unwrap_or_default(),"sampled_at":now()})
     }
 }
+
+fn complete_count(record: &Value, expected: usize, rows: &BTreeMap<u32, Process>) -> Option<usize> {
+    let root = u32::try_from(record["pid"].as_u64()?).ok()?;
+    (rows.len() == expected && rows.contains_key(&root)).then(|| roots(record, rows).len())
+}
+
 fn roots(record: &Value, rows: &BTreeMap<u32, Process>) -> Vec<u32> {
     let root = record["pid"].as_u64().unwrap_or(0) as u32;
     let Some(agent) = rows.get(&root) else {
@@ -426,6 +450,15 @@ mod tests {
         .map(|p| (p.pid, p))
         .collect();
         assert_eq!(roots(&json!({"pid":10}), &rows), vec![20, 30, 41]);
+        let owner = json!({"pid":10});
+        let mut sample = BTreeMap::new();
+        assert_eq!(complete_count(&owner, 0, &sample), None);
+        sample.insert(10, rows[&10].clone());
+        assert_eq!(complete_count(&owner, 1, &sample), Some(0));
+        // A second candidate vanished or could not be verified.
+        assert_eq!(complete_count(&owner, 2, &sample), None);
+        sample.insert(20, rows[&20].clone());
+        assert_eq!(complete_count(&owner, 2, &sample), Some(1));
         let record = json!({"run_id":"run","conversation_id":"conversation"});
         let original = job(&record, &rows[&20], &rows)["id"].clone();
         let mut reused = rows[&20].clone();

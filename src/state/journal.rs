@@ -1485,13 +1485,21 @@ fn message_events(db: &Connection, name: &str, conversation: Option<&str>, scope
     Ok((events, truncated))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcessDetail {
+    Skip,
+    IdleCount,
+    Full,
+}
+
 pub(super) fn inspection(
     name: &str,
     after: i64,
     archive_id: Option<&str>,
     include_processes: bool,
 ) -> Result<Value> {
-    inspection_with(name, after, archive_id, include_processes, false)
+    let detail = if include_processes { ProcessDetail::Full } else { ProcessDetail::Skip };
+    inspection_with(name, after, archive_id, detail, false)
 }
 
 /// `inspection`, with `current_read` (`--current-read`) for a current tracked
@@ -1500,7 +1508,7 @@ pub(super) fn inspection_with(
     name: &str,
     after: i64,
     archive_id: Option<&str>,
-    include_processes: bool,
+    detail: ProcessDetail,
     current_read: bool,
 ) -> Result<Value> {
     // An approval answered in Terminal sends no hook; settling it takes the lock.
@@ -1751,10 +1759,19 @@ pub(super) fn inspection_with(
         }
     }
     output["clear_context_request"] = record["clear_context_request"].clone();
-    if include_processes {
+    if detail == ProcessDetail::Full {
         output["processes"] = processes::snapshot(&record, archive_id.is_none() && panes.is_some() && process_alive(&record));
         output["process_work"] = processes::WorkSample::default().summary(&record,
             archive_id.is_none() && panes.is_some() && processes::sample_work(&output));
+    } else if detail == ProcessDetail::IdleCount && archive_id.is_none() && panes.is_some()
+        && output["activity"] == "idle" && output["runtime_state"] == "live"
+        && output["process_state"] == "running" && processes::sample_work(&output)
+    {
+        // The journal lock is already released. Use the same pinned owner as
+        // the inspection and never enumerate its process history for a hint.
+        if let Some(count) = processes::WorkSample::current_count(&record) {
+            output["process_work"] = json!({"count": count});
+        }
     }
     // Each unavailable action names its reason; an older host omits it.
     let context_reason = if archive_id.is_some() { Some("Restore the archived session first".to_owned()) }
@@ -2812,7 +2829,7 @@ mod current_read_order {
             "conversation_id":conversation,"session_id":uuid::Uuid::new_v4().to_string(),"created":1});
         atomic(&record_path(name), &record.to_string()).unwrap();
         read_order::take();
-        let output = inspection_with(name, 0, None, false, true).unwrap();
+        let output = inspection_with(name, 0, None, ProcessDetail::Skip, true).unwrap();
         assert_eq!(
             read_order::take(),
             [

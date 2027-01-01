@@ -96,6 +96,15 @@ class ProcessControl(unittest.TestCase):
         self.assertEqual(row['process_work']['started_at'],listed()['process_work']['started_at'])
         self.assertEqual(self.cli('inspect',self.name)['process_work']['count'],2)
         self.assertNotIn('process_work',self.cli('inspect',self.name,'--skip-processes'))
+        self.assertNotIn('process_work',self.cli('inspect',self.name,'--summary'))
+        def compact():
+            return self.cli('inspect',self.name,'--summary','--work-count')
+        summary=compact()
+        self.assertEqual(summary['process_work'],{'count':2})
+        for field in ('processes','events','messages'):
+            self.assertNotIn(field,summary)
+        self.cli('inspect',self.name,'--summary','--work-count','--skip-processes',ok=False)
+        self.cli('inspect',self.name,'--work-count',ok=False)
         for pid in self.children:os.killpg(pid,signal.SIGKILL)
         self.wait_for(lambda:listed()['process_work']['count']==0)
         os.kill(self.record['pid'],0)
@@ -104,5 +113,6 @@ class ProcessControl(unittest.TestCase):
             source='hooks',run_id=self.run_id,conversation_id=self.conversation_id,command='old command')}
         self.write_record()
         self.assertEqual(listed()['process_work']['count'],0)
+        self.wait_for(lambda:compact().get('process_work')=={'count':0})
 
 if __name__=='__main__':unittest.main()

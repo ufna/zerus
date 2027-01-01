@@ -32,8 +32,7 @@ pub(crate) fn project(inspection: &Value) -> Value {
             summary[key] = value.clone();
         }
     }
-    // Some live inspections already verified owned work. A compact read
-    // never scans processes, and missing evidence is different from zero.
+    // Only an explicit sample can establish idle. Missing is different from zero.
     if inspection["runtime_state"] == "live" && inspection["process_state"] == "running" {
         if let Some(count) = inspection["process_work"]["count"].as_u64() {
             summary["process_work"] = json!({"count": count});

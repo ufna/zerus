@@ -41,6 +41,10 @@ class UnsupportedSettings(ValueError):
     """The selected owner cannot check one of the requested settings."""
 
 
+class _OwnerCliFailure(RuntimeError):
+    """The owning CLI returned a nonzero exit status."""
+
+
 def _uuid():
     return str(uuid.uuid4())
 
@@ -333,8 +337,10 @@ class _OwnerCLI:
         result = subprocess.run(argv, input=stdin or b"", capture_output=True, timeout=timeout)
         if result.returncode == 1 and not result.stdout and result.stderr.strip() == b'{"status":"closed"}':
             raise _Closed("owner closed")
-        if result.returncode or len(result.stdout) > 2**20:
-            raise RuntimeError("owner CLI refused or returned oversized output")
+        if result.returncode:
+            raise _OwnerCliFailure("owner CLI refused")
+        if len(result.stdout) > 2**20:
+            raise RuntimeError("owner CLI returned oversized output")
         return result.stdout
 
     @staticmethod
@@ -1275,11 +1281,23 @@ class Host(_OwnerCLI):
         target = self.targets[row["target"]]
         slot = target["slots"][row["slot"]]
         origin = json.loads(row["origin"])
-        if not origin.get("conversation_id") or origin.get("machine_id") != target["machine"]:
+        if origin.get("machine_id") != target["machine"]:
+            return "unreadable"
+        if slot["agent"] == "codex" and origin.get("conversation_id") == "":
+            # The first delivery deliberately has no conversation pin until
+            # the owner accepts the result. It cannot provide an activity hint.
+            return None
+        if not origin.get("conversation_id"):
             return "unreadable"
         # _call pins the owning computer. Inspect only the bounded projection
         # and do not follow a renamed, replaced or retuned session.
-        snap = self._call(target["machine"], ["inspect", origin["name"], "--summary"])
+        args = ["inspect", origin["name"], "--summary"]
+        try:
+            snap = self._call(target["machine"], [*args, "--work-count"])
+        except _OwnerCliFailure:
+            # Older CLIs lack the flag. Keep the same deadline and identity
+            # checks. A bare idle turn without job evidence still yields no hint.
+            snap = self._call(target["machine"], args)
         if (not isinstance(snap, dict) or type(snap.get("schema")) is not int
                 or snap["schema"] != 1 or snap.get("agent") != slot["agent"]
                 or any(snap.get(k) != origin[k] for k in ("name", "session_id", "run_id", "conversation_id"))
