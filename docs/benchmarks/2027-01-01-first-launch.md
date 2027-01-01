@@ -105,3 +105,35 @@ batches ran 5,329 / 5,812 / 5,607 / 6,007 computations, of which
 4,800 / 5,224 / 4,986 / 5,368 were small block counts. None of the four
 candidate windows had that burst. Compilers were present in every round.
 Do not use these durations to estimate a speedup.
+
+## Linux first window and the state root
+
+On Arch with 50,000 saved sessions, the first window in the release
+comparison triggered a generation copy. Subsequent windows on the same
+fixture did not. Repeating with Dev 7369 first also copied 50,002 rows.
+Counting only the time to the visible selection misses this work.
+
+Use the window reproduction above with a new fixture for each trial.
+Observe the private state root with inotify and sample the certified
+database read-only. In two diagnostic Dev 7369 trials, creation of
+`replica` was followed by `usage-cache` and receipt index setup.
+Readiness dropped for about 15 seconds and the generation advanced.
+Worker accounting attributed both copies to `membership`. Precreating
+just those two directories before starting the same worker avoided the
+copy. The host did not pass the quietness guard. Compare readiness,
+generation and row counts only.
+
+Keeping the Dev 7369 window fixed, a single fresh check alone still
+copied the generation. Creating the receipt database and its SQLite files
+interrupted the second check. A 40 ms collection window avoided the copy
+in one of two trials. In the other trial the last group of events arrived
+about 70 ms after `usage-cache` (sampled every 22 ms). Linux now gives
+an already pending burst one idle poll interval, up to 140 ms in total.
+No writer lock is held. A real binding or control event ends the poll and
+remains in the batch. Neither a timeout nor silence is evidence of a match.
+
+With that bound, three fresh trials kept the first generation ready.
+All three completed the window checks with zero extra censuses, copies
+or feed restarts. The window still reported 15, 7 and 3 batches over
+50 ms respectively. Builds were present in every trial. This confirms
+the change in index work only.

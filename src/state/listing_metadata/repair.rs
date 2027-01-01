@@ -8,6 +8,8 @@ use std::{collections::BTreeMap, fs, io::Read, sync::Arc};
 
 const STEP_BYTES: usize = 16 << 20;
 const STEP_ENTRIES: usize = 256;
+#[cfg(target_os = "linux")]
+const IDLE_POLL_MS: i32 = 140;
 const STEP_ROWS: usize = 128;
 const MEMBERSHIP_ENTRIES: usize = 64 << 10;
 // Only the background reader can spend the larger budget. At 32 bytes
@@ -48,7 +50,6 @@ struct Prepared {
     synced: Option<coverage::SyncedCertificate>,
     #[cfg(target_os = "macos")]
     checked_burst: bool,
-    #[cfg(target_os = "macos")]
     first_root_check: Option<String>,
 }
 
@@ -61,7 +62,6 @@ impl Prepared {
             synced: None,
             #[cfg(target_os = "macos")]
             checked_burst: false,
-            #[cfg(target_os = "macos")]
             first_root_check: None,
         }
     }
@@ -1415,6 +1415,29 @@ fn extend_batch(batch: &mut changes::Batch, extra: changes::Batch) -> bool {
     true
 }
 
+// Cache creation can be followed by a burst of SQLite sidecars while
+// the first roster is being checked. Only wait if events are already
+// queued, outside the gate and before spending the single fresh check.
+#[cfg(target_os = "linux")]
+fn settle_root_retry(
+    batch: &mut changes::Batch,
+    mut sample: impl FnMut(usize, i32) -> anyhow::Result<changes::Batch>,
+) -> anyhow::Result<()> {
+    let until = Instant::now() + Duration::from_millis(IDLE_POLL_MS as u64);
+    let mut timeout = 0;
+    while batch.entries < STEP_ENTRIES {
+        let extra = sample(STEP_ENTRIES - batch.entries, timeout)?;
+        if !extend_batch(batch, extra) || batch.restart || !batch.caught_up || !batch.keys.is_empty() {
+            break;
+        }
+        timeout = until.saturating_duration_since(Instant::now()).as_millis() as i32;
+        if timeout == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unknown_launch(record: &Value) -> bool {
     record["phase"] == "unknown" && record["activity"] == "unknown"
@@ -1587,6 +1610,34 @@ fn launch_wait_can_span_one_intermediate_startup_write() {
             Ok(std::mem::take(&mut extra))
         }).unwrap();
         assert_eq!(pending.inputs.bytes, 0);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn root_retry_only_waits_for_unkeyed_events_and_preserves_every_drain() {
+    for stop in ["quiet", "binding", "loss", "budget", "burst"] {
+        let mut batch = changes::Batch::default();
+        let mut calls = 0;
+        settle_root_retry(&mut batch, |limit, timeout| {
+            assert_eq!(limit, STEP_ENTRIES - calls);
+            assert_eq!(timeout == 0, calls == 0);
+            assert!(timeout <= IDLE_POLL_MS);
+            calls += 1;
+            let mut next = changes::Batch { entries: 1, caught_up: true, ..Default::default() };
+            match (stop, calls) {
+                ("quiet", 1) | ("burst", 3) => next.entries = 0,
+                ("binding", 2) => next.keys.push(Key("late.json".into())),
+                ("loss", 2) => next.restart = true,
+                ("budget", 2) => next.entries = limit,
+                (_, 1) | ("burst", 2) => (),
+                _ => panic!("unexpected drain for {stop}"),
+            }
+            Ok(next)
+        }).unwrap();
+        assert_eq!(batch.entries, match stop { "quiet" => 0, "budget" => STEP_ENTRIES, _ => 2 });
+        assert_eq!(batch.restart, stop == "loss");
+        assert_eq!(batch.keys.len(), usize::from(stop == "binding"));
     }
 }
 
@@ -2166,7 +2217,7 @@ impl Background {
         if let Some(changes) = &self.changes {
             #[cfg(target_os = "linux")]
             {
-                changes.wait_for_activity(140);
+                changes.wait_for_activity(IDLE_POLL_MS);
                 std::thread::sleep(Duration::from_millis(60));
             }
             #[cfg(target_os = "macos")]
@@ -2246,6 +2297,17 @@ impl Background {
         }
         let Some(changes) = self.changes.as_mut() else { return Ok(()) };
         if self.prepared.is_some() {
+            #[cfg(target_os = "linux")]
+            if let Some(p) = self.prepared.as_mut().filter(|p| {
+                p.first_root_check.is_some() && self.membership.is_some() && p.batch.entries == 0
+            }) {
+                settle_root_retry(&mut p.batch, |limit, millis| {
+                    if millis > 0 {
+                        changes.wait_for_activity(millis);
+                    }
+                    changes.drain(limit)
+                })?;
+            }
             #[cfg(target_os = "macos")]
             if let Some(p) = self.prepared.as_mut().filter(|p| {
                 (p.pass != PointPass::Initial || self.membership.is_some()) && p.batch.entries == 0
@@ -2729,8 +2791,7 @@ impl Background {
                     // First use can create several cache directories in the
                     // legacy binding root while the writer is released. If
                     // only that same root changed again, discard the stale
-                    // check and allow one fresh roster and native barrier.
-                    #[cfg(target_os = "macos")]
+                    // check and allow one fresh roster and native drain.
                     if candidate.first_root_check.as_ref().is_some_and(|first| {
                         first != *new && same_namespace_except(first, new, "").unwrap_or(false)
                     }) {
@@ -2752,14 +2813,11 @@ impl Background {
                     point_stats.continuing = true;
                     batch.entries = 0;
                     batch.caught_up = false;
-                    let next = Prepared::new(batch, pass);
-                    #[cfg(target_os = "macos")]
-                    let next = Prepared {
+                    self.prepared = Some(Prepared {
                         first_root_check: (membership.is_none() && same_namespace_except(dirs, new, "").unwrap_or(false))
                             .then(|| new.clone()),
-                        ..next
-                    };
-                    self.prepared = Some(next);
+                        ..Prepared::new(batch, pass)
+                    });
                     return Ok(point_stats);
                 }
                 clone_reason = CloneReason::Membership;
