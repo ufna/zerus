@@ -59,7 +59,12 @@
         <section id="workload" hidden></section>
         <section id="profile" hidden aria-label="Task timings">
           <div class="time-head">
-            <h2>Elapsed time</h2>
+            <h2>Phase profile</h2>
+            <label>Show <select id="timePhase"><option value="0">All phases</option></select></label>
+          </div>
+          <div id="phaseStats"></div>
+          <div class="time-head">
+            <h2>Task timings</h2>
             <label>Rank by
               <select id="rank">
                 <option value="work">Work</option>
@@ -71,7 +76,7 @@
               </select>
             </label>
           </div>
-          <p>Finished stages include waits. Rework counts earlier attempts within Work.</p>
+          <p>Search filters these rows and totals. Finished stages include waits. Rework counts earlier attempts within Work.</p>
           <div id="times"></div>
         </section>
         <section id="builds" hidden aria-label="Builds"></section>
@@ -96,34 +101,7 @@
     <div id="contents"></div>
     <div class="buttons"><button id="cancel">Cancel</button><button id="confirm" class="primary"></button></div>
   </dialog>
-  <dialog id="guide" aria-labelledby="guideTitle">
-    <div class="guide-top">
-      <h2 id="guideTitle">Field guide</h2>
-      <div id="guideLanguages" role="group" aria-label="Language">
-        <button id="guideEn" lang="en" aria-label="English">EN</button>
-        <button id="guideRu" lang="ru" aria-label="Русский">RU</button>
-      </div>
-      <button id="guideClose" aria-label="Close guide">
-        <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6"
-             stroke-linecap="round" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13"/></svg>
-      </button>
-    </div>
-    <div class="guide-body">
-      <div class="guide-find">
-        <input id="guideSearch" type="search" placeholder="Search the guide" aria-label="Search the guide"
-               aria-keyshortcuts="/" aria-controls="guideTopics" maxlength="96" autocomplete="off"
-               spellcheck="false" autocapitalize="off" autofocus>
-        <button id="guideContents" aria-expanded="false" aria-controls="guideTopics"></button>
-      </div>
-      <div id="guideTopics" role="navigation"></div>
-      <div id="guideArticle" role="region" aria-labelledby="guideQuestion" tabindex="0"></div>
-      <div class="guide-bottom">
-        <button id="guidePrev" aria-keyshortcuts="ArrowLeft"></button>
-        <span id="guidePosition" role="status" aria-atomic="true"></span>
-        <button id="guideNext" aria-keyshortcuts="ArrowRight"></button>
-      </div>
-    </div>
-  </dialog>
+<!--GUIDEBOOK-->
   <script type="application/json" id="data">/*PLAN*/</script>
   <script>/*SCRIPT*/</script>
 </body>

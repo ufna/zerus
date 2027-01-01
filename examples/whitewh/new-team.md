@@ -5,6 +5,11 @@ template or open a plan a Lead prepared. Edit the goal, members, phases,
 tasks and dependencies. Review and download the draft to a private folder.
 The page works offline. Closing the page loses unsaved edits.
 
+Select **Help** or press **?** outside an editor or dialog to open the
+bilingual field guide. Search only covers the built-in chapters. On a
+phone, use **Chapters** to browse the list. Switching the guide language
+leaves your draft unchanged.
+
 On the review page, **Download provider** saves the same Python program
 as the CLI below. Check the SHA-256 against the file you install. This
 needs a browser that supports local file downloads and Web Crypto.
@@ -16,7 +21,10 @@ name, account, model, folder, executable, permission or approval. Keep it
 private because task text can contain sensitive instructions. Review every
 assignment before enabling a program. Workers and reviewers receive
 the assignment, acceptance criteria and optional details. Include enough
-context to do the work without reading the team goal.
+context to do the work without reading the team goal. Name any earlier
+outputs that must remain. For example, when task 1 created a summary,
+task 2 can require a new appendix and the unchanged summary. Requiring
+an otherwise empty folder would reject that valid result.
 
 ## Plan format for people and agents
 

@@ -1,0 +1,28 @@
+  <dialog id="guide" aria-labelledby="guideTitle">
+    <div class="guide-top">
+      <h2 id="guideTitle">Field guide</h2>
+      <div id="guideLanguages" role="group" aria-label="Language">
+        <button id="guideEn" lang="en" aria-label="English">EN</button>
+        <button id="guideRu" lang="ru" aria-label="Русский">RU</button>
+      </div>
+      <button id="guideClose" aria-label="Close guide">
+        <svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6"
+             stroke-linecap="round" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13"/></svg>
+      </button>
+    </div>
+    <div class="guide-body">
+      <div class="guide-find">
+        <input id="guideSearch" type="search" placeholder="Search the guide" aria-label="Search the guide"
+               aria-keyshortcuts="/" aria-controls="guideTopics" maxlength="96" autocomplete="off"
+               spellcheck="false" autocapitalize="off" autofocus>
+        <button id="guideContents" aria-expanded="false" aria-controls="guideTopics"></button>
+      </div>
+      <div id="guideTopics" role="navigation"></div>
+      <div id="guideArticle" role="region" aria-labelledby="guideQuestion" tabindex="0"></div>
+      <div class="guide-bottom">
+        <button id="guidePrev" aria-keyshortcuts="ArrowLeft"></button>
+        <span id="guidePosition" role="status" aria-atomic="true"></span>
+        <button id="guideNext" aria-keyshortcuts="ArrowRight"></button>
+      </div>
+    </div>
+  </dialog>
