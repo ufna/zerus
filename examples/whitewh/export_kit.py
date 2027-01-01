@@ -57,6 +57,8 @@ FILES = [
         "sync.py", "sync_peer.py", "sync.md", "test_sync.py",
         "runner_macos.py", "test_runner_macos.py", "test_worker_selection.py",
         "control.py", "test_control.py", "control.md",
+        "console.py", "console.md", "console_gate.py", "console_history.py",
+        "test_console.py", "test_console_gate.py", "test_console_history.py",
         "recovery.py", "recovery.md", "test_recovery_flow.py", "test_reassign.py",
         "test_park.py", "conditions.py", "test_conditions.py", "conditions.md",
         "attention.py", "test_attention.py", "attention.md", "test_queue_plans.py", "test_queue_reports.py",

@@ -222,7 +222,7 @@ def plan(host, repo, ticket, ref, *, merge_from=None, land_check=None):
         return _proposal(host, repo, ticket, ref, merge_from, land_check)
 
 
-def find(db, ticket):
+def find(db, ticket, *, advancing=False, custody=None):
     validate_ticket(ticket)
     if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='whitewh_land' AND type='table'").fetchone():
         return dict(status="absent")
@@ -233,21 +233,32 @@ def find(db, ticket):
     scope = json.loads(raw)
     _require(canonical(scope) == raw and scope["build"]["ticket"] == ticket and _sha(raw) == digest
              and state in ("queued", "cancelled", "unknown", "confirmed", "checking", "held"), "broken_queue")
+    # Keep the optional issuer binding in the durable body. Readers can
+    # inspect or cancel the same proposal, but only its original issuer can
+    # advance it. Older writers fail their exact proposal comparison.
+    binding = scope.pop("issuerSha256", None)
+    if binding is not None:
+        _require(runner._hex(binding), "broken_queue")
+    if advancing and state == "queued":
+        _require(binding == (_sha(custody) if custody is not None else None), "different_issuer")
     return landing_check.verify(db, dict(status=state, position=number, **approval(scope)))
 
 
-def _put(db, ticket, scope, state):
+def _put(db, ticket, scope, state, custody=None):
     db.execute("""CREATE TABLE IF NOT EXISTS whitewh_land(
         seq INTEGER PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, body BLOB NOT NULL,
         digest TEXT NOT NULL, state TEXT NOT NULL, recorded REAL NOT NULL)""")
     db.execute("CREATE INDEX IF NOT EXISTS landing_state ON whitewh_land(state,seq)")
+    if custody is not None:
+        _require(type(custody) is bytes and len(custody) == 32, "invalid_issuer")
+        scope = dict(scope, issuerSha256=_sha(custody))
     data = canonical(scope)
     db.execute("INSERT INTO whitewh_land(ticket,body,digest,state,recorded) VALUES(?,?,?,?,?)",
                (ticket, data, _sha(data), state, time.time()))
     return find(db, ticket)
 
 
-def enqueue(host, repo, ticket, ref, expected, *, merge_from=None, land_check=None):
+def enqueue(host, repo, ticket, ref, expected, *, merge_from=None, land_check=None, custody=None):
     with host._lock(seconds=1), host.db as db:
         db.execute("BEGIN IMMEDIATE")
         row = find(db, ticket)
@@ -259,7 +270,7 @@ def enqueue(host, repo, ticket, ref, expected, *, merge_from=None, land_check=No
         _require(proposed["scopeSha256"] == expected, "different_proposal")
         scope = proposed["scope"]
         if land_check is None:
-            return _put(db, ticket, scope, "queued")
+            return _put(db, ticket, scope, "queued", custody)
 
     def recheck():
         _require(_proposal(host, repo, ticket, ref, merge_from, land_check) == proposed, "changed_proposal")
@@ -274,7 +285,7 @@ def enqueue(host, repo, ticket, ref, expected, *, merge_from=None, land_check=No
             db.execute("BEGIN IMMEDIATE")
             _require(find(db, ticket)["status"] == "absent", "already_reserved")
             recheck()
-            admitted = _put(db, ticket, scope, "checking")
+            admitted = _put(db, ticket, scope, "checking", custody)
         with host._lock(seconds=1), host.db as db:
             db.execute("BEGIN IMMEDIATE")
             _require(find(db, ticket) == admitted, "changed_land_admission")
@@ -319,12 +330,12 @@ def _publish(repo, scope, verify):
     git(repo, "update-ref", "--no-deref", "--stdin", data=body, verify_prepared=verify)
 
 
-def advance(host, repo, ticket, *, land_check=None):
+def advance(host, repo, ticket, *, land_check=None, custody=None):
     with host._lock(seconds=1):
         db = host.db
         with db:
             db.execute("BEGIN IMMEDIATE")
-            row = find(db, ticket)
+            row = find(db, ticket, advancing=True, custody=custody)
             if row["status"] != "queued":
                 return row
             first = db.execute("SELECT ticket FROM whitewh_land WHERE state='queued' ORDER BY seq LIMIT 1").fetchone()
