@@ -96,26 +96,32 @@ def executable(value):
         return hasher.hexdigest()
 
 
-def proposal(root, config):
+def proposal(root, config, *, planning=False):
     """No executable candidate, project code or owner is invoked during review."""
     path = canonical(config)
     private(path.parent)
     outside_checkout(path)
     outside_checkout(root)
     data = json.loads(read(path, LIMIT).decode("utf-8"), object_pairs_hook=unique)
-    program = canonical(data.pop("program"))
-    if program != BASE:
+    program = BASE.with_name("lead.py") if planning else canonical(data.pop("program"))
+    if not planning and program != BASE:
         private(program.parent)
         outside_checkout(program)
     cli = data.pop("cli")
     require(set(data) - {"per_hour"} == {"project", "limit", "expires", "targets"}, "invalid_config")
-    code = read(program, MAX_SIZE, public=program == BASE)
-    require(recognized(code), "wrong_program")
-    review = dict(data, package=PAGE["provider"], sha256=digest(code))
+    code = read(program, MAX_SIZE, public=planning or program == BASE)
+    require(planning or recognized(code), "wrong_program")
+    review = dict(data, package="whitewh.lead" if planning else PAGE["provider"], sha256=digest(code))
     session_host._scope(review)
     require(review["limit"] <= 128 and review.get("per_hour", 1) <= review["limit"], "invalid_budget")
     require(len(data["targets"]) == int(re.search(rb'"targets":"([0-9]+)"', code[:256])[1]),
             "wrong_target_count")
+    if planning:
+        require(len(data["targets"]) == 1 and data["targets"][0].get("alias") is None
+                and 2 <= review["limit"] <= 9, "one_local_lead_required")
+        # A rate refusal permanently settles the original request. A planning
+        # exchange needs room for its single launch and every reviewed round.
+        require(review.get("per_hour", review["limit"]) == review["limit"], "planning_rate_limit")
     routes = {}
     for entry in data["targets"]:
         require(len(entry["slots"]) == 1, "one_slot_per_target")
@@ -130,6 +136,9 @@ def proposal(root, config):
             info = folder.stat()
             pin = [info.st_dev, info.st_ino]
             require(slot.setdefault("expected_directory", pin) == pin, "changed_folder")
+            if planning:
+                private(folder)
+                outside_checkout(folder / "brief-1.txt")
     scope = dict(operator=str(root), program=str(program), cli=cli, cliSha256=executable(cli),
                  review=review)
     # Bind each complete origin, without displaying the native fingerprint.

@@ -57,6 +57,20 @@ class Brief(unittest.TestCase):
         exec(compile(program, "<generated WhiteWh>", "exec"), module.__dict__)
         return module
 
+    def test_numeric_work_product_stays_separate_from_the_result_ticket(self):
+        case = task(text="Compute 8 × 8 and write the value to b.txt", criteria="One integer followed by LF")
+        guest = self.provider(self.prepare(plan(case)))
+        assignment = dict(case, n=2, ordinal=1, note="")
+        for stage in ("work", "review", "test", "lead"):
+            message = guest.prompt(assignment, stage, max_bytes=1024)
+            self.assertIn("Keep computed answers out of the ticket.", message)
+            self.assertIn("Report 1 pass, 0 fail, 2 blocked", message)
+            minimum = message.split(" The Zerus ticket")[0] + " Status " + message.split(" Report ")[-1]
+            cap = len(minimum.encode())
+            self.assertEqual(guest.prompt(assignment, stage, max_bytes=cap), minimum)
+            with self.assertRaises(ValueError):
+                guest.prompt(assignment, stage, max_bytes=cap - 1)
+
     def test_only_a_brief_that_needs_more_room_changes_the_whole_manifest(self):
         for last, extended in [(task(text="é" * 54), False), (task(text="é" * 54, criteria="x"), True),
                                (task(details="x"), True), (task(text="é" * 96, criteria="語" * 64), True)]:

@@ -15,6 +15,9 @@ JSON proposal from an agent. Review the team and each assignment, then
 download the Python provider. The page works offline. Save the JSON too
 if you want to edit the plan later. See [the agent format and CLI](examples/whitewh/new-team.md)
 to prepare or verify the exact same program from a terminal.
+To start with one local Lead and review several rounds, follow
+[Planning rounds](examples/whitewh/planner.md). You can also give the
+downloaded request to an ordinary session yourself.
 For plans that include a measured `release` pipeline, use the private
 Linux source operator for the entire plan. Select `desktop` instead for
 a manual build decision in the app.

@@ -192,8 +192,14 @@ class CommitEvidence(unittest.TestCase):
         for message in messages:
             self.assertIn("Scope a.rs. Preserve prior edits in b.rs.", message)
             self.assertIn(task["details"], message)
-        maximum = max(len(text.encode()) for text in messages)
-        self.assertLess(len(messages[0].encode()), maximum)
+        # A compact ticket label can replace the explanatory sentence.
+        # No scope, instruction, Git identity or verdict code can be cut.
+        compact = [text.split(" The Zerus ticket")[0] + " Status " + text.split(" Report ")[-1]
+                   for text in messages]
+        maximum = max(len(text.encode()) for text in compact)
+        self.assertLess(len(compact[0].encode()), maximum)
+        for stage, short in zip(("lead", "review", "test"), compact):
+            self.assertEqual(w.prompt(candidate, stage, max_bytes=len(short.encode())), short)
         self.assertTrue(w.commit_prompt_fits(task, BASE, HEAD, max_bytes=maximum, catalog=catalog))
         self.assertFalse(w.commit_prompt_fits(task, BASE, HEAD, max_bytes=maximum - 1, catalog=catalog))
         self.assertNotIn("commit", task)
