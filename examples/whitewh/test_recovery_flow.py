@@ -180,6 +180,21 @@ class RecoveryFlow(unittest.TestCase):
                     processes=dict(live_count=0, active_count=0, unknown_count=0, complete=False,
                                    sampled_at=time.time(), notes=[], items=[]))
 
+    def test_automatic_read_only_failover_during_an_independent_build(self):
+        self.waiting()
+        for action, value in (("phases", None), ("extend", "Package"), ("phases", None),
+                              ("barrier", None), ("home", None), ("add", "Prepare package"),
+                              ("open", "2"), ("pipeline", "release"), ("home", None), ("approve", None)):
+            self.ctl.click(action, value)
+        report = self.drive()
+        self.assertEqual((report["gate"], report["pending"]), ("build", [WORK]))
+        self.exit_snapshot = self.exit()
+        end = self.drive()
+        self.assertEqual((end["status"], end["build_task"], end["completed"]), ("build", 2, 1))
+        self.assertEqual(self.abandons, [self.request])
+        self.assertEqual(self.stages.count("Work #1 A2"), 1)
+        self.assertEqual(self.stages.count("Review #1 A2"), 1)
+
     def test_automatic_recovery_is_scoped_and_preserves_review(self):
         self.waiting()
         self.assertIn("Read only.", self.review["scope"]["text"])

@@ -146,7 +146,7 @@ def attach(args, generation=None):
     require(re.fullmatch("[0-9a-f]{64}", args.scope), "invalid_scope")
     key = runner._digest(["baseline", args.scope])[:32]
     value = f"baseline {args.task} {args.attempt} {args.scope} {data['outputs']} {data['prior']}"
-    with closing(control.session_host.Host(control.canonical(args.operator), cli="/usr/bin/false")) as host:
+    with closing(runner.source.ToolHost(control.canonical(args.operator), cli="/usr/bin/false")) as host:
         if generation is not None:
             require(host.generation == generation, "changed_installation")
         elif not host._has("notifications") or not host.db.execute(
@@ -176,7 +176,7 @@ def review(args):
     status = control.execute(control.parse(["status", "--operator", str(root)]))
     require(status["status"] == "active" and time.time() < args.until <= status["expires"],
             "invalid_deadline")
-    with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
+    with closing(runner.source.ToolHost(root, cli="/usr/bin/false")) as host:
         require(status["generation"] == host.generation, "changed_installation")
         target, gate, attached, before_work, (message_bytes, result_bytes) = attempt(host, args)
     ticket_file = control.canonical(args.build_file, new=True)
@@ -254,7 +254,8 @@ def watch(args, scope, end):
 
     return control.execute(control.parse([
         "watch", "--operator", args.operator, "--generation", scope["generation"],
-        "--seconds", str(remaining), "--until-done"]), before_pump=check if args.prior else None)
+        "--seconds", str(remaining), "--until-done"]), before_pump=check if args.prior else None,
+        reviewed_build=(args.task, args.attempt))
 
 
 def policy_assignment(team, task, number, ordinal):
@@ -401,7 +402,7 @@ def policy(args):
     root = control.canonical(args.operator)
     control.private(root.parent)
     control.operator_database(root)
-    with closing(control.session_host.Host(root, cli="/usr/bin/false")) as host:
+    with closing(runner.source.ToolHost(root, cli="/usr/bin/false")) as host:
         if args.action in ("policy-plan", "policy-enable"):
             return plan_policy(host, args)
         with host._lock(seconds=1), host.db:
@@ -443,7 +444,7 @@ def execute(args):
     # without --path always get a fresh measurement.
     shared = bool(files) and scope.get("cacheWorkingFiles") is True
     job = replace(job, files=tuple(files), ticket=gate["ticket"], fresh=not shared)
-    with closing(control.session_host.Host(Path(args.operator), cli="/usr/bin/false")) as host:
+    with closing(runner.source.ToolHost(Path(args.operator), cli="/usr/bin/false")) as host:
         proposal = runner.plan(host, job)
         actual = proposal["scope"]
         require(all(actual[k] == value for k, value in gate.items())

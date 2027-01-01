@@ -85,7 +85,7 @@ def issue(host, job, identity, until, folder, expected, *, route=None, platform=
         # Admission precedes publication of the request. An interrupted
         # handoff is never replenished by another build of this ticket.
         req = worker_request(scope, key)
-        with host._lock(seconds=1), host.db as db:
+        with host._lock(seconds=source.SETTLE_SECONDS), host.db as db:
             db.execute("BEGIN IMMEDIATE")
             _require(source.gate(host, job.ticket, measured=True) == gate, "changed_gate")
             row = runner._row(db, job.ticket)
@@ -149,7 +149,7 @@ def _settle(host, job, result, worker_scope, evidence, *, route):
     record = {k: measured[k] for k in ("artifactSha256", "artifactBytes", "steps", "verdict", "measuredAt")}
     record.update(request=key, scopeSha256=saved["scopeSha256"], offload=binding)
     payload = f"{job.ticket} {record['verdict']} {_digest(record)}"
-    with host._lock(seconds=1), host.db as db:
+    with host._lock(seconds=source.SETTLE_SECONDS), host.db as db:
         db.execute("BEGIN IMMEDIATE")
         _check_transfer(host, job, saved, fresh, steps)
         db.execute("INSERT INTO whitewh_receipts VALUES(?,?,?)", (job.ticket, canonical(record), payload))
@@ -183,7 +183,7 @@ def main():
     try:
         _require(args.operator.resolve(strict=True) == args.operator, "invalid_operator")
         job = runner.Job(args.ticket, args.repo, args.head, args.recipe, full=True)
-        with closing(source.session_host.Host(args.operator, cli="/usr/bin/false")) as host:
+        with closing(source.ToolHost(args.operator, cli="/usr/bin/false")) as host:
             if args.action == "settle":
                 proof = worker._document(args.receipt, 32768)
                 answer = settle(host, job, proof, args.worker_scope, args.evidence)

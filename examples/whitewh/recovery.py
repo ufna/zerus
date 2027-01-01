@@ -158,7 +158,9 @@ def supervise(host):
             if db.execute("PRAGMA user_version").fetchone()[0] < 1200:
                 return
             team = json.loads(attention.one(db, "SELECT data FROM team")[0])
-            if team["paused"] or team["gate"] or team["error"]:
+            # A different phase may be waiting for its own decision.
+            # The guest checks the exact read-only assignment again.
+            if team["paused"] or team["error"]:
                 return
             records = db.execute("""SELECT data FROM task JOIN stage_run ON number=task
                                     WHERE kind='work' AND state='delivered' AND ordinal=1

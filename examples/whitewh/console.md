@@ -117,10 +117,11 @@ write temporary files. The desktop tool and the independent
 worker use the same local executor. A failed system check stops the action.
 The [source operator and connected panel](#connect) still require Linux.
 
-Already running an installed team from the kit at `a9a544373`? Keep
-the team and its actual program digest. Its on-screen help can still
-refer to Linux. This kit also recognizes that exact earlier program
-on macOS, including named teams. Review new actions with the new kit.
+Teams installed from `a9a544373` or `e171a0aca` keep their program,
+digest and scheduling rules. This kit recognizes both exact templates,
+including named teams on macOS. The oldest help text can still refer to
+Linux. Review new actions with the new kit. To run independent phases
+during a check, create a team with the current program.
 
 Check the installation, generation, program and expiry against your team.
 For a named team, also check `package` against its full ID in Settings.

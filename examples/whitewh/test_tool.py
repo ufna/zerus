@@ -1,6 +1,7 @@
 """Desktop companion protocol with a real installation, runner and local Git."""
 
 from contextlib import contextmanager
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -35,16 +36,6 @@ def invoke(request):
     if run.stderr:
         raise AssertionError("Unexpected diagnostics")
     return json.loads(run.stdout)
-
-
-def previous(program):
-    # Reconstruct the prior release's three help strings. Verify the whole
-    # program against the actual historical pin without a Git checkout.
-    return (program.replace(b"Command requires a reviewed tool. Run console.py installed attach on Linux or macOS.",
-                            b"Command requires a reviewed Linux source operator. Attach the kit with console.py installed attach.")
-            .replace(b"Build and Land require the matching kit on Linux or macOS.",
-                     b"Build and Land require the Linux source operator.")
-            .replace(b"script and exit codes in the attached kit.", b"script and exit codes in the Linux kit."))
 
 
 @unittest.skipUnless(sys.platform in ("linux", "darwin"), "Local session providers")
@@ -241,15 +232,17 @@ class Companion(unittest.TestCase):
             self.assertFalse(f.case.messages)
 
     def test_prior_default_and_named_plan_keep_the_same_journal_as_the_terminal(self):
-        self.assertEqual(control.digest(previous(configure.BASE.read_bytes())), configure.PREVIOUS_DESKTOP_SHA256)
         task = test_new_team.task("Measure release", pipeline="release")
         plan = dict(test_new_team.plan(), members=["Lead", "Writer", "Editor", "Reviewer"],
                     phases=[dict(name="Publish", barrier=True, tasks=[task])])
-        for key in (None, "release-1"):
-            with self.subTest(key=key), self.team(key, previous(configure.render(4, plan=plan))) as f:
+        for revision, key in product(configure.PREVIOUS_DESKTOP_SHA256, (None, "release-1")):
+            program = test_new_team.previous(configure.render(4, plan=plan), revision)
+            expected = configure.desktop_variant(program, key) if key else program
+            with self.subTest(key=key, revision=revision), self.team(key, program) as f:
                 f.tick()
                 attach, rows = self.review(self.request("attach"))
                 self.assertEqual(rows["Team"], f.name)
+                self.assertEqual(rows["Program SHA-256"], control.digest(expected))
                 self.check(attach, "done")
                 f.tool("attach", approve=True)
                 f.click("approve")
@@ -258,8 +251,67 @@ class Companion(unittest.TestCase):
                 self.assertEqual(rows["Commit"], f.fixture.head)
                 self.assertIn("pass", self.check(apply, "done")["message"])
                 self.assertEqual(f.status("build")["status"], "applied")
+                with installed.manager.local_tool(f.registry, f.name, control.digest(expected)) as host:
+                    with host._lock():
+                        self.assertEqual(host.db.execute("SELECT program FROM installation").fetchone()[0], expected)
                 self.assertEqual(len(f.case.keys), 1)
                 self.assertEqual(len(list(f.registry.glob("sessions-*"))), 1)
+
+    def test_reviewed_build_survives_parallel_progress_and_cannot_approve_the_next_gate(self):
+        task = test_new_team.task
+        plan = dict(test_new_team.plan(), members=["Lead", "Writer", "Editor", "Reviewer"], phases=[
+            dict(name="Client", barrier=True, tasks=[task("Package client", pipeline="release")]),
+            dict(name="Manual", barrier=False, tasks=[
+                task("Edit manual", owner=3),
+                task("Package manual", owner=3, pipeline="release", deps=[2])])])
+        with self.team("parallel", configure.render(4, plan=plan)) as f:
+            f.tick()
+            self.check(self.review(self.request("attach"))[0], "done")
+            f.click("approve")
+            f.run_until("build")
+            request = self.build()
+            apply, rows = self.review(request)
+            self.assertEqual(rows["Action"], "Build for task #1, attempt 1")
+            with installed.manager.local_tool(f.registry, f.name, f.row["digest"]) as host:
+                with host._lock():
+                    gate, revision = tool.console_gate._pending(host)
+                f.click("phases")
+                f.click("select", "2")
+                f.click("approve")
+                for _ in range(24):
+                    idle = f.tick()["idle"]
+                    with host._lock():
+                        current, changed = tool.console_gate._pending(host)
+                        self.assertEqual(current, gate)
+                    if idle:
+                        break
+                else:
+                    self.fail("The manual did not reach its own Build stage")
+                self.assertGreater(changed, revision)
+                checkpoint = host.state_dir / "checkpoint"
+                with host._lock(), tool.console_gate.attention.snapshot(checkpoint) as db:
+                    tasks = db.execute("SELECT data FROM task ORDER BY number LIMIT 4")
+                    self.assertEqual([json.loads(data)["state"] for data, in tasks], ["gate", "accepted", "queued"])
+                self.assertEqual(self.review(request), (apply, rows))
+                self.assertIn("pass", self.check(apply, "done")["message"])
+                f.run_until("build")
+                # The same checkout, recipe and attempt now refer to another task.
+                self.check(apply, "refused")
+                following, rows = self.review(request)
+                self.assertEqual(rows["Action"], "Build for task #3, attempt 1")
+                self.assertNotEqual(following["expect"], apply["expect"])
+                with host._lock(), tool.console_gate.attention.snapshot(checkpoint) as db:
+                    next_gate = runner.source.checked_team(db, f.program.encode())["gate"]
+                    self.assertNotEqual(next_gate["ticket"], gate["ticket"])
+                    result = runner._read_result(host.db, gate["ticket"])
+                    self.assertEqual(result["status"], "applied")
+                    builds = db.execute("SELECT task,state,ticket,evidence FROM stage_run "
+                                        "WHERE kind='build' ORDER BY task LIMIT 3")
+                    self.assertEqual([tuple(row) for row in builds], [
+                        (1, "passed", gate["ticket"], result["evidenceSha256"]),
+                        (3, "gate", next_gate["ticket"], None)])
+                    receipts = host.db.execute("SELECT ticket FROM whitewh_receipts LIMIT 2")
+                    self.assertEqual([ticket for ticket, in receipts], [gate["ticket"]])
 
     def test_recover_attachment_only_looks_up_the_original_input_before_or_after_guest_commit(self):
         invoke_worker = installed.channel.Worker.invoke
@@ -365,7 +417,7 @@ class Companion(unittest.TestCase):
             self.check(next_attach, "done")
 
     def test_renewal_keeps_named_build_evidence_and_fences_old_desktop_and_terminal_land_reviews(self):
-        with self.team("release-1", previous(configure.BASE.read_bytes())) as f:
+        with self.team("release-1", test_new_team.previous(configure.BASE.read_bytes(), "e171a0aca")) as f:
             target, args = f.publish()
             apply, _ = self.review(self.build())
             with patch.object(installed.manager._ToolJournal, "notify", side_effect=TimeoutError):
@@ -561,9 +613,10 @@ class Companion(unittest.TestCase):
             calls = []
 
             def flaky(*args, **kwargs):
+                started = time.monotonic()
                 result = execute(*args, **kwargs)
                 if len(args) > 2 and args[2].get("name") == "unit":
-                    calls.append(kwargs["deadline"])
+                    calls.append(kwargs["deadline"] - started)
                     if len(calls) == 1:
                         return dict(result[0], state="failed", exit=1), b""
                 return result
@@ -571,7 +624,9 @@ class Companion(unittest.TestCase):
             with patch.object(runner.backend(), "execute", flaky):
                 self.assertIn("fail", tool.handle(apply)["message"])
             self.assertEqual(len(calls), 2)
-            self.assertEqual(calls[0], calls[1])
+            # The next attempt has only the remaining execution budget.
+            # Its wall deadline can move while waiting for the journal.
+            self.assertTrue(0 < calls[1] < calls[0] <= f.fixture.spec["suites"][0]["seconds"])
             f.run_until("build")
             self.check(self.build(), "refused")
             apply, rows = self.review(self.build(recheck=True))

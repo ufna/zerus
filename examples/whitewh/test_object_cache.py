@@ -109,6 +109,13 @@ class ObjectCache(unittest.TestCase):
         return [dict(ticket=result["scope"]["ticket"], sha256=sha, measuredAt=record["measuredAt"],
                      evidenceSha256=result["evidenceSha256"]) for sha in record["objects"]]
 
+    def test_journal_delay_does_not_exhaust_the_unit_and_link_budget(self):
+        self.case.spec["build"]["seconds"] = 1
+        self.case.save()
+        with test_runner.fixtures.concurrent_pump(self.case.host, "whitewh_runs", writes=(2,)) as delayed:
+            self.measured(self.job, [None, None])
+        self.assertEqual(delayed, {2, "notify"})
+
     def test_changed_unit_across_commits_reuses_only_original_objects_and_preserves_history(self):
         origin = self.seed()
         other = self.case.root.parent / "linked"
