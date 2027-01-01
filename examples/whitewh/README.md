@@ -133,7 +133,7 @@ sending a message or changing the task.
 
 If **Before approval** names an operator requirement, open the indicated
 draft and use **Change pipeline**. Select `desktop` for a manual build
-decision. A stage named **Build** or **Land** needs trusted evidence from
+decision. A stage named **Build**, **Command** or **Land** needs trusted evidence from
 the [private Linux operator](control.md). Run the entire plan there if
 you need those checks. This applies to custom pipelines and Free intake
 too. Installing the same file a second time cannot finish a pending check
@@ -182,7 +182,7 @@ open **Team report** in Plan. The report lists five tasks per page across
 phases. Each entry shows the final attempt and the actual member slots.
 **No checks** means the worker alone decided the outcome. **Self-check**
 uses that same member. **Decision** records your acceptance. **Manual
-build** uses the evidence you supplied. **Build** and **Land** show
+build** uses the evidence you supplied. **Build**, **Command** and **Land** show
 results recorded by the operator.
 
 The report uses the private team journal. It does not ask an agent to

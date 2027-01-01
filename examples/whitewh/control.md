@@ -222,7 +222,7 @@ operation IDs when available.
 
 | `stop` | Operator action |
 | --- | --- |
-| `gate` | Inspect `gate`, `build_task` and `build_attempt`. Use the [Build handoff](#build-handoff) for Build or Land. Open **Waiting for you** for a personal decision. |
+| `gate` | Inspect `gate`, `build_task` and `build_attempt`. Use the [Build handoff](#build-handoff) for Build or Land. For `command`, [review the committed script](command-stage.md). Open **Waiting for you** for a personal decision. |
 | `draft`, `paused`, `blocked` | Inspect the page and audit. Address the decision before starting another watch. |
 | `done` | Inspect the finished work. |
 | `deadline`, `signal` | Scheduling has stopped. Inspect any outstanding receipts before continuing. |

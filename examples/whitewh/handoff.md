@@ -34,7 +34,8 @@ Build and follow the [shared project recipe](examples/whitewh/auto.md#separate-a
 ## Install the extension
 
 Choose one installation for the entire plan. If any task needs a measured
-**Build** or a **Land** receipt, use the [private Linux source operator](examples/whitewh/control.md).
+**Build**, a [Command check](examples/whitewh/command-stage.md) or a **Land**
+receipt, use the [private Linux source operator](examples/whitewh/control.md).
 The `release` pipeline includes Build and ends at Lead. For Land, select
 the [local Git update pipeline](examples/whitewh/publication.md).
 A [foreground watch](examples/whitewh/auto.md) can drive approved work
