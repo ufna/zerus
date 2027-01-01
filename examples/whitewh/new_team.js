@@ -769,8 +769,8 @@
     ask(caption, revision ?
       t("The request includes this entire draft and your feedback. Keep the file private.",
         "Запрос включает весь черновик и ваши замечания. Храните файл в закрытой папке.") :
-      t("The lead will receive the name, goal, member labels and your notes. Template tasks stay here.",
-        "В запрос войдут название, цель, состав команды и ваши пожелания. Задачи из шаблона останутся здесь."),
+      t("The request includes the name, goal, member labels and your notes. To include current tasks, use Review → Request changes.",
+        "В запрос войдут название, цель, состав команды и ваши пожелания. Чтобы передать и текущие задачи, выберите «Проверка» → «Вернуть на доработку»."),
       t("Download request ↓", "Скачать запрос ↓"), () => {
         saveFile(preview.textContent, "text/plain;charset=utf-8", name);
         $("notice").textContent = t("Give the request to your lead, then import the JSON reply.",
@@ -783,7 +783,11 @@
       t("Constraints or priorities (optional)", "Ограничения и приоритеты (необязательно)"), "feedback");
     const input = el(field, "textarea");
     input.id = "feedback";
-    input.maxLength = 2000;
+    // Keep an oversized paste intact so a trailing constraint cannot vanish.
+    const size = el(field, "small");
+    size.id = "feedbackSize";
+    size.setAttribute("role", "status");
+    input.setAttribute("aria-describedby", size.id);
     input.required = revision;
     input.rows = 3;
     input.placeholder = t("For example, split verification into a separate phase.",
@@ -793,9 +797,18 @@
     const preview = el(details, "pre");
     preview.id = "brief";
     input.oninput = () => {
-      const feedback = input.value.trim();
-      $("accept").disabled = revision && !feedback;
-      preview.textContent = $("accept").disabled ? t("Enter your feedback first.", "Добавьте замечания.") :
+      const value = input.value;
+      const count = value.length > 4000 ? null : length(value);
+      const over = count === null || count > 2000;
+      const feedback = over ? "" : value.trim();
+      size.textContent = over ?
+        t("Shorten the text to 2,000 characters. Your entire paste is still here.",
+          "Сократите текст до 2 000 символов. Вставленный текст сохранён целиком.") :
+        count + t(" / 2,000 characters", " / 2 000 символов");
+      size.classList.toggle("warn", over);
+      input.setAttribute("aria-invalid", String(over));
+      $("accept").disabled = over || (revision && !feedback);
+      preview.textContent = over ? "" : !feedback && revision ? t("Enter your feedback first.", "Добавьте замечания.") :
         leadBrief(data, feedback, revision, language);
     };
     input.oninput();
