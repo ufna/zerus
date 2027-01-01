@@ -35,6 +35,10 @@ session handles. Sessions are acquired on first use and appear as team members
 after a confirmed numeric reply. Use a fresh installation for a different
 count or different approvals.
 
+The [source kit](models.md) can restrict one task or check to approved
+models within a role. Do this after selecting roles and before releasing
+the phase. Check **Choose members and roles** for the remaining slots.
+
 ## Route work by role
 
 Open **Designer → Members and roles**. A slot label identifies one session.

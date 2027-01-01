@@ -37,6 +37,7 @@ FILES = [
         "test_designer.py", "test_source_archive.py", "test_whitewh.py",
         "compatibility.md", "configure.py", "import_fork.py", "test_import_fork.py",
         "roster.md", "test_roster.py", "test_operations.py",
+        "models.md", "models.py", "test_model_policy.py", "test_models.py", "test_model_flow.py",
         "intake.py", "test_intake.py", "operator.md",
         "runner.py", "runner_sandbox.py", "runner.md", "test_runner.py",
         "compile_units.py", "test_compile_units.py", "test_object_cache.py",

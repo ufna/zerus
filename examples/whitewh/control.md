@@ -132,6 +132,8 @@ python3 -IB "$tool" command --operator "$OPERATOR" --offer "$ADD_OFFER" \
 python3 -IB "$tool" view --operator "$OPERATOR"
 ```
 
+Before approving a Standard phase you can [require particular models and
+reasoning levels](models.md) for individual tasks or independent checks.
 Check the whole [phase](README.md#run-a-first-phase), selected workflow
 and all tasks. Copy this **new** offer into `APPROVE_OFFER` if you want to
 release the phase. The default `docs` pipeline sends the task to a worker
