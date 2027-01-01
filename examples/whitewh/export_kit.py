@@ -58,6 +58,8 @@ FILES = [
         "sync.py", "sync_peer.py", "sync.md", "test_sync.py",
         "runner_macos.py", "test_runner_macos.py", "test_worker_selection.py",
         "control.py", "test_control.py", "control.md",
+        "launcher.py", "launcher.md", "launch_team.py", "test_launch_team.py",
+        "launch_gate.py", "test_launch_gate.py", "launch_runtime.py", "test_launch_runtime.py",
         "console.py", "console.md", "console_gate.py", "console_history.py",
         "test_console.py", "test_console_gate.py", "test_console_history.py",
         "recovery.py", "recovery.md", "test_recovery_flow.py", "test_reassign.py",
@@ -146,7 +148,7 @@ def package(destination, revision):
     with destination.open("xb") as file, zipfile.ZipFile(file, "w") as archive:
         for path, raw in sorted(data.items()):
             info = zipfile.ZipInfo("whitewh-teams/" + path)
-            info.external_attr = 0o100644 << 16
+            info.external_attr = (0o100755 if path == "examples/whitewh/launcher.py" else 0o100644) << 16
             archive.writestr(info, raw, compress_type=zipfile.ZIP_DEFLATED)
     return hashlib.sha256(data[MODULE]).hexdigest()
 

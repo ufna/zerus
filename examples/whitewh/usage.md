@@ -5,7 +5,33 @@ installation. Review the redacted data locally, then export a single offline HTM
 file for a phone or desktop. The report has no scripts, external resources, URLs
 or operator controls. Open **Reported counters** on a slot for its breakdown.
 
-## Take a reading
+## Review a phone report in the Linux launcher
+
+Open an active team and choose **Review phone report…**. Check the summary
+and destination before choosing **Save report**. The launcher saves one
+private HTML file. To view it on a phone, transfer only that file through
+an approved channel and open it in a browser. The report is a snapshot.
+It sends no alerts, accepts no answers and needs a fresh review to update.
+
+Expand a phase in **Plan and pipelines** to check task numbers, author
+slots, attempt numbers, stage order and current status. The report covers
+up to eight phases and 64 tasks. A Free phase with an empty queue can
+still take work. A pending close names the build that must pass first.
+The return count includes repeated returns on a single task and a
+return that placed it on hold at the attempt limit.
+
+The report uses fixed labels. It omits custom names, task text, findings,
+session identifiers, paths and tickets. Progress, assignments and usage
+can still be sensitive. The plan comes from the same verified checkpoint
+as the attention counts. If there is no plan checkpoint yet or the route
+cannot be displayed safely, **Plan overview unavailable** appears in both
+the review and the HTML. A changed installation or a checkpoint change
+during collection invalidates the reading.
+
+## Take a usage and attention reading in the terminal
+
+The separate JSON review and export below include usage and attention
+only. They preserve the original snapshot format and approval digest.
 
 Use the trusted kit that installed the team and its private operator directory.
 Use a separate private folder outside any checkout and outside the operator for

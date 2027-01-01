@@ -69,7 +69,7 @@ def installation(owner, generation):
 class Console:
     """One trusted source installation. The existing ticket ledger binds both pages separately."""
 
-    def __init__(self, owner, generation, *, gate=None, expected=None, snapshot=None, tools=None):
+    def __init__(self, owner, generation, *, gate=None, expected=None, snapshot=None, tools=None, stop=None):
         installation(owner, generation)
         require(tools is None or (gate is None and expected is None), "separate_tool_check")
         self.tools = console_gate.ToolCheck(owner, *tools) if tools else None
@@ -79,6 +79,7 @@ class Console:
         self.current_page = "home"
         self.page = 0
         self.snapshot = snapshot
+        self.stop = stop
         if snapshot is not None:
             usage.validate(snapshot)
         self.job = None
@@ -109,6 +110,7 @@ class Console:
         return self.db.execute(sql, args).fetchone()
 
     def request(self, req):
+        require(self.stop is None or not self.stop.is_set(), "closing")
         installation(self.owner, self.generation)
         if req == {"op": "list"}:
             return dict(providers=[TEAM, PANEL] if self.active(self.activation) else [])
@@ -242,7 +244,7 @@ class Console:
             pending = self.row("""SELECT expires FROM view_tickets WHERE token=? AND activation=?
                                   AND surface='page' AND selection IS NULL AND status='unknown'""",
                                token, self.activation)
-            if (not row or row[0] != "active" or not pending
+            if ((self.stop is not None and self.stop.is_set()) or not row or row[0] != "active" or not pending
                     or now >= min(row[1], self.gate.until, pending[0])
                     or self.owner.unsettled() or control.session_update.pending(self.owner)):
                 return dict(status="refused")
@@ -318,24 +320,27 @@ def parse(argv):
     return parser.parse_args(argv)
 
 
-def execute(args):
+def proposed_gate(args, root):
+    fields = {key: getattr(args, key) for key in ("repo", "head", "until", "recipe", "base",
+              "full", "fresh", "branch", "build_file", "land_check")}
+    if not any(v is not None and v is not False for v in fields.values()):
+        return None
+    require(args.until and args.repo and args.head and args.build_file, "incomplete_scope")
+    return console_gate.Gate(root, **fields)
+
+
+def execute(args, *, window=None):
     require(sys.platform == "linux", "linux_required")
     root = control.canonical(args.operator)
     control.private(root.parent)
     control.operator_database(root)
-    fields = {key: getattr(args, key) for key in ("repo", "head", "until", "recipe", "base",
-              "full", "fresh", "branch", "build_file", "land_check")}
-    proposing = any(v is not None and v is not False for v in fields.values())
+    gate = proposed_gate(args, root)
     tools = None
     if args.tools:
         require(len(args.tools) == 1 and args.action == "serve" and args.expect is None
-                and not proposing, "separate_tool_check")
+                and gate is None, "separate_tool_check")
         recipe, digest = args.tools[0]
         tools = (control.canonical(recipe), digest)
-    gate = None
-    if proposing:
-        require(args.until and args.repo and args.head and args.build_file, "incomplete_scope")
-        gate = console_gate.Gate(root, **fields)
     if args.action == "review":
         require(gate and args.panel is None and args.socket is None and not args.usage and not args.expect,
                 "invalid_review")
@@ -364,7 +369,8 @@ def execute(args):
                 require(not tools or folder not in tools[0].parents, "recipe_in_worker_folder")
     snapshot = usage.collect(root, args.generation) if args.usage else None
     with closing(control.OperatorHost(root, cli="/usr/bin/false")) as owner:
-        console = Console(owner, args.generation, gate=gate, expected=args.expect, snapshot=snapshot, tools=tools)
+        console = Console(owner, args.generation, gate=gate, expected=args.expect, snapshot=snapshot, tools=tools,
+                          stop=window.stop if window is not None else None)
         if args.panel:
             # Usage collection or proposal review may have taken time.
             _, current = panel_endpoint(args.panel[0])
@@ -372,6 +378,10 @@ def execute(args):
             control.outside_checkout(path)
         with gateway.serve_at(path) as server:
             server.settimeout(1)
+            if window is not None:
+                # The launcher's private thread owns this loop. No socket
+                # operation can author a proposal or change its approval.
+                return window.serve(server, console)
             print('{"status":"ready"}', flush=True)
             while console.active(console.activation):
                 try:

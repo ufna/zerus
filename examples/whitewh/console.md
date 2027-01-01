@@ -5,6 +5,10 @@ edit drafts, inspect build history or review an operator decision.
 The team keeps its project, approvals, folders and journal. You can
 keep using your installed local providers alongside the console.
 
+For a fresh local team, the [graphical launcher](launcher.md) can
+prepare the settings and switch reviewed proposals over one connection.
+The terminal steps below cover the separate command-line workflow.
+
 This is an opt-in connection for one trusted local user. Anyone with access
 to that user's private socket can operate the team within the existing
 grant, including accepting the proposed local action. Only use a trusted
