@@ -15,8 +15,8 @@ or writes the built-in Tasks or Teams stores.
    macOS. Check the accounts, folders and limits. Open the plan.
 3. For measured builds, command checks or a local branch update on Linux,
    [attach the matching kit](console.md#use-tools-with-an-installed-team)
-   to this installation before approving that phase. Keep the default
-   package ID for this path. The desktop continues to schedule the team.
+   to this installation before approving that phase. For a named team,
+   keep its original desktop key. The desktop continues to schedule the team.
 4. Approve the first phase and follow **Needs attention** for decisions.
 
 Already running a source team through the [Linux launcher](launcher.md)?
@@ -95,7 +95,9 @@ changes over HEAD. These tools stay outside the installed file.
 
 1. Review the Python file. In **Settings → Extensions → My extensions →
    Local providers**, choose **Add provider…** and select that file alone.
-   Check the ID `whitewh.teams` and the digest against the reviewed bytes.
+   Check the default ID `whitewh.teams` or the reviewed
+   [named ID](new-team.md#keep-several-teams-in-the-desktop) and the digest
+   against the reviewed bytes.
    Use [the desktop installation guide](../../docs/provider-sdk.md#install-a-session-provider)
    for runtime requirements on Linux and macOS.
 2. Choose **Choose agents and computers**. Set up the four default slots
@@ -162,7 +164,7 @@ sending a message or changing the task.
 
 If **Before approval** names a **Build**, **Command** or **Land** stage,
 [attach the matching Linux kit](console.md#use-tools-with-an-installed-team)
-to the default installation. For a manual build decision, open the
+to this installation. For a manual build decision, open the
 draft and use **Change pipeline → desktop**. This applies to custom
 pipelines and Free intake too. Check a [pending result](console.md#recover-a-tool-result)
 in its original installation.
@@ -321,8 +323,8 @@ Applying changes the default for future tasks.
 
 For a release that requires a confirmed branch update, add the
 [local Git pipeline](publication.md) under a free name in the catalog.
-It requires a full committed build. The ticket stays with the source
-operator through the final delivery.
+It requires a full committed build. The [installed tools](console.md#use-tools-with-an-installed-team)
+resolve the ticket from the same team's journal through final delivery.
 
 For **branches, loops or collections** use [Session Workflow](workflow.md).
 For a **linear workflow inside a team**, start an empty phase, open **Designer →

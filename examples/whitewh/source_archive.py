@@ -20,11 +20,11 @@ import tarfile
 import tempfile
 
 if __package__:
-    from .configure import recognized, checkpoint_team
+    from .configure import recognized, checkpoint_team, desktop_package
     from .whitewh import FREE_BUILD, pipeline_stages
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from configure import recognized, checkpoint_team
+    from configure import recognized, checkpoint_team, desktop_package
     from whitewh import FREE_BUILD, pipeline_stages
     sys.path.pop(0)
 
@@ -215,6 +215,31 @@ def exportable(host, ticket):
     _inspect(host, ticket, measured=True, allow_landing=True)
 
 
+DEFAULT_PACKAGE = "whitewh.teams"
+
+
+def package_for(host):
+    """Only an attached desktop journal can select a named installation."""
+    record = getattr(host, "record", None)
+    return record["id"] if record is not None else DEFAULT_PACKAGE
+
+
+def reviewed_program(host, program):
+    package = package_for(host)
+    if package == DEFAULT_PACKAGE:
+        return recognized(program)
+    prefix = DEFAULT_PACKAGE + "-"
+    return package.startswith(prefix) and recognized(program, desktop_key=package[len(prefix):])
+
+
+def require_installation(host):
+    """Bind actions and late receipts to the original package, even after the gate closes."""
+    install = host.control(limit=1)
+    _require(install and install[0]["action"] == "install" and
+             install[0]["package"] == package_for(host), "wrong_installation")
+    return install[0]
+
+
 def checked_team(db, program, *, minimum=1):
     try:
         return checkpoint_team(db, program, minimum=minimum)
@@ -259,11 +284,9 @@ def _inspect(host, ticket, *, measured, allow_landing, stage="build", expected_a
     host._current()
     active = host.active(host.generation)
     _require(active and not session_update.pending(host) and not host.unsettled(), "inactive_operator")
-    install = host.control(limit=1)
-    _require(install and install[0]["action"] == "install" and
-             install[0]["package"] == "whitewh.teams", "wrong_installation")
+    install = require_installation(host)
     program = host.db.execute("SELECT program FROM installation").fetchone()[0]
-    _require(active["digest"] == _sha(program) and recognized(program), "unreviewed_program")
+    _require(active["digest"] == _sha(program) and reviewed_program(host, program), "unreviewed_program")
     checkpoint = host.state_dir / "checkpoint"
     _require(checkpoint.is_file() and not checkpoint.is_symlink() and
              checkpoint.with_name("checkpoint.initialized").is_file(), "missing_gate")
@@ -297,9 +320,11 @@ def _inspect(host, ticket, *, measured, allow_landing, stage="build", expected_a
         _require(not landing or measured, "need_full_committed_run")
         phase_build = task["pipeline"] == FREE_BUILD
         _require(not phase_build or measured, "need_fresh_phase_build")
-    result = dict(installation=install[0]["generation"], project=install[0]["project"],
+    result = dict(installation=install["generation"], project=install["project"],
                   generation=host.generation, program=active["digest"], ticket=ticket,
                   task=n, attempt=ordinal, taskSha256=_sha(canonical(task)))
+    if install["package"] != DEFAULT_PACKAGE:
+        result["package"] = install["package"]
     if stage == "command":
         result["stages"] = steps
     if commit := commit_requirement(host, task):
@@ -373,6 +398,7 @@ def status(root, ticket):
 def recover(host, ticket):
     """Look up only a notification the operator already durably admitted."""
     with host._lock(seconds=1):
+        require_installation(host)
         result = read_result(host.db, ticket)
         if result["status"] != "unknown":
             return result

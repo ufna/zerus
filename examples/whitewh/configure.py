@@ -169,7 +169,7 @@ def checkpoint_team(db, source, *, minimum=1):
     return item
 
 
-def recognized(source):
+def recognized(source, *, desktop_key=None):
     """Match the entire program to this kit. Never import or execute the candidate."""
     if type(source) is not bytes or len(source) > MAX_SIZE:
         return False
@@ -182,8 +182,11 @@ def recognized(source):
         if transfer is not None:
             validate_transfer(transfer, operations=operations)
         findings = b'"resultTextBytes":"384"' in source.partition(b"\n")[0]
-        return source == render(int(count[1]), transfer, plan=_literal(source, b"PLAN"), findings=findings,
-                                operations=operations)
+        expected = render(int(count[1]), transfer, plan=_literal(source, b"PLAN"), findings=findings,
+                          operations=operations)
+        if desktop_key is not None:
+            expected = desktop_variant(expected, desktop_key)
+        return source == expected
     except (ValueError, KeyError, TypeError, RecursionError, OverflowError):
         return False
 
@@ -207,15 +210,20 @@ def prepare(count, path, team, *, before=None, cutover=None, findings=False, ope
     return review, program
 
 
+def desktop_package(key):
+    check(type(key) is str and re.fullmatch(r"[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?", key),
+          "Use 1–24 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.")
+    return "whitewh.teams-" + key
+
+
 def desktop_variant(program, key):
     """Give one generated desktop package its own registry entry. Never accept a key from the plan."""
     check(operation_limit(program) == DEFAULT_OPERATIONS, "Larger grants require a source operator")
-    check(type(key) is str and re.fullmatch(r"[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?", key),
-          "Use 1–24 lowercase letters, digits or hyphens. Start with a letter and end with a letter or digit.")
+    package = desktop_package(key)
     header, separator, body = program.partition(b"\n")
     marker = b'"id":"whitewh.teams","name":"WhiteWh Teams"'
     check(separator and header.count(marker) == 1, "Unknown desktop header")
-    variant = f'"id":"whitewh.teams-{key}","name":"WhiteWh Teams / {key}"'.encode("ascii")
+    variant = f'"id":"{package}","name":"WhiteWh Teams / {key}"'.encode("ascii")
     result = header.replace(marker, variant) + separator + body
     check(len(result) <= MAX_SIZE, "Program exceeds the reviewed size limit")
     return result
@@ -235,7 +243,7 @@ def prepare_plan(path, *, findings=False, desktop_key=None, operations=DEFAULT_O
     review, program = plan_bytes(raw, findings=findings, operations=operations)
     if desktop_key is not None:
         program = desktop_variant(program, desktop_key)
-        review.update(desktopPackage="whitewh.teams-" + desktop_key, bytes=len(program),
+        review.update(desktopPackage=desktop_package(desktop_key), bytes=len(program),
                       sha256=hashlib.sha256(program).hexdigest())
     return review, program
 

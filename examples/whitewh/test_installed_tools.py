@@ -1,25 +1,29 @@
 """One desktop schedule, isolated provider and real local gate tools. Synthetic agent inputs."""
+from contextlib import closing
 import json
 import threading
 import time
 import unittest
 from unittest.mock import patch
 
+import configure
 import console
 import console_gate
 import control
 import integration
 import runner
+import test_control
 import test_guide
 import test_landing_check
 
-from scripts.extensions.provider_lab import channel
+from scripts.extensions.provider_lab import channel, session_host
 
 manager = console_gate.session_desktop
 
 
-@test_guide.isolated
-class InstalledTools(unittest.TestCase):
+class InstalledWorkflow:
+    desktop_key = None
+
     def setUp(self):
         suite = self.fixture = test_guide.Builds()
         self.addCleanup(suite.doCleanups)
@@ -27,29 +31,38 @@ class InstalledTools(unittest.TestCase):
         case = self.case = suite.case
         self.repo = suite.area("candidate-release")
         self.registry = case.root / "private-registry"
-        self.name = control.PAGE["provider"]
-        self.program = control.BASE.read_text()
         self.install()
-        self.inputs = ["--registry", str(self.registry), "--program", self.row["digest"]]
 
     def dispatch(self, op, **args):
         return manager.dispatch(self.registry, dict(op=op, **args), cli=self.case.scope["cli"])
 
     def install(self):
-        item, = self.dispatch("add", source=self.program)["providers"]
+        self.name = control.PAGE["provider"]
+        source = control.BASE.read_bytes()
+        if self.desktop_key:
+            self.name += "-" + self.desktop_key
+            source = configure.desktop_variant(source, self.desktop_key)
+        self.program = source.decode()
+        providers = self.dispatch("add", source=self.program)["providers"]
+        item = next(row for row in providers if row["id"] == self.name)
+        self.assertEqual(item["digest"], control.digest(source))
         info = self.repo.stat()
         targets = [dict(computer="", folder=str(self.repo), agent="codex", inode=str(info.st_ino),
                         device=str(info.st_dev), selected={k: origin[k] for k in manager._SESSION_FIELDS})
                    for origin in self.case.origins.values()]
         with patch.object(manager, "_local", return_value=self.case.machine), \
                 patch.object(manager._OwnerCLI, "_run", self.case.owner):
-            self.row, = self.dispatch("enable", id=self.name, digest=item["digest"],
+            providers = self.dispatch("enable", id=self.name, digest=item["digest"],
                                       generation=item["generation"], scope=dict(targets=targets))["providers"]
+        self.row = next(row for row in providers if row["id"] == self.name)
         self.assertEqual(self.row["session"]["phase"], "active")
+        self.inputs = ["--registry", str(self.registry), "--program", self.row["digest"]]
+        if self.desktop_key:
+            self.inputs += ["--desktop-key", self.desktop_key]
 
     def click(self, key, value=None, *, status="applied"):
-        item = self.dispatch("display", request=dict(control.PAGE, op="view"))
-        cmd = dict(control.PAGE, op="command", token=item["token"], id=key)
+        item = self.dispatch("display", request=dict(control.PAGE, provider=self.name, op="view"))
+        cmd = dict(control.PAGE, provider=self.name, op="command", token=item["token"], id=key)
         if value is not None:
             cmd.update(value=value)
         reply = self.dispatch("display", request=cmd)
@@ -70,10 +83,18 @@ class InstalledTools(unittest.TestCase):
                         return
         self.fail("No transition to " + str(kind))
 
+    def check_package(self, scope):
+        self.assertEqual(scope["program"], self.row["digest"])
+        if self.desktop_key:
+            self.assertEqual(scope["package"], self.name)
+        else:
+            self.assertNotIn("package", scope)
+
     def tool(self, action, *options, approve=False):
         args = [action, *self.inputs, *map(str, options)]
         review = console.installed(args)
         self.assertEqual(review["status"], "review")
+        self.check_package(review["scope"])
         self.assertNotIn("ticket", json.dumps(review).lower())
         if not approve:
             return review
@@ -88,7 +109,34 @@ class InstalledTools(unittest.TestCase):
         return ["--stage", stage, "--task", "1", "--attempt", "1"]
 
     def status(self, stage):
-        return console.installed(["status", *self.inputs, *self.attempt(stage)])
+        result = console.installed(["status", *self.inputs, *self.attempt(stage)])
+        self.check_package(result["scope"])
+        return result
+
+    def reject_plain_recovery(self, stage):
+        if not self.desktop_key:
+            return
+        with manager.local_tool(self.registry, self.name, self.row["digest"]) as attached:
+            with attached._lock(), console_gate.attention.snapshot(attached.state_dir / "checkpoint") as db:
+                # Land uses the verified Build's ticket in the publication journal.
+                kind = "command" if stage == "command" else "build"
+                ticket, = db.execute("SELECT ticket FROM stage_run WHERE id=?", (kind + "-1-1",)).fetchone()
+            root = attached.root
+        with closing(session_host.Host(root, cli="/usr/bin/false")) as plain:
+            before = plain.db.total_changes
+            if stage == "land":
+                expected = integration.find(plain.db, ticket)["scopeSha256"]
+                calls = [(integration.cancel, expected), (integration.deliver,)]
+            elif stage == "build":
+                calls = [(runner.recover,), (runner.source.recover,)]
+            else:
+                calls = [(console_gate.command_stage.recover,)]
+            with patch.object(plain, "notify", side_effect=AssertionError):
+                for call, *args in calls:
+                    with self.subTest(operation=call.__module__ + "." + call.__name__):
+                        with self.assertRaisesRegex(runner.ReviewError, "^wrong_installation$"):
+                            call(plain, ticket, *args)
+                        self.assertEqual(plain.db.total_changes, before)
 
     def publish(self):
         f = self.fixture
@@ -116,8 +164,11 @@ class InstalledTools(unittest.TestCase):
         saved = self.status("build")["scope"]
         self.assertEqual(saved["outcome"], "unconfirmed")
         self.assertTrue(saved["evidenceSha256"])
+        self.reject_plain_recovery("build")
         with patch.object(runner, "_measure", side_effect=AssertionError):
             self.tool("recover", *self.attempt("build"), approve=True)
+            with self.assertRaisesRegex(control.Refused, "no_saved_result"):
+                self.tool("recover", *self.attempt("build"))
         self.assertEqual(self.status("build")["scope"]["evidenceSha256"], saved["evidenceSha256"])
         self.assertEqual(self.status("build")["status"], "applied")
         self.assertEqual(integration.tracked(self.repo, target), f.base)
@@ -130,14 +181,62 @@ class InstalledTools(unittest.TestCase):
             self.tool("land", *inputs, "--branch", target, approve=True)
         self.assertEqual(self.status("land")["status"], "confirmed")
         self.assertEqual(integration.tracked(self.repo, target), f.head)
-        with patch.object(integration, "advance", side_effect=AssertionError):
+        self.reject_plain_recovery("land")
+        with patch.object(integration, "advance", side_effect=AssertionError), \
+                patch.object(integration, "_publish", side_effect=AssertionError):
             self.tool("recover", *self.attempt("land"), approve=True)
+            with patch.object(channel.Worker, "invoke", side_effect=AssertionError):
+                self.tool("recover", *self.attempt("land"), approve=True)
         self.assertEqual(integration.tracked(self.repo, target), f.head)
         self.run_until(None)
         self.assertEqual(len(self.case.keys), 1)
         self.assertEqual(len(self.case.messages), len(set(self.case.messages)))
         self.assertEqual(len(list(self.registry.glob("sessions-*"))), 1)
 
+    def test_command_on_the_same_desktop_scheduler(self):
+        (self.repo / "src").mkdir(exist_ok=True)
+        (self.repo / "src/input.txt").write_bytes(b"42")
+        (self.repo / "ready.py").write_bytes(test_landing_check.COMMAND)
+        runner.git(self.repo, "add", "ready.py", "src/input.txt")
+        runner.git(self.repo, "commit", "-m", "New check")
+        head = runner.git(self.repo, "rev-parse", "HEAD").strip().decode()
+        policy = self.case.root / "private.json"
+        policy.write_bytes(runner.canonical(test_landing_check.policy()))
+        policy.chmod(0o600)
+        self.tool("attach", approve=True)
+        for key in ("designer", "catalog", "builder"):
+            self.click(key)
+        self.click("append-gate", "command")
+        self.click("save", "preflight")
+        self.click("home")
+        self.click("add", "Run one committed check")
+        self.click("open", "1")
+        self.click("pipeline", "preflight")
+        self.click("home")
+        self.click("approve")
+        self.run_until("command")
+        invoke = channel.Worker.invoke
+        def lost_reply(worker, host, method, event):
+            result = invoke(worker, host, method, event)
+            if method == "notify":
+                raise TimeoutError
+            return result
+        with patch.object(channel.Worker, "invoke", lost_reply), self.assertRaises(TimeoutError):
+            self.tool("command", "--repo", self.repo, "--head", head, "--policy", policy, approve=True)
+        self.assertEqual(self.status("command")["status"], "unknown")
+        self.reject_plain_recovery("command")
+        with patch.object(channel.Worker, "invoke", lost_reply), \
+                patch.object(console_gate.command_stage, "run", side_effect=AssertionError):
+            self.tool("recover", *self.attempt("command"), approve=True)
+            with self.assertRaisesRegex(control.Refused, "no_saved_result"):
+                self.tool("recover", *self.attempt("command"))
+        self.assertEqual(self.status("command")["status"], "applied")
+        self.run_until(None)
+        self.assertEqual(len(self.case.keys), 1)
+
+
+@test_guide.isolated
+class InstalledTools(InstalledWorkflow, unittest.TestCase):
     def test_aborted_land_needs_exact_cancellation_and_does_not_change_the_ref(self):
         target, inputs = self.publish()
         self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
@@ -252,43 +351,6 @@ class InstalledTools(unittest.TestCase):
             self.tool("build", *inputs, "--recipe", self.fixture.recipe, approve=True)
         self.assertEqual(self.status("build")["status"], "applied")
 
-    def test_command_on_the_same_desktop_scheduler(self):
-        (self.repo / "src").mkdir(exist_ok=True)
-        (self.repo / "src/input.txt").write_bytes(b"42")
-        (self.repo / "ready.py").write_bytes(test_landing_check.COMMAND)
-        runner.git(self.repo, "add", "ready.py", "src/input.txt")
-        runner.git(self.repo, "commit", "-m", "New check")
-        head = runner.git(self.repo, "rev-parse", "HEAD").strip().decode()
-        policy = self.case.root / "private.json"
-        policy.write_bytes(runner.canonical(test_landing_check.policy()))
-        policy.chmod(0o600)
-        self.tool("attach", approve=True)
-        for key in ("designer", "catalog", "builder"):
-            self.click(key)
-        self.click("append-gate", "command")
-        self.click("save", "preflight")
-        self.click("home")
-        self.click("add", "Run one committed check")
-        self.click("open", "1")
-        self.click("pipeline", "preflight")
-        self.click("home")
-        self.click("approve")
-        self.run_until("command")
-        invoke = channel.Worker.invoke
-        def lost_reply(worker, host, method, event):
-            result = invoke(worker, host, method, event)
-            if method == "notify":
-                raise TimeoutError
-            return result
-        with patch.object(channel.Worker, "invoke", lost_reply), self.assertRaises(TimeoutError):
-            self.tool("command", "--repo", self.repo, "--head", head, "--policy", policy, approve=True)
-        self.assertEqual(self.status("command")["status"], "unknown")
-        with patch.object(channel.Worker, "invoke", lost_reply):
-            self.tool("recover", *self.attempt("command"), approve=True)
-        self.assertEqual(self.status("command")["status"], "applied")
-        self.run_until(None)
-        self.assertEqual(len(self.case.keys), 1)
-
     def test_old_approval_cannot_attach_to_a_reinstalled_team(self):
         proposal = self.tool("attach")
         disabled, = self.dispatch("disable", id=self.name, generation=self.row["generation"])["providers"]
@@ -354,3 +416,38 @@ class InstalledTools(unittest.TestCase):
             with self.assertRaises(control.Refused):
                 self.tool(action, *self.attempt("land"))
         self.assertEqual(self.status("land")["status"], "unknown")
+
+
+@test_guide.isolated
+class NamedInstalledTools(InstalledWorkflow, unittest.TestCase):
+    desktop_key = "release-1"
+
+    def test_named_approvals_require_their_own_key_and_program(self):
+        first = self.inputs
+        review = self.tool("attach")
+
+        # Install another real package in this same registry using separate
+        # scripted sessions. The two programs differ only in their headers.
+        self.case = test_control.Control()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.desktop_key = "release-2"
+        self.install()
+        second = self.inputs
+        other = self.tool("attach")
+        self.assertNotEqual(review["scope"]["program"], other["scope"]["program"])
+        self.assertNotEqual(review["scopeSha256"], other["scopeSha256"])
+        self.assertEqual(len(self.dispatch("list")["providers"]), 2)
+
+        with patch.object(manager._ToolJournal, "notify", side_effect=AssertionError):
+            for args, wrong, approval in ((first, second, review), (second, first, other)):
+                for bad in (args[:-2], [*args[:-1], "missing"], [*args[:-1], wrong[-1]]):
+                    with self.assertRaises(manager.Failure):
+                        console.installed(["attach", *bad, "--expect", approval["scopeSha256"]])
+                with self.assertRaisesRegex(control.Refused, "invalid_desktop_key"):
+                    console.installed(["attach", *args[:-1], "Invalid/key"])
+                with self.assertRaisesRegex(control.Refused, "changed_proposal"):
+                    console.installed(["attach", *wrong, "--expect", approval["scopeSha256"]])
+        for args, approval in ((first, review), (second, other)):
+            result = console.installed(["attach", *args, "--expect", approval["scopeSha256"]])
+            self.assertEqual(result["status"], "applied")
