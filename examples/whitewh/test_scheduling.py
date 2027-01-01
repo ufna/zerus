@@ -98,6 +98,20 @@ class Scheduling(unittest.TestCase):
         self.assertNotIn("planning", self.meta())
         self.assertLess(list(self.port.requests).index("work-1-1"), list(self.port.requests).index("work-2-1"))
 
+    def test_an_unlisted_task_cannot_overtake_a_pending_lead_choice(self):
+        self.draft(6)
+        self.click("approve")
+        key = "consult-0-1"
+        self.port.hold.add(key)
+        self.app.until(lambda r: key in r["pending"])
+        self.assertEqual(self.meta()["inbox"][0]["options"], [1, 2, 3, 4])
+        for _ in range(6):
+            self.app.step()
+        self.assertFalse(any(k.startswith("work-") for k in self.port.requests))
+        self.port.replies[key]["result"] = 4
+        self.app.state("done")
+        self.assertEqual(next(k for k in self.port.requests if k.startswith("work-")), "work-4-1")
+
     def test_timeout_unblocks_work_without_inferring_a_reply(self):
         self.draft()
         self.click("approve")

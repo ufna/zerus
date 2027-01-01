@@ -712,10 +712,10 @@ class Project:
         ready = [t for t in self.tasks.values() if t["state"] == "queued" and not self.wait(t)]
         policy = m.get("planning", {})
         preferred = policy.get("preferred")
-        # A consultation may defer its named candidates briefly. An urgent
-        # task, a check or any other phase can still use an available slot.
+        # A bounded ballot shows only the front of the queue. Do not let
+        # later ordinary work in that phase overtake the entire ballot.
         if policy and (order := pending_order(m)) and current_order(self, order):
-            ready = [t for t in ready if t["n"] not in order["options"]]
+            ready = [t for t in ready if t["phase"] != policy["phase"] or t.get("urgent") or not unstarted(t)]
         # Drain submitted work before starting another job. Gates run alone.
         ready.sort(key=lambda t: (self.stages(t)[t["index"]] not in GATES,
                                   not t["index"], not t.get("urgent"), not t["note"],
