@@ -91,6 +91,7 @@ class Panels(Installation):
         self.assertEqual(self.service.request(self.groups), empty)
         with patch.object(session_views._Display, "invoke") as invoke:
             self.assertEqual(self.service.request(self.groups), empty)
+            self.assertEqual(self.service.request(dict(self.groups, notices="1")), empty)
             invoke.assert_not_called()
         self.assertEqual(self.service.request(offer), {"status": "applied"})
         self.host.revoke()
@@ -245,8 +246,30 @@ API = {"groups": 1}
 def groups(path, event):
     probe(path)
     probe(path.with_name("sidecar"))
+    if event:
+        assert event == {"features": ["notices/1"]}
+        return {"groups": [], "notices": ["Probe overdue"]}
     return {"groups": []}
 '''
+
+    def test_notice_hint_reaches_only_exact_opt_ins_on_the_read_only_mount(self):
+        query = dict(self.groups, notices="1")
+        self.assertEqual(self.service.request(query), dict(generation=self.host.generation, groups=[]))
+        for version in (True, "1", 1.0, 2, 1):
+            self.program.write_text(self.source + f"\nAPI['notices'] = {version!r}")
+            digest = sha256(self.program.read_bytes()).hexdigest()
+            self.assertEqual(session_update.upgrade(self.host, self.program, digest), "active")
+            service = session_views.SessionViews([self.host])
+            legacy = dict(generation=self.host.generation, groups=[])
+            with self.subTest(version=version), patch.object(session_host.Host, "connect") as port, \
+                    patch.object(session_host.Host, "_run") as cli:
+                self.assertEqual(service.request(self.groups), legacy)
+                expected = dict(legacy, notices=["Probe overdue"]) if type(version) is int and version == 1 else legacy
+                self.assertEqual(service.request(query), expected)
+                port.assert_not_called()
+                cli.assert_not_called()
+                self.assertFalse(self.host._has("view_tickets"))
+        self.assertFalse(self.host.audit())
 
     def test_import_and_method_cannot_initialize_or_modify_state(self):
         state = self.host.state_dir
@@ -295,11 +318,39 @@ def groups(path, event):
         handle = port(dict(op="receipt", request=effect))["session"]
         return dict(handle=handle, label=f"Member {n}", primary=False), origin
 
-    def project(self, report):
+    def project(self, report, *, notices=False):
         with patch.object(session_views._Display, "invoke", return_value=report) as invoke:
-            result = self.service.request(self.groups)
-            invoke.assert_called_once_with(self.host.generation, "groups", {})
+            hint = {"notices": "1"} if notices else {}
+            result = self.service.request(dict(self.groups, **hint))
+            invoke.assert_called_once_with(self.host.generation, "groups", hint)
             return result
+
+    def test_notices_are_optional_distinct_from_clear_and_cannot_grant_a_tab(self):
+        empty = dict(generation=self.host.generation, groups=[])
+        self.assertEqual(self.project(dict(groups=[]), notices=True), empty)
+        self.assertEqual(self.project(dict(groups=[], notices=[]), notices=True), dict(empty, notices=[]))
+        member, _ = self.start()
+        group = dict(id="g", label="Project", members=[member])
+        report = dict(groups=[group], memberTabs=1)
+        expected = self.project(report)
+        labels = ["Review pending", "Проверка"]
+        self.assertEqual(self.project(dict(report, notices=labels), notices=True),
+                         dict(expected, notices=labels))
+        with self.assertRaises(channel.ProtocolError):
+            self.project(dict(report, notices=labels))
+        with self.assertRaises(channel.ProtocolError):
+            forged = dict(group, members=[dict(member, handle=uuid.uuid4().hex)])
+            self.project(dict(groups=[forged], notices=labels), notices=True)
+
+    def test_notice_report_is_all_or_nothing(self):
+        bad = [None, "x", {}, [None], [["x"]], [{"label": "x"}], ["x", "x"], list("123456789")]
+        bad.extend(["ok", label] for label in ("", " pad", "x ", "a\x00b", "a\u202eb", "a\ud800b", "🌱"*97))
+        for labels in bad:
+            with self.subTest(labels=labels), self.assertRaises(channel.ProtocolError):
+                self.project(dict(groups=[], notices=labels), notices=True)
+        for report in (dict(notices=[]), dict(groups=[], notices=[], action="start")):
+            with self.assertRaises(channel.ProtocolError):
+                self.project(report, notices=True)
 
     def test_attachment_projects_the_original_launch_only_with_the_full_approved_origin(self):
         chosen = dict(machine_id=self.machine, launch_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()),
@@ -499,6 +550,10 @@ def groups(path, event):
         members = [dict(self.start(n)[0], label=label) for n in range(64)]
         groups = [dict(id=str(n), label=label, members=members[n:n+4]) for n in range(0, 64, 4)]
         result = self.project(dict(groups=groups, memberTabs=1))
+        notices = ["🌱" * 95 + str(i) for i in range(8)]
+        combined = self.project(dict(groups=groups, memberTabs=1, notices=notices), notices=True)
+        self.assertEqual(combined, dict(result, notices=notices))
+        self.assertLess(len(json.dumps(combined, ensure_ascii=False).encode()), channel.VIEW_BYTES)
         self.assertEqual([g["id"] for g in result["groups"]], [g["id"] for g in groups])
         self.assertEqual(sum(len(g["members"]) for g in result["groups"]), 64)
         self.assertLess(len(json.dumps(result, ensure_ascii=False).encode()), channel.VIEW_BYTES)
@@ -551,16 +606,23 @@ def groups(path, event):
 
     def test_bad_request_and_busy_installation_never_reach_guest(self):
         with patch.object(session_views._Display, "invoke") as invoke:
+            for value in (None, 1, True, 1.0, [], {}, "01", "2", "1 "):
+                with self.subTest(value=value), self.assertRaises(channel.ProtocolError):
+                    self.service.request(dict(self.groups, notices=value))
             for req in (dict(self.groups, selection=None), dict(self.groups, provider="other.demo"),
-                        dict(self.groups, event={}), dict(self.groups, handle=uuid.uuid4().hex)):
+                        dict(self.groups, event={}), dict(self.groups, handle=uuid.uuid4().hex),
+                        dict(self.groups, notices="1", features=[])):
                 with self.assertRaises(channel.ProtocolError):
                     self.service.request(req)
             with self.host._lock():
                 self.assertEqual(self.service.request(self.groups),
                                  {"status": "busy", "generation": self.host.generation})
+                self.assertEqual(self.service.request(dict(self.groups, notices="1")),
+                                 {"status": "busy", "generation": self.host.generation})
                 with self.host.db:
                     self.host.db.execute("UPDATE installation SET state='closing'")
                 self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
+                self.assertEqual(self.service.request(dict(self.groups, notices="1")), {"status": "unavailable"})
             self.host.revoke()
             self.assertEqual(self.service.request(self.groups), {"status": "unavailable"})
             invoke.assert_not_called()

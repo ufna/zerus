@@ -28,8 +28,9 @@ The [New team editor](new-team.md) prepares a Standard plan before
 installation. [Named desktop packages](new-team.md#keep-several-teams-in-the-desktop)
 let several teams run side by side within the four local provider slots.
 Each requires separate approval. The multi-team [queue](decisions.md#decide-on-a-report)
-works with private source operators. The desktop has a separate Waiting
-page per team. You can also give the plan JSON format to an ordinary Lead
+works with private source operators. The desktop [collects notices](attention.md#desktop)
+across active teams. Each team's Waiting page controls its own decisions.
+You can also give the plan JSON format to an ordinary Lead
 session. The [Linux planner](planner.md) can ask one local Lead for
 the first proposal and return the draft with feedback for up to seven
 revisions. Import a reply to compare assignments, checks and dependencies.

@@ -92,13 +92,20 @@ def _group_label(value):
     return value
 
 
-def _project_groups(host, report):
-    views._check(type(report) is dict and set(report) in ({"groups"}, {"groups", "memberTabs"})
+def _project_groups(host, report, *, notices=False):
+    views._check(type(report) is dict and "groups" in report and set(report) <= {"groups", "memberTabs", "notices"}
                  and type(report["groups"]) is list and len(report["groups"]) <= 16)
     if "memberTabs" in report:
         views._check(type(report["memberTabs"]) is int and report["memberTabs"] == 1)
-    bindings = {}
-    groups, ids, handles = [], set(), set()
+    result = {"groups": []}
+    if "notices" in report:
+        labels = report["notices"]
+        views._check(notices and type(labels) is list and len(labels) <= 8)
+        for label in labels:
+            views._text(label)
+        views._check(len(set(labels)) == len(labels))
+        result["notices"] = labels
+    bindings, ids, handles = {}, set(), set()
     for group in report["groups"]:
         views._check(type(group) is dict and set(group) == {"id", "label", "members"}
                      and lab.valid_id(group["id"]) and group["id"] not in ids)
@@ -125,8 +132,8 @@ def _project_groups(host, report):
                 item["selection"] = selection
                 bindings[selection] = handle
             members.append(item)
-        groups.append(dict(id=group["id"], label=label, members=members))
-    return groups, bindings
+        result["groups"].append(dict(id=group["id"], label=label, members=members))
+    return result, bindings
 
 
 class SessionViews:
@@ -152,18 +159,18 @@ class SessionViews:
         registry.registry[name] = (host.root, host.cli, project, host.generation)
         return registry
 
-    def _projection(self, host, name, generation):
+    def _projection(self, host, name, generation, *, notices=False):
         views._check(_valid_uuid(generation))
         display = _Display(host)
         key = (name, generation)
-        projection = ([], {})
+        projection = ({"groups": []}, {})
         if key not in self._unsupported_groups:
             try:
-                report = display.invoke(generation, "groups", {})
+                report = display.invoke(generation, "groups", {"notices": "1"} if notices else {})
             except channel.UnsupportedMethod:
                 self._unsupported_groups.add(key)
             else:
-                projection = _project_groups(host, report)
+                projection = _project_groups(host, report, notices=notices)
         if not display.active(generation):
             return None
         return projection
@@ -177,9 +184,13 @@ class SessionViews:
                         result.append(name)
             return {"providers": result}
         if (type(req) is not dict or req.get("op") not in channel.DISPLAY_METHODS
-                or (req["op"] == "groups" and set(req) != {"op", "provider"})
                 or not isinstance(req.get("provider"), str) or req["provider"] not in self.registry):
             raise channel.ProtocolError("unsupported display request")
+        if req["op"] == "groups":
+            # Desktop management requests use string versions. Member
+            # resolution always makes the original request without a hint.
+            views._check(set(req) == {"op", "provider"}
+                         or (set(req) == {"op", "provider", "notices"} and req["notices"] == "1"))
         name = req["provider"]
         root, cli, project, generation = self.registry[name]
         with closing(Host(root, cli=cli)) as host:
@@ -206,10 +217,10 @@ class SessionViews:
                         # Only an active, matching registration can report contention.
                         views._check(_valid_uuid(generation))
                         return {"status": "busy", "generation": generation}
-                    projection = self._projection(host, name, generation)
+                    projection = self._projection(host, name, generation, notices="notices" in req)
                     if projection is None:
                         return {"status": "unavailable"}
-                    return {"generation": generation, "groups": projection[0]}
+                    return {"generation": generation, **projection[0]}
                 if req["op"] == "outcome" and host._has("view_tickets"):
                     # This installation has one package and project for life.
                     # Never call a successor to resolve an earlier generation.

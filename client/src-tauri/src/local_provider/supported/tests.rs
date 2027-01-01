@@ -23,6 +23,25 @@ fn loss_of_a_management_reply_requires_reloading_the_registry() {
 }
 
 #[test]
+fn only_the_embedded_membership_read_negotiates_notices() {
+    let groups = json!({"op":"groups","provider":"example.forecast"});
+    assert_eq!(
+        display_request(groups),
+        json!({"op":"display","request":{"op":"groups","provider":"example.forecast","notices":"1"}})
+    );
+    for request in [
+        json!({"op":"list"}),
+        json!({"op":"view","surface":"page","selection":null,"provider":"example.forecast"}),
+        json!({"op":"command","id":"groups","token":"a".repeat(32),"provider":"example.forecast"}),
+    ] {
+        assert_eq!(
+            display_request(request.clone()),
+            json!({"op":"display","request":request})
+        );
+    }
+}
+
+#[test]
 fn no_paths_programs_or_approval_bits_from_the_renderer() {
     let generation = "c".repeat(32);
     let valid = json!({"op":"enable","id":"example.focus-queue","generation":generation});

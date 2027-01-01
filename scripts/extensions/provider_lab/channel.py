@@ -168,7 +168,13 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
                     edit = fixture.API.get("graph.edit")
                     if type(edit) is int and edit == 1:
                         event = dict(event, features=["graph.edit/1"])
+                elif method == "groups":
+                    version = fixture.API.get("notices")
+                    notices = event == {"notices": "1"} and type(version) is int and version == 1
+                    event = {"features": ["notices/1"]} if notices else {}
                 report = getattr(fixture, method)(Path("checkpoint"), event)
+                if method == "groups" and not notices and isinstance(report, dict) and "notices" in report:
+                    raise ProtocolError("unsolicited notices")
                 _send(pipe, {"step": token, "done": report}, VIEW_BYTES)
                 continue
 

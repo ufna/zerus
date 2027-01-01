@@ -515,14 +515,22 @@ for isolated tests and the remaining conditions for full replacement.
 
 The [optional groups method](provider-sdk.md#optional-methods) makes an
 installation visible in the ordinary Sessions list. It grants no session
-operations. The guest sees an empty event. It can describe only its own
+operations. The guest normally sees an empty event. It can describe only its own
 confirmed starts using opaque handles. The operator checks each against
 the indexed start receipt, pinned launch and approved machine. An attached
 member must match the complete origin on the approved slot. A send or
 an unconfirmed start establishes no membership. An approved update can
 reuse the original handles. Rebuild the registry at each activation.
 
-The desktop sends only `{"op":"groups","provider":"demo.foundry"}`.
+The renderer sends `{"op":"groups","provider":"demo.foundry"}`.
+For the embedded operator the native desktop adds `"notices":"1"` to
+that request. The external display socket keeps the original request.
+Only modules advertising integer `API["notices"] = 1` receive
+`{"features":["notices/1"]}` for this read. Their optional
+[notices](provider-sdk.md#optional-methods) are displayed together on
+**Local providers**, even with no members. Selecting **Open** switches
+pages without submitting a command. An older client can still read the
+same provider's groups without notices. Resolving a member never requests them.
 The operator returns the generation and replaces each handle with the
 machine, launch, run and conversation UUIDs from the original binding.
 The desktop matches all four locally, excludes archives and suppresses
@@ -531,8 +539,9 @@ binding takes precedence. The provider ID, generation and group ID
 together distinguish groups.
 
 A visible desktop polls the discovered providers serially, waiting ten
-seconds between passes. One busy read may retain the previous projection
-only for the same verified active generation. A second busy read, failed
+seconds between passes. One busy read may retain the previous membership
+only for the same verified active generation. Notices clear on the first
+busy read. A second busy read, failed
 validation, unavailable installation, hidden window or pause clears it. An explicit
 unsupported method is remembered for that registration. The program and
 checkpoint are read-only during the probe, including module import.

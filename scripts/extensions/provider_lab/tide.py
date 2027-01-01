@@ -120,7 +120,7 @@ def _step(path, call, native):
     return _summary(state)
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "groups": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notices": 1}
 
 
 def groups(path, event):
@@ -129,7 +129,11 @@ def groups(path, event):
     members = [{"handle": sessions[name], "label": name, "primary": False}
                for name in PROBE_NAMES if name in sessions]
     group = {"id": "main", "label": "Tide probes", "members": members}
-    return {"groups": [group] if members else []}
+    result = {"groups": [group] if members else []}
+    if "notices/1" in event.get("features", ()):
+        result["notices"] = [f"{name} probe is degraded"
+                             for name, code in zip(PROBE_NAMES, state.get("reports", [])) if code == 2]
+    return result
 
 
 def _panel(path):
