@@ -70,6 +70,23 @@ class PlanApproval(unittest.TestCase):
         self.click("home")
         self.untouched()
 
+    def test_subteam_cannot_offer_a_correction_reserved_for_the_primary_lead(self):
+        self.draft([task(1, "release"), task(2, "check", [1])], [task(3)])
+        self.click("open", "1")
+        self.click("settings")
+        self.click("rounds", "1 lead")
+        self.click("home")
+        self.click("open", "2")
+        self.click("settings")
+        self.click("routing")
+        self.click("subteam")
+        self.click("delegate", "1")
+        self.click("home")
+        rows = self.review()
+        limit = next(row["value"] for row in rows if row["label"] == "#1 at the limit")
+        self.assertIn("Hold for you", limit)
+        self.assertNotIn("may request", limit)
+
     def test_one_decision_preserves_barrier_and_survives_lost_command_and_send_replies(self):
         self.draft()
         self.owner.hold.add("review-1-1")

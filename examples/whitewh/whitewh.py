@@ -1619,6 +1619,20 @@ def escalation_current(p, item):
             and task == p.tasks.get(task["n"]) and item["scope"] == proposal_scope(p, task))
 
 
+def correction_route(p, task):
+    """Whether this route can ever consult the primary Lead at the limit."""
+    return (executor(task, "lead") == 1 and "baseline" not in task
+            and any(k in ("review", "test") and executor(task, k) != 1 for k in p.stages(task)))
+
+
+def correction_label(p, task):
+    if not task.get("escalate"):
+        return "Hold for you"
+    if not correction_route(p, task):
+        return "Hold for you. This route cannot ask slot 1 for another correction"
+    return "Slot 1 may request one extra correction after eligible Review or Test returns"
+
+
 def correction(p, task, consult):
     """Only a continuous series of independent returns may reach the Lead."""
     m, n, limit = p.meta, task["n"], task["rounds"]
@@ -1911,7 +1925,8 @@ class Page:
             note = f"Wave {waves[t['n']]}  " if waves else ""
             priority = "Urgent  /  " if t.get("urgent") else ""
             self.row(f"{note}#{t['n']}  {priority}{self.p.role(t['owner'])}  {self.p.label(t)}",
-                     f"{deps}{t['text']}  /  {t['pipeline']}" + ("  /  Lead retry" if t.get("escalate") else "")
+                     f"{deps}{t['text']}  /  {t['pipeline']}"
+                     + ("  /  Lead retry" if t.get("escalate") and correction_route(self.p, t) else "")
                      + (f"  /  Standby {t['standby']}" if "standby" in t else ""))
         if tasks:
             self.view["graph"] = graph(tasks)
@@ -1975,7 +1990,7 @@ def review_assignment(p, t):
     elif "parent" in t:
         rows.row(key + " sub-team", f"Reports to slot {t['sublead']} for #{t['parent']}")
     if t.get("escalate"):
-        rows.row(key + " at the limit", "The Lead may request one extra correction.")
+        rows.row(key + " at the limit", correction_label(p, t))
     if "standby" in t:
         rows.row(key + " standby", f"Slot {t['standby']} only if the first assignment was never delivered.")
     elif options := p.alternatives(t):
@@ -2573,7 +2588,7 @@ def full_task(ui):
         pin = t["commit"]
         ui.row(f"Git range / {pin['work']}", f"Base {pin['base']}  /  Head {pin['head']}")
     ui.row("Pipeline", t["pipeline"] + "  /  " + flow(p.stages(t)[1:])
-           + ("  /  Lead may request one extra correction" if t.get("escalate") else "")
+           + ("  /  " + correction_label(p, t) if t.get("escalate") else "")
            + (f"  /  Standby slot {t['standby']}" if "standby" in t else ""))
     role = ("Sub-team lead  /  " if "children" in t else
             f"Sub-team for #{t['parent']}  /  " if "parent" in t else "")
@@ -2735,9 +2750,7 @@ def settings(ui):
             else:
                 t.pop("escalate", None)
 
-        policy = "Slot 1 may request one extra correction" if t.get("escalate") else "Hold for you"
-        ui.row("At the review limit", policy + ". Only independent Review or Test returns qualify. "
-               "Every required stage runs again.")
+        ui.row("At the review limit", correction_label(p, t) + ". Every required stage runs again on retry.")
         ui.action("rounds", "Set attempt limit", attempts,
                   "1 to 5 for a hold, or e.g. 2 lead for one extra correction at the Lead's choice")
         ui.row("Output rules", "Use one exact name or paths with up to 8 files or modules, separated by commas. "
