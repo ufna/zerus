@@ -68,6 +68,8 @@ confirmed or cancelled local update. A Build notification with an
 committed the notification, status becomes `refused`. A fresh review
 can send the identical saved measurement under a new ID, up to four
 notification attempts in total. The measurement itself is never repeated.
+If status reports `missingNotification`, the journal records an admission
+whose receipt is missing. This outcome cannot authorize another delivery.
 
 If there is no measurement, or the result should be discarded, open
 **Workflow → Waiting for you → Hold task and discard build result**.

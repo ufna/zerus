@@ -747,7 +747,11 @@ def _read_result(db, ticket, *, original=False):
             journal = [tuple(r) for r in db.execute("""SELECT outcome,generation,input_digest FROM control
                 WHERE request=? AND action='notify' ORDER BY seq LIMIT 3""", (request,))]
             if not note:
-                _require(not journal, "changed_notification")
+                # Preserve the cache reader's distinction between an
+                # unconfirmed origin and a substituted receipt. A journal
+                # without its notification never proves non-admission.
+                if journal:
+                    result.update(status="unconfirmed", missingNotification=True)
                 previous = None
                 continue
             _require(not attempt or previous == "refused", "changed_notification")
@@ -1229,7 +1233,7 @@ def recover(host, ticket, *, reviewed=None):
     with host._lock(seconds=1):
         result = _read_result(host.db, ticket)
         if reviewed is not None:
-            _require(reviewed == result, "changed_notification")
+            _require(reviewed == result and not result.get("missingNotification"), "changed_notification")
         attempt = result.get("notificationAttempt", 1) - 1
         if reviewed is not None and "receipt" in result and result["status"] in ("unconfirmed", "refused"):
             # Only a separately reviewed delivery may cross this boundary.
