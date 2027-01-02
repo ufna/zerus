@@ -48,7 +48,7 @@ impl VerifiedLaunch<'_> {
               WHERE name=?1 AND conversation=?2 AND seq>?3 ORDER BY seq LIMIT ?5",
         )?;
         let mut rows = query.query(params![
-            self.journal,
+            self.journal(),
             self.origin.conversation_id,
             cursor,
             ROW_BYTES,
@@ -165,7 +165,7 @@ mod tests {
                     name: "kimi/example/current".into(),
                     ..origin()
                 },
-                journal: "original".into(),
+                record: json!({"name":"original"}),
             };
             let mut record = json!({"agent":"kimi","name":"original","run_id":"run",
                 "conversation_id":"conversation","active_tools":{},"subagents":{}});
@@ -209,7 +209,7 @@ mod tests {
                         name: format!("{agent}/example/current"),
                         ..origin()
                     },
-                    journal: "original".into(),
+                    record: json!({"name":"original"}),
                 };
                 let mut record = json!({"agent":agent,"name":"original","run_id":"run",
                     "conversation_id":"conversation","active_tools":{},"subagents":{}});
@@ -252,7 +252,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let worker = VerifiedLaunch {
             origin: &origin(),
-            journal: "original".into(),
+            record: json!({"name":"original"}),
         };
         let read = |after| worker.events(temp.path(), after).unwrap();
         let empty = |cursor| json!({"cursor":cursor,"gap":false,"events":[]});
@@ -305,7 +305,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let worker = VerifiedLaunch {
             origin: &origin(),
-            journal: "original".into(),
+            record: json!({"name":"original"}),
         };
         let db = journal(temp.path());
         db.execute(

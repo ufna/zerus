@@ -111,7 +111,12 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
     def test_owner_review_then_one_provider_job_on_a_direct_model(self):
         self.trial(approve=True)
 
-    def trial(self, approve):
+    @unittest.skipUnless(os.environ.get("ZERUS_TEST_DISPOSABLE_HOOKS") == "1",
+                         "requires a separate owner in a disposable profile")
+    def test_owner_turn_tracks_only_the_pending_provider_job(self):
+        self.trial(True, established=True)
+
+    def trial(self, approve, *, established=False):
         with patch.object(sys, "path", [str(test_pause.REPO), *sys.path]):
             from scripts.extensions.provider_lab.session_host import Host
 
@@ -165,13 +170,28 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
                 self.assertEqual(host.audit(), [launch])
                 self.assertEqual(model_api_fixture.requests(fx.root), [])
                 if approve:
-                    self.first_job(host, port, start, info, binding)
+                    self.first_job(host, port, start, info, binding, established)
             finally:
                 host.revoke()
 
-    def first_job(self, host, port, start, info, binding):
+    def first_job(self, host, port, start, info, binding, established):
         self.accept_fixture_hooks(info, binding)
         fx = self.fx
+        if established:
+            # Give this private session a real conversation before the
+            # operator acquires it. This turn belongs to the test owner.
+            self.wait("Expected an empty composer",
+                      lambda: self.inspect(binding["name"]).get("first_message_can_send"))
+            bootstrap = "Start the test conversation."
+            fx.t("send-keys", "-t", binding["pane"], "-l", bootstrap)
+            self.wait("Expected the initial draft", lambda: bootstrap in
+                      fx.t("capture-pane", "-p", "-t", binding["pane"]))
+            time.sleep(.35)  # Keep Enter out of Codex's native paste burst.
+            fx.t("send-keys", "-t", binding["pane"], "Enter")
+            self.wait("Expected the initial reply", lambda: model_api_fixture.REPLY in
+                      fx.t("capture-pane", "-p", "-t", binding["pane"]))
+            self.wait("Expected an idle conversation", lambda:
+                      fx.binding(binding["name"]).get("activity") == "idle")
 
         def receipt(request):
             host.pump()
@@ -184,9 +204,12 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
         prompt = "Respond with the fixture marker."
         job = dict(op="send", id="job", session=launched["session"], text=prompt)
         self.assertEqual(port(job), dict(status="unknown"))
-        self.wait("Expected provider delivery", lambda: receipt(job))
-        self.wait("Expected the fixture response", lambda: model_api_fixture.REPLY in
-                  fx.t("capture-pane", "-p", "-t", binding["pane"]))
+        if established:
+            self.observe_turn(host, job, prompt, receipt)
+        else:
+            self.wait("Expected provider delivery", lambda: receipt(job))
+            self.wait("Expected the fixture response", lambda: model_api_fixture.REPLY in
+                      fx.t("capture-pane", "-p", "-t", binding["pane"]))
         host.pump()
         # A separate thread title request can quote the instruction. Count
         # only the original full body, including its private result ticket.
@@ -197,6 +220,38 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
                  if r["method"] == "POST" and r["prompt"] == original]
         self.assertEqual([(r["route"], r["model"]) for r in posts], [("/v1/responses", MODEL)])
         self.assertEqual(len(host.audit()), 2)
+
+    def observe_turn(self, host, job, prompt, receipt):
+        # Delay only the loopback model reply. The terminal, rollout,
+        # prompt hook and both permission checks run normally.
+        arrived, release = threading.Event(), threading.Event()
+        original = model_api_fixture.plan
+
+        def delayed(body, project):
+            if (model_api_fixture.typed(body) or "").startswith(prompt + "\n\nZerus result ticket "):
+                arrived.set()
+                release.wait(50)
+            return original(body, project)
+
+        with patch.object(model_api_fixture, "plan", delayed):
+            try:
+                self.wait("Expected provider delivery", lambda: receipt(job))
+                self.assertTrue(arrived.wait(10))
+                start, send = host.audit()
+                args = (send["id"], send["request"], send["digest"], send["generation"])
+
+                def current():
+                    return host.current_turn(*args)
+
+                proof = self.wait("Expected the submitted native turn", current)
+                self.assertRegex(proof, r"^[0-9a-f]{64}$")
+                self.assertEqual(current(), proof)
+            finally:
+                release.set()
+        self.wait("Expected the native turn to finish",
+                  lambda: self.fx.binding(start["name"]).get("activity") == "idle")
+        self.assertIsNone(current())
+        self.assertEqual(host.audit(), [start, send])
 
     def direct(self, *prompt, model=MODEL):
         # A separate untracked terminal with no configured hooks or grants.

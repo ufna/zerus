@@ -450,7 +450,7 @@ class _OwnerCLI:
             if alias:
                 # Direct SSH skips ordinary @alias forwarding. Require the
                 # same local caller proof before reaching the remote owner.
-                if (args[2] in ("--describe", "authorize", "renew", "start", "send", "origin", "events")
+                if (args[2] in ("--describe", "authorize", "renew", "start", "send", "origin", "events", "turn")
                         or args[2] == "expect" and data and "document" in json.loads(data)):
                     try:
                         proof = self._run([self.cli, "extension", "provider", "caller", "--json"], None)
@@ -751,23 +751,51 @@ class Host(_OwnerCLI):
             machine = self.targets[row["target"]]["machine"]
             return self._provider(machine, "action", self._lookup(machine, row))
 
-    def abandon_result(self, effect_id, request, digest, generation):
-        """Trusted source operator only. Retire one submitted send's result inbox."""
+    def _reviewed_send(self, effect_id, request, digest, generation):
         _check(protocol.valid_id(effect_id) and _id(request), "invalid request")
 
+        active = self.active(generation)
+        _check(active and not session_update.pending(self) and not self.unsettled(),
+               "inactive or unsettled installation")
+        row = self.db.execute("SELECT * FROM effects WHERE id=?", (effect_id,)).fetchone()
+        _check(row and row["op"] == "send" and row["delivery"] == "submitted"
+               and row["generation"] == generation and row["program_digest"] == active["digest"]
+               and row["request"] == request and _hash(row["body"]) == digest
+               and row["wire"] and _hash(row["wire"]) == row["wire_digest"], "wrong submitted send")
+        body = json.loads(row["body"])
+        _check(body["id"] == effect_id and body["op"] == "send" and body["session"] == row["handle"],
+               "changed send")
+        return row
+
+    def current_turn(self, effect_id, request, digest, generation):
+        """Trusted operator only. Read a point-in-time proof without pausing the pump."""
+        with self._lock():
+            row = self._reviewed_send(effect_id, request, digest, generation)
+            if row["state"] != "confirmed" or row["result"] is not None:
+                return None
+            origin = json.loads(row["origin"])
+            machine = self.targets[row["target"]]["machine"]
+            if not _native_origin(origin, "codex") or origin["machine_id"] != machine:
+                return None
+            query = dict(self._lookup(machine, row), owner=machine, origin=origin,
+                         target=row["target"], slot=row["slot"])
+        description = self._call(machine, ["extension", "provider", "--describe"])
+        api = description.get("sessionAuthority") if isinstance(description, dict) else None
+        if not (isinstance(api, dict) and api.get("api") == "session.owner/1"
+                and type(api.get("turn")) is int and api["turn"] == 1):
+            return None
+        answer = self._provider(machine, "turn", query)
+        proof = answer.get("turn") if isinstance(answer, dict) else None
+        if not (isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof)
+                and answer == dict(status="current", request=request, turn=proof)):
+            return None
+        with self._lock():
+            return proof if self._reviewed_send(effect_id, request, digest, generation) == row else None
+
+    def abandon_result(self, effect_id, request, digest, generation):
+        """Trusted source operator only. Retire one submitted send's result inbox."""
         def reviewed():
-            active = self.active(generation)
-            _check(active and not session_update.pending(self) and not self.unsettled(),
-                   "inactive or unsettled installation")
-            row = self.db.execute("SELECT * FROM effects WHERE id=?", (effect_id,)).fetchone()
-            _check(row and row["op"] == "send" and row["delivery"] == "submitted"
-                   and row["generation"] == generation and row["program_digest"] == active["digest"]
-                   and row["request"] == request and _hash(row["body"]) == digest
-                   and row["wire"] and _hash(row["wire"]) == row["wire_digest"], "wrong submitted send")
-            body = json.loads(row["body"])
-            _check(body["id"] == effect_id and body["op"] == "send" and body["session"] == row["handle"],
-                   "changed send")
-            return row
+            return self._reviewed_send(effect_id, request, digest, generation)
 
         with self._lock():
             row = reviewed()

@@ -82,6 +82,103 @@ fn session_events_require_an_explicit_operator_cursor_and_session_authority() {
 }
 
 #[test]
+fn owner_turn_requires_a_submitted_send_and_a_still_pending_result() {
+    let (f, db, mut q) = acquired(true);
+    let request = fresh();
+    let input = hash("job");
+    let wire = hash("instruction and ticket");
+    q.as_object_mut().unwrap().remove("after");
+    q["request"] = json!(request);
+    q["input_sha256"] = json!(input);
+    let origin: Origin = serde_json::from_value(q["origin"].clone()).unwrap();
+    let capability = command(&["--describe".into()]).unwrap();
+    assert_eq!(capability["sessionAuthority"]["turn"], 1);
+    let check = |query: &Value, during: Option<&str>| {
+        super::super::turn::read(
+            f.state.path(),
+            &f.owner,
+            query.to_string().as_bytes(),
+            |_, expected, id, digest| {
+                assert_eq!(expected, &origin);
+                assert_eq!(id, request);
+                assert_eq!(digest, wire);
+                if let Some(sql) = during {
+                    db.execute_batch(sql).unwrap();
+                }
+                Some("1.234".into())
+            },
+        )
+    };
+    for field in ["extra", "after"] {
+        let mut bad = q.clone();
+        bad[field] = Value::Null;
+        assert_eq!(check(&bad, None), Err("input"));
+    }
+    let unproven = json!({"status":"unproven", "request":request});
+    assert_eq!(check(&q, None).unwrap(), unproven);
+    db.execute(
+        "INSERT INTO requests(grant_id,request,digest,launch,binding,ticket)
+         SELECT grant_id,?,?,?,?,? FROM delegations",
+        params![
+            request,
+            input,
+            origin.launch_id,
+            q["origin"].to_string(),
+            fresh()
+        ],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TABLE delivery_pins(request TEXT PRIMARY KEY, digest TEXT)")
+        .unwrap();
+    db.execute(
+        "INSERT INTO delivery_pins VALUES(?,?)",
+        params![request, wire],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO admissions(request,grant_id,root,input,operation,fingerprint,admitted)
+         SELECT ?,grant_id,root,?,'send','pin',1 FROM delegations",
+        params![request, input],
+    )
+    .unwrap();
+    assert_eq!(check(&q, None).unwrap(), unproven);
+    let evidence = actions::submitted_evidence(&origin, &request, &wire);
+    let duplicate = evidence
+        .to_string()
+        .replacen('{', r#"{"status":"unknown","#, 1);
+    db.execute("UPDATE admissions SET outcome=?", [duplicate])
+        .unwrap();
+    assert_eq!(check(&q, None).unwrap(), unproven);
+    for digest in [hash("other"), wire.clone()] {
+        let evidence = actions::submitted_evidence(&origin, &request, &digest);
+        db.execute("UPDATE admissions SET outcome=?", [evidence.to_string()])
+            .unwrap();
+        if digest != wire {
+            assert_eq!(check(&q, None).unwrap(), unproven);
+        }
+    }
+    let current = check(&q, None).unwrap();
+    assert_eq!(current["status"], "current");
+    assert!(digest(current["turn"].as_str().unwrap()));
+    assert_eq!(check(&q, None).unwrap(), current);
+    assert_eq!(
+        check(&q, Some("UPDATE requests SET abandoned=1")).unwrap(),
+        unproven
+    );
+    assert_eq!(check(&q, None).unwrap(), unproven);
+    db.execute("UPDATE requests SET abandoned=0", []).unwrap();
+    assert_eq!(
+        check(&q, Some("UPDATE requests SET value=1")).unwrap(),
+        unproven
+    );
+    db.execute("UPDATE requests SET value=NULL", []).unwrap();
+    assert_eq!(
+        check(&q, Some("UPDATE scopes SET revoked=1")).unwrap(),
+        json!({"status":"closed"})
+    );
+}
+
+#[test]
 fn reads_require_the_exact_allocated_worker_and_do_not_spend_approval() {
     for attached in [false, true] {
         let (f, db, mut q) = acquired(attached);

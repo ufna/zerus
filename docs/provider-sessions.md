@@ -160,6 +160,38 @@ The owner checks the live binding and access. The operator polls up to four
 handles per pump and fences stale responses by activation and origin.
 Native positions, identities, payloads and tool arguments stay private.
 
+### Current turn of a submitted message
+
+The trusted source operator can ask the executing computer whether a
+specific provider message started the turn still running there. Pass
+the send row's `id`, `request`, `digest` and `generation` from `Host.audit`
+to `Host.current_turn` in that order. It returns an opaque string on a
+match. Treat `None` and errors as no proof. A guest or connected tool
+cannot make this call.
+
+For a direct owner query, check
+`sessionAuthority.turn == 1` before calling
+`hgs extension provider turn --json`. Supply the same `owner`, `grant`,
+`key`, `target`, `slot` and `origin` as for events. Omit `after`. Include
+the UUID `request` and `input_sha256` from the original send. The owner
+looks up the wire digest itself.
+
+* `{"status":"current","request":"…","turn":"…"}` identifies this
+  observation with an opaque 64-character hexadecimal value. It requires
+  an open result ticket, the recorded submission, a matching terminal
+  receipt and prompt hook, and the same active native turn with one input.
+* `{"status":"unproven","request":"…"}` means the owner cannot establish
+  that link. This includes first messages without a conversation, queued
+  input, another prompt with identical text, a completed turn and missing
+  evidence. Version 1 supports established Codex conversations on Linux
+  and macOS. Other agents return `unproven`.
+* Treat `closed`, an invalid binding, any error and an unsupported owner
+  as having no current proof.
+
+This read spends no operation, leaves the result pending and sends no
+input. The observation can become stale immediately. It grants no right
+to interrupt the session. Keep the token and owner request private.
+
 ### Optional session activity
 
 Set `API["session.activity"] = 1` in the module. Keep calling the ordinary

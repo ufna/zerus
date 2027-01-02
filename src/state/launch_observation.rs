@@ -98,6 +98,11 @@ mod local;
 ))]
 pub(super) mod team;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn unique_json(bytes: &[u8]) -> bool {
+    unix::unique(bytes).is_ok()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
     use super::*;
     use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -509,7 +514,7 @@ mod unix {
             Ok(())
         }
     }
-    fn unique(bytes: &[u8]) -> Checked<()> {
+    pub(super) fn unique(bytes: &[u8]) -> Checked<()> {
         let mut decoder = serde_json::Deserializer::from_slice(bytes);
         Unique.deserialize(&mut decoder).map_err(|_| Fault)?;
         decoder.end().map_err(|_| Fault)

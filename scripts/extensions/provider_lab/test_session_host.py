@@ -591,12 +591,13 @@ class Operator(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unverified local caller"):
             self.install()
         with closing(host.Host(self.root, cli=self.cli)) as pending:
-            with self.assertRaisesRegex(RuntimeError, "unverified local caller"):
-                pending._provider(remote, "authorize", {})
+            for op in ("authorize", "events", "turn"):
+                with self.assertRaisesRegex(RuntimeError, "unverified local caller"):
+                    pending._provider(remote, op, {})
             for op in ("start", "send"):
                 self.assertEqual(pending._provider(remote, op, {}), {"status": "refused"})
             pending.remove()
-        self.assertEqual(len(invocations), 4)
+        self.assertEqual(len(invocations), 6)
 
     def test_approval_rejected_before_enrollment(self):
         for limit in (False, 0, 10001, 1.5):
@@ -1096,6 +1097,55 @@ class Operator(unittest.TestCase):
             self.assertEqual([x.args[1] for x in owner.call_args_list],
                              ["expect", "receipt", "abandon", "receipt"])
             self.assertEqual(self.port(dict(item, id="replacement")), {"status": "unknown"})
+
+    def test_turn_proof_is_private_and_dropped_if_the_result_arrives_during_the_read(self):
+        origin = self.existing()
+        h = self.install()
+        self.start(0)
+        row = h.db.execute("SELECT * FROM effects").fetchone()
+        h._record(row, "confirmed", origin=host._bytes(origin))
+        send = dict(op="send", id="job", session=row["handle"], text="hello")
+        self.assertEqual(self.port(send), {"status": "unknown"})
+        row = h.db.execute("SELECT * FROM effects WHERE id='job'").fetchone()
+        h._record(row, "confirmed", origin=host._bytes(origin), delivery="submitted",
+                  wire=host._bytes(dict(text="hello")))
+        original = h.audit()
+        request = row["request"]
+        pins = ("job", request, original[-1]["digest"], h.generation)
+        proof = dict(status="current", request=request, turn="a" * 64)
+        self.assertEqual(self.port(dict(op="turn", id="job")), host.protocol.refused("invalid"))
+        with patch.object(h, "_call") as describe, patch.object(h, "_provider") as owner:
+            with self.assertRaisesRegex(ValueError, "wrong submitted send"):
+                h.current_turn("job", request, "0" * 64, h.generation)
+            describe.assert_not_called()
+            api = dict(api="session.owner/1")
+            describe.return_value = dict(sessionAuthority=api)
+            for version in (None, True, 2):
+                api["turn"] = version
+                self.assertIsNone(h.current_turn(*pins))
+            owner.assert_not_called()
+            api["turn"] = 1
+            for reply in (dict(status="unproven", request=request), dict(proof, turn="bad"),
+                          dict(proof, request=host._uuid()), dict(proof, extra=True), None):
+                owner.return_value = reply
+                self.assertIsNone(h.current_turn(*pins))
+            owner.return_value = proof
+            self.assertEqual(h.current_turn(*pins), proof["turn"])
+            owner.assert_called_with(self.machine, "turn", dict(
+                h._lookup(self.machine, row), owner=self.machine, origin=origin,
+                target=row["target"], slot=row["slot"]))
+            self.assertEqual(h.audit(), original)
+
+            def result(*_):
+                with h._lock(), h.db:
+                    h.db.execute("UPDATE effects SET result=1 WHERE id='job'")
+                return proof
+
+            owner.side_effect = result
+            self.assertIsNone(h.current_turn(*pins))
+            owner.reset_mock()
+            self.assertIsNone(h.current_turn(*pins))
+            owner.assert_not_called()
 
     def test_activity_is_a_private_bounded_projection_of_one_pending_delivery(self):
         origin = self.existing()

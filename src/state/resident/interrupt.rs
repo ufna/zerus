@@ -2,9 +2,9 @@
 //! terminal input, process control, or fallback to a label-selected agent.
 use super::{input, live, private_bytes, session_id, storage, Admission, SendFailure, Target};
 use crate::state::{
-    codex_questions, codex_tasks, compact_context, input_queue, interrupt as native,
+    codex_questions, compact_context, input_queue, interrupt as native,
     lifecycle::native::{observe, Operation, Original},
-    read_marks, supervisor,
+    read_marks,
 };
 use serde_json::{json, Value};
 use std::io::ErrorKind;
@@ -13,38 +13,12 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use SendFailure::{NotOffered, Unknown};
 
-/// Keep the exact native seconds value across JSON and the renderer. No
-/// rounding to milliseconds, alternate spellings or non-finite sentinels.
-pub(crate) fn valid_turn(turn: &str) -> bool {
-    turn.len() <= 22
-        && turn
-            .split_once('.')
-            .is_none_or(|(_, digits)| digits.len() <= 9)
-        && turn.parse::<f64>().is_ok_and(|seconds| {
-            seconds > 0.0 && seconds < 253_402_300_800.0 && seconds.to_string() == turn
-        })
-}
+pub(crate) use native::valid_turn;
 
 fn working(record: &Value) -> Option<String> {
-    if !native::eligible(record)
-        || !input::native_readiness::established(record)
-        || supervisor::owned_pending(record)
-        || codex_tasks::unresolved(record)
-        || input::input_typing(record).is_some()
-        || input::input_unconfirmed(record)
-        || input::settings_unconfirmed_metadata(record)
-        || !(record["main_done"].is_null() || record["main_done"] == false)
-        || !(record["attention_id"].is_null() || record["attention_id"] == "")
-        || !(record["pending_questions"].is_null()
-            || record["pending_questions"]
-                .as_object()
-                .is_some_and(|cards| cards.is_empty()))
-    {
-        return None;
-    }
+    let turn = native::working_turn(record)?;
     live(record)?;
-    let turn = record["turn_started"].as_f64()?.to_string();
-    valid_turn(&turn).then_some(turn)
+    Some(turn)
 }
 
 /// The background projection never opens a terminal or selects a CLI route.

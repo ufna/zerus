@@ -9,6 +9,8 @@ use advisor_codex::codex_active_boundary;
 pub(in crate::state) use advisor_codex::advisor_codex_composer;
 mod bootstrap;
 pub(super) mod codex_terminal;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::state) use codex_terminal::active_input as active_codex_input;
 pub(in crate::state) use codex_terminal::{BusyAppend, DEFERRED_WINDOW};
 mod kimi_order;
 mod uncertainty;
@@ -67,6 +69,12 @@ fn source(path: &Path, conversation: Option<&str>) -> Option<Source> {
 
 /// [`source`] with an explicit bound on one row.
 fn source_bounded(path: &Path, conversation: Option<&str>, row_bytes: usize) -> Option<Source> {
+    source_checked(path, conversation, row_bytes, |_| true)
+}
+
+fn source_checked(
+    path: &Path, conversation: Option<&str>, row_bytes: usize, accept: fn(&[u8]) -> bool,
+) -> Option<Source> {
     if !path.is_absolute() {
         return None;
     }
@@ -79,7 +87,7 @@ fn source_bounded(path: &Path, conversation: Option<&str>, row_bytes: usize) -> 
     let before = stamp(&file)?;
     let mut native_header = None;
     if let Some(id) = conversation {
-        native_header = Some(codex_header(&mut file, id)?);
+        native_header = Some(codex_header_checked(&mut file, id, accept)?);
     }
     let start = before.2.saturating_sub(BYTES);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -93,7 +101,7 @@ fn source_bounded(path: &Path, conversation: Option<&str>, row_bytes: usize) -> 
         if start > 0 && index == 0 {
             continue;
         }
-        if !line.ends_with(b"\n") || line.len() > row_bytes || rows.len() == ROWS {
+        if !line.ends_with(b"\n") || line.len() > row_bytes || rows.len() == ROWS || !accept(line) {
             return None;
         }
         let row: Value = serde_json::from_slice(line).ok()?;
@@ -112,9 +120,16 @@ fn source_bounded(path: &Path, conversation: Option<&str>, row_bytes: usize) -> 
 }
 
 fn codex_header(file: &mut fs::File, conversation: &str) -> Option<Value> {
+    codex_header_checked(file, conversation, |_| true)
+}
+
+fn codex_header_checked(
+    file: &mut fs::File, conversation: &str, accept: fn(&[u8]) -> bool,
+) -> Option<Value> {
     let mut header = Vec::new();
     file.take(HEADER).read_to_end(&mut header).ok()?;
     let end = header.iter().position(|byte| *byte == b'\n')?;
+    if !accept(&header[..end]) { return None; }
     let row: Value = serde_json::from_slice(&header[..end]).ok()?;
     (row["type"] == "session_meta" && row["payload"]["id"] == conversation).then_some(row)
 }
@@ -304,6 +319,15 @@ fn scan(
 }
 
 fn stored_receipt(record: &Value) -> Option<Value> {
+    receipt_checked(record, |_| true)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::state) fn guarded_receipt(record: &Value) -> Option<Value> {
+    receipt_checked(record, crate::state::launch_observation::unique_json)
+}
+
+fn receipt_checked(record: &Value, accept: fn(&[u8]) -> bool) -> Option<Value> {
     let id = string(record, "input_pending_request");
     if !zerus_client_core::input_acknowledgment::canonical(id) {
         return None;
@@ -313,6 +337,7 @@ fn stored_receipt(record: &Value) -> Option<Value> {
         256 << 10,
     )
     .ok()??;
+    if !accept(&bytes) { return None; }
     let receipt: Value = serde_json::from_slice(&bytes).ok()?;
     let digest = string(&receipt, "digest");
     if receipt["request_id"] != id
