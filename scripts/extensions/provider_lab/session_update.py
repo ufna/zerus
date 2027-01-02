@@ -15,10 +15,10 @@ import uuid
 
 if __package__:
     from .channel import SESSION_PROGRAM_BYTES, ProtocolError, Worker
-    from .lifecycle import _checkpoint, _freeze, _program
+    from .checkpoint import _checkpoint, _freeze, _program
 else:
     from channel import SESSION_PROGRAM_BYTES, ProtocolError, Worker
-    from lifecycle import _checkpoint, _freeze, _program
+    from checkpoint import _checkpoint, _freeze, _program
 
 
 _SCHEMA = """

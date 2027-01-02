@@ -24,6 +24,15 @@ class SourceKit(unittest.TestCase):
                 names = archive.namelist()
                 self.assertEqual(len(names), len(set(names)))
                 files = {name.removeprefix(root): archive.read(name) for name in names}
+                archive.extractall(work)
+            sdk = Path(work) / root / "scripts/extensions/provider_lab"
+            self.assertTrue((sdk / "display_socket.py").is_file())
+            self.assertFalse({"lab.py", "lifecycle.py", "gateway.py"} & {p.name for p in sdk.iterdir()})
+            # Run outside the repository. Neither the checkout nor installed
+            # Python packages may supply an undeclared dependency.
+            if sys.platform in ("linux", "darwin"):
+                subprocess.run([sys.executable, "-ISB", "examples/whitewh/console.py", "--help"],
+                               cwd=Path(work) / root, check=True, stdout=subprocess.PIPE, timeout=15)
         manifest = files.pop("SHA256SUMS").decode()
         self.assertEqual(manifest, "".join(
             f"{hashlib.sha256(content).hexdigest()}  {name}\n" for name, content in sorted(files.items())))

@@ -733,7 +733,9 @@ Only modules advertising integer `API["notices"] = 1` receive
 pages without submitting a command. An older client can still read the
 same provider's groups without notices. Resolving a member never requests them.
 The operator returns the generation and replaces each handle with the
-machine, launch, run and conversation UUIDs from the original binding.
+machine, launch and run UUIDs and the full native conversation ID from
+the original binding. For an attached Kimi session this includes the
+`session_` prefix. Removing that prefix changes the identity.
 The desktop matches all four locally, excludes archives and suppresses
 ambiguous claims. A name match never establishes membership. A built-in
 binding takes precedence. The provider ID, generation and group ID
@@ -744,8 +746,10 @@ seconds between passes. One busy read may retain the previous membership
 only for the same verified active generation. Notices clear on the first
 busy read. A second busy read, failed
 validation, unavailable installation, hidden window or pause clears it. An explicit
-unsupported method is remembered for that registration. The program and
-checkpoint are read-only during the probe, including module import.
+unsupported method is remembered for that generation in one operator
+journal row, even across desktop restarts. A new generation probes again.
+An empty result or a failed read never suppresses a future probe. The
+program and checkpoint are read-only during the probe, including module import.
 No guest effect port or view command is available in this call.
 
 Groups stay within the current project. A member can nest under the

@@ -331,6 +331,8 @@ class Installed(unittest.TestCase):
         kit = self.root.parent / "kit"
         subprocess.run(["/usr/bin/python3", "-ISB", example / "export_kit.py", kit],
                        check=True, capture_output=True, timeout=10, cwd="/usr/bin", env={})
+        self.assertFalse({"lab.py", "lifecycle.py", "gateway.py", "display_socket.py"}
+                         & {path.name for path in (kit / "provider_lab").iterdir()})
         sums = "".join(f"{manager.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(kit).as_posix()}\n"
                        for path in sorted(kit.rglob("*")) if path.is_file() and path.name != "SHA256SUMS")
         self.assertEqual((kit / "SHA256SUMS").read_bytes(), sums.encode())
@@ -1409,6 +1411,33 @@ class Installed(unittest.TestCase):
             self.change(row, "enable")
         self.assertEqual(self.calls, [])
         self.assertEqual(self.request("list"), {"providers": [row]})
+
+    def test_only_unsupported_groups_survive_fresh_desktop_requests(self):
+        active = self.configure(self.add(), self.plan)
+        query = dict(op="groups", provider=active["id"])
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            empty = dict(generation=host.generation, groups=[])
+        # Every management request opens a new operator and display registry.
+        with patch.object(manager.session_views._Display, "invoke", side_effect=[
+                manager.channel.ProtocolError("interrupted"), {"groups": []},
+                manager.channel.UnsupportedMethod("unsupported groups/1")]) as invoke:
+            with self.assertRaises((manager.channel.ProtocolError, manager.Failure)):
+                self.request("display", request=query)
+            for _ in range(2):
+                self.assertEqual(self.request("display", request=query), empty)
+            self.assertEqual(self.request("display", request=dict(query, notices="1")), empty)
+            self.assertEqual(invoke.call_count, 3)
+
+        # A new activation must be probed even for the same provider ID.
+        ended, = self.change(active, "disable")
+        self.change(ended, "remove")
+        replacement = self.configure(self.add(), self.plan)
+        with closing(manager.Host(self.path(replacement["id"]), cli="/unused")) as host, \
+                patch.object(manager.session_views._Display, "invoke", return_value={"groups": []}) as invoke:
+            self.assertNotEqual(host.generation, empty["generation"])
+            self.assertEqual(self.request("display", request=query),
+                             dict(generation=host.generation, groups=[]))
+            invoke.assert_called_once()
 
     @unittest.skipUnless(ISOLATED, "opt-in desktop sandbox")
     def test_tide_notice_without_members_through_the_desktop_envelope(self):

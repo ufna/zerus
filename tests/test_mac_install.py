@@ -151,9 +151,10 @@ sys.exit(subprocess.run(['sh', '-c', command], input=data).returncode)
         tray = [line.split() for line in (self.root / 'transport.log.tar').read_text().splitlines()
                 if 'tray' in line.split()]
         self.assertEqual(len(tray), 1)
+        # Example programs are fixtures for the Rust test build only.
+        self.assertNotIn('examples/extensions/focus-queue.py', tray[0])
         for expected in ('client', 'VERSION', 'DEV_VERSION', '--exclude=client/node_modules',
                          '--exclude=client/*/target', '--exclude=client/dist',
-                         'examples/extensions/focus-queue.py',
                          # client/core and client/src-tauri take it by path (../../crates).
                          'crates/watch-protocol/Cargo.toml', 'crates/watch-protocol/src',
                          'crates/freedesktop-notify/Cargo.toml', 'crates/freedesktop-notify/src'):

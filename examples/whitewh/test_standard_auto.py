@@ -269,7 +269,7 @@ class StandardAuto(unittest.TestCase):
     def test_all_eight_phases_and_indexed_findings_checkpoint(self):
         module = test_findings.variant()
         port = SimpleNamespace(valid_request=session_host._session_request)
-        with patch.object(base, "w", module), patch.object(base, "lab", port):
+        with patch.object(base, "w", module), patch.object(base, "protocol", port):
             for i in range(1, 9):
                 if i > 1:
                     self.click("phases")

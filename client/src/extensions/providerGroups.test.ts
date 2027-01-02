@@ -2,6 +2,7 @@
 import { createEffect, createMemo, createRoot, createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import * as visibility from "../store/visibility";
+import type { Session } from "../ui/sessions/types";
 import { parseProviderGroups, trackProviderGroups } from "./providerGroups";
 import { addProviderGroups, mountProviderGroups, providerNotices } from "./providerSessionGroups";
 
@@ -44,6 +45,26 @@ it("accepts only distinct, explicitly typed member selections within a provider"
     expect(parseProviderGroups(withMembers({ ...member, selection: bad }))).toBeUndefined();
   expect(parseProviderGroups(withGroups({ ...group, members: [chosen] },
     { ...group, id: "another", members: [{ ...other, selection }] }))).toBeUndefined();
+});
+
+it("joins a mixed group only on the complete native conversation ID", () => {
+  const kimi = { ...member, launch: uuid(6), run: uuid(7), conversation: "session_" + uuid(8),
+    primary: false, selection: "member." + "a".repeat(32) };
+  const wire = { ...withMembers(member, kimi), notices: ["Ready"] };
+  const parsed = parseProviderGroups(wire);
+  expect(parsed).toStrictEqual(wire);
+  const sources = new Map([["fixture.panels", parsed!]]);
+  const join = (conversationId: string) => addProviderGroups(new Map(), () => [
+    { key: "chosen", launchId: kimi.launch, runId: kimi.run, conversationId } as Session,
+  ], () => kimi.machine, sources);
+  expect(join(kimi.conversation).has("chosen")).toBe(true);
+  expect(join(uuid(8)).size).toBe(0);
+  expect(join("session_" + uuid(9)).size).toBe(0);
+  for (const bad of ["session_", "session_" + kimi.conversation, kimi.conversation.toUpperCase(),
+    "session_00000000-0000-0000-0000-000000000000", "session_" + uuid(8).replaceAll("-", "")])
+    expect(parseProviderGroups(withMembers(member, { ...kimi, conversation: bad }))).toBeUndefined();
+  for (const field of ["machine", "launch", "run"])
+    expect(parseProviderGroups(withMembers({ ...member, [field]: kimi.conversation }))).toBeUndefined();
 });
 
 it("preserves guest order, permits no primary and bounds the complete projection", () => {

@@ -62,20 +62,20 @@ export function focusedProvider(row?: Session) {
     return claim;
 }
 
-function strip(provider: string, label: string, role: string, open: () => void) {
+function strip(provider: string, groupLabel: string, memberLabel: string, open: () => void) {
   // The card's callback follows its current group. A retired strip must not
   // activate a replacement binding through that callback.
   let mounted = true;
   onCleanup(() => { mounted = false; });
   return <button type="button" class="sc-team-strip" data-provider-group
-    title={provider + "\n" + label + "\n" + role}
+    title={provider + "\n" + groupLabel + "\n" + memberLabel}
     on:click={e => { e.stopPropagation(); if (mounted) open(); }} on:dblclick={e => e.stopPropagation()}
     on:keydown={e => {
       if (e.key !== "Enter" && e.key !== " ") return;
       e.preventDefault(); e.stopPropagation();
       if (mounted && !e.repeat) open();
     }}>
-    <bdi>{role}</bdi><bdi class="group-label">{label}</bdi><span class="grow" /><bdi>{provider}</bdi>
+    <bdi>{memberLabel}</bdi><bdi class="group-label">{groupLabel}</bdi><span class="grow" /><bdi>{provider}</bdi>
   </button>;
 }
 

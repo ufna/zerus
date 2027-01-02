@@ -21,11 +21,11 @@ from urllib.parse import urlsplit
 import uuid
 
 if __package__:
-    from . import channel, desktop, lab, session_update
+    from . import channel, desktop, protocol, session_update
 else:
     import channel
     import desktop
-    import lab
+    import protocol
     import session_update
 
 
@@ -113,7 +113,7 @@ def _session_request(q):
         if clean.get("op") != "send" or type(limit) is not int or limit != RESULT_TEXT_BYTES:
             return False
         q = dict(q, request=clean) if lookup else clean
-    return lab.valid_request(q, text_bytes=desktop.SESSION_TEXT_BYTES)
+    return protocol.valid_request(q, text_bytes=desktop.SESSION_TEXT_BYTES)
 
 
 def _launch_effort(agent, level):
@@ -212,7 +212,7 @@ def _result_origin(machine, original, proof):
 
 def _scope(review):
     _check(set(review) - {"per_hour"} == {"package", "project", "sha256", "expires", "limit", "targets"}
-           and lab.valid_id(review["package"]) and _id(review["project"])
+           and protocol.valid_id(review["package"]) and _id(review["project"])
            and re.fullmatch("[0-9a-f]{64}", review["sha256"])
            and type(review["expires"]) is int and time.time() < review["expires"] <= time.time()+86400
            and type(review["limit"]) is int and 1 <= review["limit"] <= 10000
@@ -253,7 +253,7 @@ def _scope(review):
                    and ("effort" not in slot or "existing" not in slot
                         and "model" in slot and "account" in slot and len(slot["model"]) <= 120
                         and _launch_effort(slot["agent"], slot["effort"])), "invalid launch slot")
-        targets[lab.opaque()] = entry
+        targets[protocol.opaque()] = entry
     _check(_existing_slots(review["targets"]), "invalid existing session")
     return targets, owners
 
@@ -687,7 +687,7 @@ class Host(_OwnerCLI):
 
     def abandon_result(self, effect_id, request, digest, generation):
         """Trusted source operator only. Retire one submitted send's result inbox."""
-        _check(lab.valid_id(effect_id) and _id(request), "invalid request")
+        _check(protocol.valid_id(effect_id) and _id(request), "invalid request")
 
         def reviewed():
             active = self.active(generation)
@@ -872,7 +872,7 @@ class Host(_OwnerCLI):
                     guest = prior["guest"]
                 else:
                     self._decision("notify", "unknown", request=request, digest=digest)
-                    guest = lab.opaque()  # Never reuse a caller-supplied view command ID.
+                    guest = protocol.opaque()  # Never reuse a caller-supplied view command ID.
                     _check(not self.unsettled(), "unresolved input")
                     _check(self.db.execute("SELECT count(*) FROM notifications").fetchone()[0] < 10000,
                            "notification limit")
@@ -900,32 +900,32 @@ class Host(_OwnerCLI):
     def connect(self, generation):
         def dispatch(q):
             if not self.active(generation):
-                return lab.refused("inactive")
+                return protocol.refused("inactive")
             # A matching historical receipt still works after a downgrade.
             # Restrict new reservations under the current generation below.
             if not _session_request(q):
-                return lab.refused("invalid")
+                return protocol.refused("invalid")
             if q["op"] == "targets":
                 return {"targets": list(self.targets)}
             if q["op"] not in ("start", "send", "receipt"):
-                return lab.refused("permission")
+                return protocol.refused("permission")
             effect = q.get("request", q)
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 if not self.active(generation):
-                    return lab.refused("inactive")
+                    return protocol.refused("inactive")
                 prior = self.db.execute("SELECT * FROM effects WHERE id=?", (effect["id"],)).fetchone()
                 if prior:
                     if prior["body"] != _bytes(effect):
-                        return lab.refused("conflict")
+                        return protocol.refused("conflict")
                     # A compatible replacement inherits the checkpoint and
                     # its exact historical receipts, including any result note.
                     if prior["state"] == "refused":
                         if prior["problem"] == "result_abandoned":
-                            return lab.refused("abandoned")
+                            return protocol.refused("abandoned")
                         if prior["op"] == "send" and prior["delivery"] == "preflight":
-                            return lab.refused("precondition")
-                        return lab.refused("stale")
+                            return protocol.refused("precondition")
+                        return protocol.refused("stale")
                     if prior["state"] != "confirmed":
                         return {"status": "unknown"}
                     if prior["op"] == "start":
@@ -946,15 +946,15 @@ class Host(_OwnerCLI):
                 if effect["op"] == "send" and (len(effect["text"].encode()) > 256 or "resultTextBytes" in effect):
                     row = self.db.execute("SELECT digest,program FROM installation").fetchone()
                     if _hash(row["program"]) != row["digest"]:
-                        return lab.refused("invalid")
+                        return protocol.refused("invalid")
                     send_limit, result_limit = self.message_limits(row["program"])
                     if (len(effect["text"].encode()) > send_limit
                             or effect.get("resultTextBytes", 0) > result_limit):
-                        return lab.refused("invalid")
+                        return protocol.refused("invalid")
                 if q["op"] == "receipt":
                     return {"status": "absent"}
                 if session_update.pending(self):
-                    return lab.refused("updating")
+                    return protocol.refused("updating")
                 return self._reserve(effect)
         return dispatch
 
@@ -962,28 +962,28 @@ class Host(_OwnerCLI):
         if effect["op"] == "start":
             target = effect["target"]
             if target not in self.targets:
-                return lab.refused("target")
+                return protocol.refused("target")
             slot = self.db.execute("SELECT count(*) FROM effects WHERE target=? AND op='start'",
                                    (target,)).fetchone()[0]
             if slot >= len(self.targets[target]["slots"]):
-                return lab.refused("limit")
-            handle = lab.opaque()
+                return protocol.refused("limit")
+            handle = protocol.opaque()
         else:
             handle = effect["session"]
             text = effect["text"]
             if (not text.strip() or text.lstrip().startswith(("!", "/"))
                     or re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", text)):
-                return lab.refused("text")
+                return protocol.refused("text")
             launched = self.db.execute("SELECT * FROM effects WHERE handle=? AND op='start' AND state='confirmed'",
                                        (handle,)).fetchone()
             if not launched or launched["problem"] in ("first_not_offered", "result_abandoned"):
-                return lab.refused("session")
+                return protocol.refused("session")
             if self.db.execute("SELECT 1 FROM effects WHERE handle=? AND op='send' AND result IS NULL AND state!='refused'",
                                (handle,)).fetchone():
-                return lab.refused("busy")
+                return protocol.refused("busy")
             slot, target = launched["slot"], launched["target"]
         if not self.db.execute("UPDATE installation SET budget=budget-1 WHERE budget>0").rowcount:
-            return lab.refused("limit")
+            return protocol.refused("limit")
         self.db.execute("""INSERT INTO effects(id,op,body,request,target,slot,handle,state,stamp,
                                                generation,program_digest)
                            SELECT ?,?,?,?,?,?,?,'reserved',?,generation,digest FROM installation""",

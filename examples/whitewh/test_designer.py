@@ -15,7 +15,7 @@ import uuid
 import designer as d
 import whitewh
 from test_whitewh import Operator
-from scripts.extensions.provider_lab import lab, session_host, session_views, views
+from scripts.extensions.provider_lab import protocol, session_host, session_views, views
 
 
 PROGRAM = sha256(d.PROGRAM.read_bytes()).hexdigest()
@@ -118,8 +118,8 @@ class Designer(unittest.TestCase):
         provider = test_brief.Brief().provider(program)
         f = self.fixture
         f.scope["program"] = sha256(program).hexdigest()
-        validate = partial(lab.valid_request, text_bytes=provider.MESSAGE_BYTES)
-        with patch.dict(globals(), whitewh=provider), patch.object(lab, "valid_request", validate):
+        validate = partial(protocol.valid_request, text_bytes=provider.MESSAGE_BYTES)
+        with patch.dict(globals(), whitewh=provider), patch.object(protocol, "valid_request", validate):
             self.click("approve")
             for _ in range(10):
                 f.owner.reset()

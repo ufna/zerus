@@ -83,6 +83,33 @@ mod supported {
         Path::new(PYTHON).is_file()
     }
 
+    // Keep this payload independent of the source SDK, simulation and
+    // example programs. Guest bytes only enter through a reviewed installation.
+    fn stage_operator(root: &Path) -> Result<()> {
+        let package = root.join("provider_lab");
+        fs::create_dir(&package).map_err(|_| "store")?;
+        fs::write(package.join("__init__.py"), []).map_err(|_| "store")?;
+        macro_rules! stage {
+            ($($file:literal),+) => {
+                $(fs::write(package.join($file),
+                    include_bytes!(concat!("../../../scripts/extensions/provider_lab/",$file))
+                ).map_err(|_| "store")?;)+
+            }
+        }
+        stage!("channel.py", "protocol.py", "desktop.py", "views.py");
+        stage!(
+            "checkpoint.py",
+            "session_desktop.py",
+            "session_host.py",
+            "session_renewal.py",
+            "session_update.py",
+            "session_views.py"
+        );
+        #[cfg(target_os = "macos")]
+        stage!("mac_worker.py");
+        Ok(())
+    }
+
     // Only the embedded operator is on this import path. It reads a single
     // request from stdin and stages the selected program in a separate worker.
     fn exchange(root: &Path, request: &Value) -> Result<Value> {
@@ -98,29 +125,7 @@ mod supported {
             .tempdir()
             .map_err(|_| "store")?;
         let tmp = kit.path().to_str().ok_or("store")?;
-        let package = kit.path().join("provider_lab");
-        fs::create_dir(&package).map_err(|_| "store")?;
-        fs::write(package.join("__init__.py"), []).map_err(|_| "store")?;
-        macro_rules! stage {
-            ($($file:literal),+) => {
-                $(fs::write(package.join($file),
-                    include_bytes!(concat!("../../../scripts/extensions/provider_lab/",$file))
-                ).map_err(|_| "store")?;)+
-            }
-        }
-        stage!("channel.py", "protocol.py", "desktop.py", "views.py");
-        stage!(
-            "session_desktop.py",
-            "session_host.py",
-            "session_renewal.py",
-            "session_update.py",
-            "session_views.py",
-            "lifecycle.py",
-            "gateway.py",
-            "lab.py"
-        );
-        #[cfg(target_os = "macos")]
-        stage!("mac_worker.py");
+        stage_operator(kit.path())?;
         let args = vec![
             "-ISB".into(),
             "-c".into(),

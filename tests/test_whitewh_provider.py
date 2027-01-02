@@ -512,6 +512,10 @@ class WhiteWh(workflow.Workflow):
     def test_desktop_manager_with_selected_members(self):
         self.selected_members(self.owner.launch)
 
+    def test_desktop_tab_routes_to_an_attached_kimi_alongside_claude(self):
+        self.selected_members(self.owner.launch, worker="kimi")
+        self.assertTrue(self.chosen[2]["conversation_id"].startswith("session_"))
+
     def model_servers(self):
         # Reserve a loopback port without listening. Claude's optional model
         # picker can get no catalog. Neither scripted terminal needs inference.
@@ -706,7 +710,7 @@ class WhiteWh(workflow.Workflow):
                 listed = json.loads(self.owner.hgs("model-server", "sessions", server["name"], "--json"))
                 self.assertEqual(listed["sessions"], [])
 
-    def selected_members(self, launch):
+    def selected_members(self, launch, *, worker="codex"):
         # Enter just below the native picker. The desktop manager must resolve
         # the reviewed IDs itself before it can request an owner grant.
         session_desktop, dispatch, ready = self.desktop_team()
@@ -714,6 +718,7 @@ class WhiteWh(workflow.Workflow):
         info = folder.stat()
         slots = [dict(computer="", agent=agent, folder=str(folder), device=str(info.st_dev),
                       inode=str(info.st_ino)) for _, agent in MEMBERS]
+        slots[1]["agent"] = worker
         for i in (2, 4):
             slot = slots[i - 1]
             name = launch(slot["agent"], f"selected-{i}")
@@ -768,6 +773,8 @@ class WhiteWh(workflow.Workflow):
         self.run_phase(dispatch, pin)
         group, = self.request(GROUPS)["groups"]
         self.assertEqual([m["launch"] for m in group["members"]], [self.chosen[i]["launch_id"] for i in (2, 4)])
+        self.assertEqual([m["conversation"] for m in group["members"]],
+                         [self.chosen[i]["conversation_id"] for i in (2, 4)])
         self.assertEqual(len(self.test.admissions), 6)
         self.assertEqual([s[0] for s in self.test.sends], [self.chosen[i]["name"] for i in (2, 4, 2, 4)])
 

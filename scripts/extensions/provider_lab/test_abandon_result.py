@@ -6,8 +6,9 @@ import unittest
 from unittest.mock import call, patch
 
 if __package__:
-    from . import session_host as host, test_session_host as fixtures
+    from . import protocol, session_host as host, test_session_host as fixtures
 else:
+    import protocol
     import session_host as host
     import test_session_host as fixtures
 
@@ -61,9 +62,9 @@ class AbandonResult(unittest.TestCase):
         port = h.connect(h.generation)
         self.assertEqual(h.abandon_result(*self.pins), {"status": "abandoned"})
         for request in (self.job, dict(op="receipt", request=self.job)):
-            self.assertEqual(port(request), host.lab.refused("abandoned"))
-        self.assertEqual(port(dict(self.job, text="changed")), host.lab.refused("conflict"))
-        self.assertEqual(port(dict(self.job, id="next")), host.lab.refused("session"))
+            self.assertEqual(port(request), protocol.refused("abandoned"))
+        self.assertEqual(port(dict(self.job, text="changed")), protocol.refused("conflict"))
+        self.assertEqual(port(dict(self.job, id="next")), protocol.refused("session"))
         start, send = h.audit()
         self.assertEqual(start["state"], "confirmed")
         self.assertEqual((send["state"], send["delivery"], send["problem"], send["result"]),
@@ -74,7 +75,7 @@ class AbandonResult(unittest.TestCase):
     def test_explicit_close_only_for_the_reviewed_request_and_handle(self):
         h = self.submit()
         f = self.fixture
-        self.assertEqual(f.port(dict(op="abandon_result", id="sample")), host.lab.refused("invalid"))
+        self.assertEqual(f.port(dict(op="abandon_result", id="sample")), protocol.refused("invalid"))
         with patch.object(h, "_provider", side_effect=[WAITING, ACK]) as owner:
             self.retired(h)
             h.pump()
@@ -149,7 +150,7 @@ class AbandonResult(unittest.TestCase):
             h.pump()
             self.assertEqual([c.args[1] for c in owner.call_args_list].count("abandon"), 1)
         self.assertEqual(self.fixture.port(self.job), {"status": "confirmed"})
-        self.assertEqual(self.fixture.port(dict(self.job, id="again")), host.lab.refused("busy"))
+        self.assertEqual(self.fixture.port(dict(self.job, id="again")), protocol.refused("busy"))
         with patch.object(h, "_provider", side_effect=[WAITING, ACK]):
             self.retired(h)
 
@@ -190,7 +191,7 @@ class AbandonResult(unittest.TestCase):
             h.abandon_result(*self.pins)
         owner.assert_called_once()
         self.assertEqual(h.audit()[1]["state"], "confirmed")
-        self.assertEqual(self.fixture.port(self.job), host.lab.refused("inactive"))
+        self.assertEqual(self.fixture.port(self.job), protocol.refused("inactive"))
 
 
 if __name__ == "__main__":
