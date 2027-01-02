@@ -162,7 +162,7 @@ class NativeCodexAsyncQuestions(unittest.TestCase):
         self.assertIn('request_user_input_async', tools, 'Codex did not offer its async question tool')
         # Codex accepted the call and asks again: that turn now stays open.
         self.wait_for(lambda: any(request['answering'] for request in self.server.requests))
-        self.wait_for(lambda: 'shift+← to answer' in self.screen())
+        self.wait_for(lambda: re.search(r'(?:shift\+|⇧)← to answer', self.screen()))
 
     def screen(self):
         return self.tmux('capture-pane', '-p', '-t', self.pane)

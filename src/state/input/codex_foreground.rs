@@ -7,6 +7,7 @@ use backend::{Key, TerminalBackend};
 use std::time::Instant;
 
 const WINDOW: Duration = Duration::from_millis(1200);
+const CLOSE_WINDOW: Duration = Duration::from_secs(2);
 const MAX_SCREEN: usize = 512 * 1024;
 const COMMAND: &str = "/status";
 
@@ -154,7 +155,11 @@ fn probe(
         panel(screen).is_some() && (id.is_none() || session_id(screen) == id)
     })?;
     send(&[Key::Named("Escape")])?;
-    read_panel(record, terminal, until, |screen, y| {
+    // Busy Codex can take a full second to redraw after Escape, independent
+    // of the time spent opening the panel. Only observe during this window.
+    // Repeating Escape would interrupt the turn once the popup disappears.
+    let close_until = Instant::now() + CLOSE_WINDOW;
+    read_panel(record, terminal, close_until, |screen, y| {
         panel(screen).is_none() && screen.lines().nth(y).and_then(codex_prompt).is_some()
     })?;
     Some(id == Some(string(record, "conversation_id")))
