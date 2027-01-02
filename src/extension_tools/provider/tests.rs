@@ -2,6 +2,7 @@ use super::*;
 use std::os::unix::fs::symlink;
 use tempfile::tempdir;
 
+mod documents;
 mod result_text;
 
 struct Fixture {
@@ -70,6 +71,7 @@ impl Fixture {
                 ticket: ticket.into(),
                 value,
                 text: None,
+                document: None,
             },
             || Some(self.origin.clone()),
         )
@@ -77,6 +79,16 @@ impl Fixture {
         tx.commit().unwrap();
         reply
     }
+}
+
+fn report(f: &Fixture, data: Value) -> Result<Value> {
+    let mut db = open(f.state.path(), false)?;
+    let tx = db.transaction().unwrap();
+    let bytes = serde_json::to_vec(&data).unwrap();
+    super::documents::frame(&bytes)?;
+    let answer = result(&tx, &f.owner, decode(&bytes)?, || Some(f.origin.clone()))?;
+    tx.commit().unwrap();
+    Ok(answer)
 }
 
 #[test]

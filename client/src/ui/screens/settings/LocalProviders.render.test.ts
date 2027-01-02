@@ -300,6 +300,36 @@ it("shows optional result notes before approval and during use without granting 
   expect(requests().map(v => v.request)).toEqual([{ op: "list" }, { op: "add" }, pin("enable", draft)]);
 });
 
+it.each([false, true])("discloses session documents on enable, renewal and the provider page (notes %s)", async notes => {
+  const features = { documentBytes: 65_536, ...(notes && { resultTextBytes: 384 as const }) } as const;
+  const draft = { ...ready, session: { ...ready.session, ...features } };
+  const enabled = { ...running, session: { ...running.session, ...features } };
+  ipc.registry.mockResolvedValueOnce(inventory(draft)).mockResolvedValue(inventory(enabled, second));
+  mount(ExtensionsSection);
+  await settle();
+  const notice = "Assignments and replies can each include up to 64 KiB of text. This provider can save the text and share it with other agents without asking again.";
+  const summary = card(draft).querySelector(".extension-summary")?.textContent;
+  expect(summary).toContain("text documents");
+  expect(summary?.includes("result notes")).toBe(notes);
+  expand(draft);
+  expect(card(draft).querySelector(".session-permissions")?.textContent).toContain(notice);
+  action(card(draft), "Enable…").click();
+  await settle();
+  action(card(enabled), "Extend access…").click();
+  await settle();
+  expand(enabled);
+  expect(card(enabled).querySelector(".session-permissions")?.textContent).toContain(notice);
+  action(card(enabled), "Open").click();
+  const view = mount(ProviderPage);
+  await settle();
+  expect(view.querySelector("header")?.textContent).toContain(notice);
+  expect(view.querySelector("header")?.textContent?.includes("384 bytes")).toBe(notes);
+  action(view, second.name).click();
+  await settle();
+  expect(view.querySelector("header")?.textContent).not.toContain(notice);
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("enable", draft), pin("renew", enabled)]);
+});
+
 it("keeps Disable and Remove available during a companion run and drops its late reply", async () => {
   let finish!: () => void;
   ipc.registry.mockResolvedValueOnce(inventory(running)).mockResolvedValueOnce(inventory(ended))
@@ -1621,6 +1651,23 @@ it("accepts only the advertised result note limit and refreshes the installed sc
   expect(providerInventory({ available: true, providers: [{ ...active, resultTextBytes: 384 }] })).toBeUndefined();
   const session = { ...notes.session, resultText: "private" };
   expect(providerInventory(inventory({ ...notes, session }))).toBeUndefined();
+});
+
+it("accepts only the session document limit and retires a changed approval", () => {
+  const docs = { ...running, session: { ...running.session, documentBytes: 65_536 } } as const;
+  const previous = providerInventory(inventory(running))!;
+  const changed = providerInventory(inventory(docs), previous)!;
+  expect(changed.providers[0]).toStrictEqual(docs);
+  expect(sameInstallation(previous.providers[0], changed.providers[0])).toBe(false);
+  expect(providerInventory(inventory(docs), changed)?.providers[0]).toBe(changed.providers[0]);
+  expect(providerInventory(inventory(running), changed)?.providers[0]).toStrictEqual(running);
+  for (const documentBytes of [undefined, null, false, 0, 384, 65_535, 65_536.5, 65_537, "65536", {}]) {
+    const session = { ...running.session, documentBytes, resultTextBytes: 384 };
+    expect(providerInventory({ available: true, providers: [{ ...running, session }] })).toBeUndefined();
+  }
+  expect(providerInventory({ available: true, providers: [{ ...active, documentBytes: 65_536 }] })).toBeUndefined();
+  const session = { ...docs.session, document: "private" };
+  expect(providerInventory(inventory({ ...docs, session }))).toBeUndefined();
 });
 
 it("keeps all sixteen slots in approval order while bounding the number of owners", () => {

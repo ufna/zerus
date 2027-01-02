@@ -21,11 +21,12 @@ from urllib.parse import urlsplit
 import uuid
 
 if __package__:
-    from . import channel, desktop, protocol, session_update
+    from . import channel, desktop, protocol, session_events, session_update
 else:
     import channel
     import desktop
     import protocol
+    import session_events
     import session_update
 
 
@@ -79,7 +80,8 @@ _SESSION_FIELDS = {"launch_id", "session_id", "run_id", "name", "conversation_id
 RESULT_TEXT_BYTES = 384
 DEFAULT_OPERATIONS = 128
 MAX_OPERATIONS = 10000
-SESSION_ENVELOPES = ("session.owner/1", "session.owner/1+result-text/1")
+SESSION_ENVELOPES = ("session.owner/1", "session.owner/1+result-text/1",
+                     "session.owner/1+document/1", "session.owner/1+result-text/1+document/1")
 
 
 def operation_limit(record):
@@ -93,6 +95,8 @@ def operation_limit(record):
 def _session_limits(record):
     """Validate the entire session manifest for desktop and source approvals."""
     record = record.copy()
+    if "documentBytes" in record:
+        desktop._check(record.pop("documentBytes") == str(channel.DOCUMENT_BYTES))
     if "operationLimit" in record:
         operation_limit(record)
         del record["operationLimit"]
@@ -108,8 +112,18 @@ def _result_text(value):
             and 0 < len(value.encode()) <= RESULT_TEXT_BYTES)
 
 
+def _compact(effect):
+    # Keep the reservation prefix small. Every tick verifies the prefix.
+    # The digest binds exact UTF-8 bytes including newlines.
+    if "document" not in effect:
+        return effect
+    compact = effect.copy()
+    compact["documentSha256"] = _hash(compact.pop("document").encode())
+    return compact
+
+
 def _session_request(q):
-    """Keep the simulator contract unchanged. Only a session send can request text."""
+    """Keep the simulator contract unchanged. Only session sends carry documents."""
     if not isinstance(q, dict):
         return False
     lookup = q.get("op") == "receipt"
@@ -120,11 +134,17 @@ def _session_request(q):
             return False
         q = q.copy()
         del q["activity"]
-    if isinstance(effect, dict) and "resultTextBytes" in effect:
+    if isinstance(effect, dict) and effect.get("op") == "send":
         clean = effect.copy()
-        limit = clean.pop("resultTextBytes")
-        if clean.get("op") != "send" or type(limit) is not int or limit != RESULT_TEXT_BYTES:
+        if "document" in clean and not channel.valid_document(clean.pop("document")):
             return False
+        if "resultTextBytes" in clean and "resultDocumentBytes" in clean:
+            return False
+        for key, size in (("resultTextBytes", RESULT_TEXT_BYTES), ("resultDocumentBytes", channel.DOCUMENT_BYTES)):
+            if key in clean:
+                limit = clean.pop(key)
+                if type(limit) is not int or limit != size:
+                    return False
         q = dict(q, request=clean) if lookup else clean
     return protocol.valid_request(q, text_bytes=desktop.SESSION_TEXT_BYTES)
 
@@ -430,7 +450,8 @@ class _OwnerCLI:
             if alias:
                 # Direct SSH skips ordinary @alias forwarding. Require the
                 # same local caller proof before reaching the remote owner.
-                if args[2] in ("--describe", "authorize", "renew", "start", "send", "origin"):
+                if (args[2] in ("--describe", "authorize", "renew", "start", "send", "origin", "events")
+                        or args[2] == "expect" and data and "document" in json.loads(data)):
                     try:
                         proof = self._run([self.cli, "extension", "provider", "caller", "--json"], None)
                         if self._response(proof) != {"status": "verified"}:
@@ -464,15 +485,23 @@ class Host(_OwnerCLI):
             return 256, 0
         try:
             record = desktop._header(program.partition(b"\n")[0].decode())
-            if "resultTextBytes" in record or "maxTextBytes" in record or "operationLimit" in record:
+            if {"resultTextBytes", "documentBytes", "maxTextBytes", "operationLimit"} & record.keys():
                 return _session_limits(record)
             return 256, 0
         except (desktop.Failure, UnicodeError) as error:
             raise ValueError("invalid session header") from error
 
+    @staticmethod
+    def document_bytes(program):
+        if program.startswith(desktop.HEADER.encode()):
+            record = desktop._header(program.partition(b"\n")[0].decode())
+            if record.get("documentBytes") == str(channel.DOCUMENT_BYTES):
+                return channel.DOCUMENT_BYTES
+        return 0
+
     @classmethod
     def session_envelope(cls, program):
-        return SESSION_ENVELOPES[1 if cls.message_limits(program)[1] else 0]
+        return SESSION_ENVELOPES[bool(cls.message_limits(program)[1]) + 2 * bool(cls.document_bytes(program))]
 
     @classmethod
     def text_bytes(cls, program):
@@ -583,6 +612,27 @@ class Host(_OwnerCLI):
         row = self.db.execute("SELECT * FROM owners WHERE machine=?", (machine,)).fetchone()
         return dict(grant=row["grant_id"], key=json.loads(row["approval"])["key"])
 
+    def _provisional_exit(self, machine, origin):
+        # Codex has a launch, process run and session identity before it has
+        # a conversation. Never adopt a conversation from this observation.
+        snap = self._call(machine, ["inspect", origin["name"], "--skip-processes", "--after", str(2**63 - 1)])
+        if (not isinstance(snap, dict) or snap.get("agent") != "codex" or origin["machine_id"] != machine
+                or any(snap.get(k) != origin[k] for k in ("name", "launch_id", "session_id", "run_id"))):
+            raise RuntimeError("unverified first worker")
+        return snap.get("process_state") == "exited"
+
+    def _event_page(self, machine, row, query):
+        try:
+            return self._provider(machine, "events", query)
+        except _OwnerCliFailure:
+            # A dead process can no longer prove its live origin. Only the
+            # exact pinned run's observed exit is evidence, never a timeout.
+            origin = query["origin"]
+            if (self._activity(row) == "exited" if origin["conversation_id"]
+                    else self._provisional_exit(machine, origin)):
+                return None
+            raise
+
     def _status(self):
         return self.db.execute("SELECT state FROM installation").fetchone()[0]
 
@@ -608,6 +658,9 @@ class Host(_OwnerCLI):
                        and all(type(agent) is str for agent in agents) and attached.issubset(agents),
                        "unsupported existing session")
             program, = self.db.execute("SELECT program FROM installation").fetchone()
+            if self.document_bytes(program):
+                if type(api.get("documentBytes")) is not int or api["documentBytes"] != channel.DOCUMENT_BYTES:
+                    raise UnsupportedSettings("unsupported session documents")
             if self.message_limits(program)[1]:
                 maximum = api.get("resultTextBytes")
                 if type(maximum) is not int or maximum != RESULT_TEXT_BYTES:
@@ -812,6 +865,8 @@ class Host(_OwnerCLI):
             self.db.execute("UPDATE installation SET state='removed',program=NULL")
             self.db.execute("UPDATE owners SET approval=NULL")
             self.db.execute("UPDATE effects SET wire=NULL,result_text=NULL")
+            if self._has("session_documents"):
+                self.db.execute("DELETE FROM session_documents")
             session_update.clear(self)
 
     @property
@@ -920,6 +975,14 @@ class Host(_OwnerCLI):
                 return protocol.refused("invalid")
             if q["op"] == "targets":
                 return {"targets": list(self.targets)}
+            if q["op"] in ("events", "snapshot"):
+                with self.db:
+                    self.db.execute("BEGIN IMMEDIATE")
+                    if not self.active(generation):
+                        return protocol.refused("inactive")
+                    if session_update.pending(self):
+                        return protocol.refused("updating")
+                    return session_events.read(self, q)
             if q["op"] not in ("start", "send", "receipt"):
                 return protocol.refused("permission")
             effect = q.get("request", q)
@@ -929,7 +992,7 @@ class Host(_OwnerCLI):
                     return protocol.refused("inactive")
                 prior = self.db.execute("SELECT * FROM effects WHERE id=?", (effect["id"],)).fetchone()
                 if prior:
-                    if prior["body"] != _bytes(effect):
+                    if prior["body"] != _bytes(_compact(effect)):
                         return protocol.refused("conflict")
                     # A compatible replacement inherits the checkpoint and
                     # its exact historical receipts, including any result note.
@@ -946,7 +1009,14 @@ class Host(_OwnerCLI):
                     reply = dict(status="confirmed")
                     if prior["result"] is not None:
                         reply["result"] = prior["result"]
-                        if prior["result_text"] is not None:
+                        if "resultDocumentBytes" in effect:
+                            try:
+                                answer = self._document(prior["id"], "answer", prior["result_text"])
+                            except RuntimeError:
+                                return {"status": "unknown"}
+                            if answer is not None:
+                                reply.update(resultDocument=answer, resultDocumentSha256=prior["result_text"])
+                        elif prior["result_text"] is not None:
                             if "resultTextBytes" not in effect or not _result_text(prior["result_text"]):
                                 return {"status": "unknown"}
                             reply["resultText"] = prior["result_text"]
@@ -956,13 +1026,15 @@ class Host(_OwnerCLI):
                         if hint:
                             reply["activity"] = hint
                     return reply
-                if effect["op"] == "send" and (len(effect["text"].encode()) > 256 or "resultTextBytes" in effect):
+                docs = "document" in effect or "resultDocumentBytes" in effect
+                if effect["op"] == "send" and (len(effect["text"].encode()) > 256 or "resultTextBytes" in effect or docs):
                     row = self.db.execute("SELECT digest,program FROM installation").fetchone()
                     if _hash(row["program"]) != row["digest"]:
                         return protocol.refused("invalid")
                     send_limit, result_limit = self.message_limits(row["program"])
                     if (len(effect["text"].encode()) > send_limit
-                            or effect.get("resultTextBytes", 0) > result_limit):
+                            or effect.get("resultTextBytes", 0) > result_limit
+                            or docs and not self.document_bytes(row["program"])):
                         return protocol.refused("invalid")
                 if q["op"] == "receipt":
                     return {"status": "absent"}
@@ -1000,9 +1072,24 @@ class Host(_OwnerCLI):
         self.db.execute("""INSERT INTO effects(id,op,body,request,target,slot,handle,state,stamp,
                                                generation,program_digest)
                            SELECT ?,?,?,?,?,?,?,'reserved',?,generation,digest FROM installation""",
-                        (effect["id"], effect["op"], _bytes(effect), _uuid(), target, slot, handle,
+                        (effect["id"], effect["op"], _bytes(_compact(effect)), _uuid(), target, slot, handle,
                          int(time.time())))
+        if "document" in effect or "resultDocumentBytes" in effect:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS session_documents(
+                effect TEXT PRIMARY KEY, assignment TEXT, answer TEXT)""")
+            self.db.execute("INSERT INTO session_documents(effect,assignment) VALUES(?,?)",
+                            (effect["id"], effect.get("document")))
         return {"status": "unknown"}
+
+    def _document(self, effect, field, digest):
+        if self._has("session_documents"):
+            row = self.db.execute("SELECT assignment,answer FROM session_documents WHERE effect=?",
+                                  (effect,)).fetchone()
+            if row and field == "answer" and row[field] is None and digest is None:
+                return None  # The worker deliberately returned only a number.
+            if row and channel.valid_document(row[field]) and _hash(row[field].encode()) == digest:
+                return row[field]
+        raise RuntimeError("invalid " + field + " document")
 
     def _refuse_request(self, row, *, problem):
         """A trusted operator rejected this input before contacting the owner."""
@@ -1018,12 +1105,18 @@ class Host(_OwnerCLI):
             _check(fresh == row, "changed reservation")
             self.db.execute("UPDATE effects SET state='refused', delivery='preflight', problem=? WHERE seq=?",
                             (problem, row["seq"]))
+            session_events.effect(self, row, "refused")
 
-    def _record(self, row, state, *, promote=None, **values):
+    def _record(self, row, state, *, promote=None, answer=None, **values):
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             # Serialize admission and result publication with revocation.
             self._require()
+            if answer is not None:
+                changed = self.db.execute("UPDATE session_documents SET answer=? WHERE effect=? AND answer IS NULL",
+                                          (answer, row["id"]))
+                _check(changed.rowcount == 1, "missing document reservation")
+                values["result_text"] = _hash(answer.encode())
             if "wire" in values:
                 values["wire_digest"] = _hash(values["wire"])
             values.setdefault("problem", None)
@@ -1031,6 +1124,7 @@ class Host(_OwnerCLI):
             changed = self.db.execute("UPDATE effects SET "+fields+" WHERE seq=? AND state=?",
                                       (state, *values.values(), row["seq"], row["state"]))
             _check(changed.rowcount == 1, "stale effect")
+            session_events.effect(self, row, state, values.get("result"))
             retire = "result_abandoned" if values["problem"] == "result_abandoned" else None
             if (state == "refused" and values.get("delivery") == "not_offered"
                     and json.loads(row["origin"])["conversation_id"] == ""):
@@ -1245,6 +1339,10 @@ class Host(_OwnerCLI):
         with_text = "resultTextBytes" in effect
         if with_text:
             lookup["result_text_bytes"] = RESULT_TEXT_BYTES
+        if "documentSha256" in effect:
+            lookup["document"] = self._document(row["id"], "assignment", effect["documentSha256"])
+        if "resultDocumentBytes" in effect:
+            lookup["result_document_bytes"] = channel.DOCUMENT_BYTES
         try:
             registration = self._provider(machine, "expect", lookup)
         except _Closed:
@@ -1255,6 +1353,18 @@ class Host(_OwnerCLI):
             raise RuntimeError("invalid result ticket")
         text = effect["text"]
         hint = ""
+        if "document" in lookup:
+            if registration.get("document_sha256") != effect["documentSha256"]:
+                raise RuntimeError("unverified assignment document")
+            text += ('\nRead the assignment first with hgs extension provider assignment --json '
+                     'and stdin {"ticket":"' + ticket + '"}. Check document_sha256 is ' +
+                     effect["documentSha256"] + '.')
+        if "result_document_bytes" in lookup:
+            size = registration.get("result_document_bytes")
+            if type(size) is not int or size != channel.DOCUMENT_BYTES:
+                raise RuntimeError("unverified result document support")
+            hint = ('You may add a "document" field of 1 to 65536 UTF-8 bytes. The extension can save '
+                    'and share it. Omit the ticket, secrets and private data. ')
         if with_text:
             limit = registration.get("result_text_bytes")
             if type(limit) is not int or limit != RESULT_TEXT_BYTES:
@@ -1333,7 +1443,13 @@ class Host(_OwnerCLI):
             return
         if proof == {"active": True, "status": "waiting"} and proof["active"] is True:
             return "waiting"
-        note = None
+        note = answer = None
+        if (isinstance(proof, dict) and channel.valid_document(proof.get("document"))
+                and "resultDocumentBytes" in json.loads(row["body"])
+                and proof.get("document_sha256") == _hash(proof["document"].encode())):
+            proof = proof.copy()
+            answer = proof.pop("document")
+            proof.pop("document_sha256")
         if (isinstance(proof, dict) and "text" in proof and _result_text(proof["text"])
                 and "resultTextBytes" in json.loads(row["body"])):
             proof = proof.copy()
@@ -1351,7 +1467,7 @@ class Host(_OwnerCLI):
         # or exit afterwards must not strand that exact accepted receipt.
         self._require()
         self._record(row, "confirmed", result=proof["value"], delivery=row["delivery"] or "unknown",
-                     promote=proof.get("origin"), result_text=note)
+                     promote=proof.get("origin"), result_text=note, answer=answer)
         return "confirmed"
 
     def _observe(self, row):
@@ -1525,11 +1641,16 @@ class Host(_OwnerCLI):
                     if state[0] != "reserved" and (state[0] != "refused" or read_timeout is not None):
                         break
 
-        if waiting:
+        if waiting or session_events.enabled(self):
             # Spend only the remaining read budget after receipts and dispatch.
             deadline = time.monotonic() + sample_budget
             try:
-                self._sample(waiting, deadline if budget_end is None else min(deadline, budget_end))
+                if budget_end is not None:
+                    deadline = min(deadline, budget_end)
+                if waiting:
+                    self._sample(waiting, deadline)
+                if session_events.enabled(self):
+                    session_events.pump(self, deadline)
             except BlockingIOError:
                 pass  # Give a concurrent view, update or revocation priority.
 

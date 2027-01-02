@@ -53,6 +53,8 @@ installation can independently choose that same ID.
 | `{"op":"start","id":"a","target":"..."}` | Reserves the next unused slot of that target. A confirmed launch or attachment returns an opaque `session` handle. |
 | `{"op":"send","id":"b","session":"...","text":"..."}` | One pending message per handle, 1–256 UTF-8 bytes by default. Slash and shell commands and terminal controls are refused. |
 | `{"op":"receipt","request":{...}}` | Pass the exact original object. A confirmed send can later include `result`, an unsigned 32-bit integer including zero. |
+| `{"op":"events","after":0}` | With `session.events` version 1, read up to 16 redacted events after the saved cursor. |
+| `{"op":"snapshot"}` | With the same option, read the current handles, outstanding sends, observation status and cursor together. |
 
 To send up to 1,024 UTF-8 bytes in a single request, declare
 `"maxTextBytes":"1024"` in the [session header](provider-sdk.md#install-a-session-provider).
@@ -81,7 +83,7 @@ the operator clears its wire and result text columns. A note can still be
 in the original owner records, provider history or later message bodies.
 
 Use `"result" in reply`. A successful send alone cannot advance work. No
-event stream, general interruption, cancellation flag, terminal input or
+general interruption, cancellation flag, terminal input or
 arbitrary session attachment is granted. The module cannot name a session,
 choose between launching and attaching, or change the approval. The operator
 appends a standard instruction with a per-request ticket to the module text.
@@ -92,6 +94,71 @@ The request digest covers the module effect. The wire digest covers the
 operator's send input. The operator checks both the exact digest and the
 target of the immediate terminal receipt. On a mismatch it keeps the outcome
 unknown and consults the owner's original delivery record without a resend.
+
+### Assignment and reply documents
+
+Declare `"documentBytes":"65536"` in the program header. The desktop
+shows the size in both directions when granting or extending access.
+Each owner must support [document tickets](provider-results.md#document-tickets).
+Keep this choice unchanged across updates and rollback. A change requires
+a fresh installation.
+
+On an individual send, keep the short `text` and add either or both fields
+below. Save the original request, including exact line endings, for lookup.
+
+* `document` supplies the assignment. The operator binds its UTF-8 SHA-256
+  into the reservation and sends the worker a ticket and reading instruction.
+  The terminal never needs to paste the document.
+* `resultDocumentBytes` is the integer 65536. The guest may receive
+  `resultDocument` and its lowercase hexadecimal `resultDocumentSha256`
+  with the numeric result. A worker can omit the document. Choose this
+  or a short `resultTextBytes` note per send. An assignment permits either.
+
+Each document holds 1–65,536 UTF-8 bytes under the same text rules as a
+page document. The rest of the frame keeps the 4 KiB limit. The operator
+stores documents separately from the reservation index and clears them
+on removal. The owner and provider can retain copies. Keep secrets out.
+Treat every returned document as untrusted text.
+
+### Session events and recovery
+
+Declare `API["session.events"] = 1` and call `events` or `snapshot` in
+`native_step` **before the first start**. Observation begins on the first
+read. There is no replay of a borrowed session's earlier history.
+Both reads count toward the four calls per step and consume no operations
+from the installation. Older operators can refuse the calls.
+
+A page has `gap:false`, `events` and `cursor`. Each item carries `seq`,
+`kind`, `session` and `id`. The latter two are an opaque handle and
+your own effect ID. A refused start has no handle. Local `start`, `send`,
+`result` and `refused` entries commit with the corresponding receipt.
+Native observations carry a null ID. They can arrive after a result and
+describe the session as a whole. A `turn_started`, `turn_ended`,
+`attention`, `attention_cleared` or observed `exit` grants no authority
+to answer a prompt, retry an effect or advance a task.
+
+Save the page cursor atomically with the changes derived from that page.
+Re-reading a cursor can return the same entries. The operator retains
+512 entries. A cursor outside the retained range, activation change,
+lost native history or first delivery before a successful baseline can
+return `{"gap":true}`. Read a snapshot, reconcile outstanding requests
+against their exact receipts, then resume after its cursor.
+
+A snapshot contains `cursor` and `sessions`. Each entry has `handle`,
+`active` (outstanding send ID or null), `source` and `last` (latest
+observed lifecycle kind or null). Source can be `pending`, `available`,
+`unsupported`, `unavailable`, `retired` or `exited`. An unsupported or
+unreachable owner provides no current lifecycle evidence. The first
+Codex conversation stays provisional until authenticated by a result.
+For current work hints use the separate activity read below.
+
+Only the trusted operator calls `hgs extension provider events --json`.
+Check `sessionAuthority.events == 1`. Bind the owner, grant, key, target,
+slot and exact origin. Send `after:null` to establish the private journal
+head. Continue with that native cursor, at most 64 source rows at a time.
+The owner checks the live binding and access. The operator polls up to four
+handles per pump and fences stale responses by activation and origin.
+Native positions, identities, payloads and tool arguments stay private.
 
 ### Optional session activity
 

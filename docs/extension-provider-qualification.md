@@ -293,6 +293,7 @@ compatibility. Never point the reduced CLI at a real user profile.
 export HGS_TEST_BIN="$HOME/.local/bin/hgs"
 export ZERUS_LAB_BWRAP=1 ZERUS_TEST_BWRAP=1
 python3 -B -m unittest discover -s scripts/extensions/provider_lab -v
+python3 -B -m unittest discover -s examples/extensions -p test_session_documents.py -v
 python3 -B -m unittest discover -s examples/foundry -v
 python3 -B -m unittest discover -s examples/provider-build -v
 python3 -B tests/test_provider_authority.py -v
@@ -306,6 +307,20 @@ suite. Record skipped tests separately. To repeat the workflow with the
 reduced CLI above use `ZERUS_FIXTURE_TASKS_BIN="$HGS_TEST_BIN" HGS_TEST_BIN="$core"`
 on the final command. Only the fixture setup and final read use the full
 CLI to create and check an existing project task.
+
+For the [session feed](provider-sessions.md#session-events-and-recovery),
+subscribe before the first start. With Tide and Foundry, interrupt a read
+and restart the operator. Require the same entries after the last saved
+cursor, an explicit gap after retention, and a snapshot of only the
+installation's handles. Confirm that a turn ending, an idle observation
+and an exit cannot complete a pending request.
+
+Exercise [document sends](provider-sessions.md#assignment-and-reply-documents)
+with Stock check and Workshop agenda. Include a 65,536-byte assignment,
+multi-byte replies, a wrong worker, a modified digest and a lost delivery
+reply. Require one send per request and no document body in terminal input.
+Check both computers with a disconnected reader. Record the transport,
+which computer hosted each component and whether agents were scripted.
 
 [Foundry](../examples/foundry/README.md) runs alongside Tide. Each
 installation uses the local ID `start-1`. Require distinct native UUIDs.

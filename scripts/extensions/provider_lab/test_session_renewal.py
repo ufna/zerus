@@ -41,6 +41,8 @@ class Renewal(unittest.TestCase):
             result = json.loads(fixtures.Installed.cli(self, host, argv, stdin))
             if self.supported:
                 result["sessionAuthority"]["renew"] = True
+            if getattr(self, "documents", False):
+                result["sessionAuthority"]["documentBytes"] = 65536
             return manager._bytes(result)
         if argv[-2] != "renew" and not argv[-1].endswith("renew --json"):
             return fixtures.Installed.cli(self, host, argv, stdin)
@@ -154,6 +156,28 @@ class Renewal(unittest.TestCase):
         with self.assertRaisesRegex(manager.Failure, "stale"):
             self.extend()
         self.assertEqual(len(self.attempts), 3)
+
+    def test_document_access_requires_enable_and_renewal_consent_and_owner_support(self):
+        ended, = self.change(self.row, "disable")
+        self.change(ended, "remove")
+        source = fixtures.WORKROOM.read_text().replace('"targets"', '"documentBytes":"65536","targets"', 1)
+        ready, = self.request("add", source=source)["providers"]
+        self.assertEqual(ready["session"]["documentBytes"], 65536)
+        self.documents = True
+        for kwargs in ({}, {"documentBytes": 65536}, {"documentBytes": "65535"}):
+            with self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.configure(ready, self.plan, **kwargs)
+        self.row = self.configure(ready, self.plan, documentBytes="65536")
+        self.now += 3600
+        self.end = self.now + 86400
+        with self.assertRaisesRegex(manager.Failure, "invalid"):
+            self.extend()
+        self.documents = False
+        with self.assertRaisesRegex(manager.Failure, "settings_unsupported"):
+            self.extend(documentBytes="65536")
+        self.assertFalse(self.attempts)
+        self.documents = True
+        self.assertEqual(self.extend(documentBytes="65536")["session"]["expires"], self.end)
 
     def test_custom_budget_survives_renewal_and_fences_old_history_past_128(self):
         ended, = self.change(self.row, "disable")

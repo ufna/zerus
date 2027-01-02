@@ -100,11 +100,16 @@ struct Destination {
     worker: Option<String>,
 }
 
-fn destination(db: &Connection, a: &Action) -> Result<Option<Destination>> {
+fn destination(
+    db: &Connection,
+    grant: &str,
+    target: &str,
+    slot: u32,
+) -> Result<Option<Destination>> {
     db.query_row(
         "SELECT root,specification,directory,launch,allocation,worker FROM destinations
        JOIN delegations USING(root) WHERE grant_id=? AND target=? AND slot=?",
-        params![a.grant, a.target, a.slot],
+        params![grant, target, slot],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -132,13 +137,9 @@ fn destination(db: &Connection, a: &Action) -> Result<Option<Destination>> {
     .transpose()
 }
 
-fn eligible(
-    db: &Connection,
-    d: &Destination,
-    a: &Action,
-    origin: &Origin,
-    wire: &str,
-) -> Result<bool> {
+// A fresh allocation is pinned to its original launch, session and run.
+// The first send adds the native fingerprint. Attachments have it from start.
+fn allocated(db: &Connection, d: &Destination, origin: &Origin) -> Result<bool> {
     let assigned = match &d.slot.existing {
         Some(pin) => {
             pin == origin
@@ -147,11 +148,37 @@ fn eligible(
         }
         None => d.launch.as_ref() == Some(&origin.launch_id),
     };
-    if !assigned
-        || d.allocation.as_deref() != Some(&format!("{}/{}", origin.session_id, origin.run_id))
-        || d.worker.as_ref().is_some_and(|p| p != &origin.fingerprint)
-        || wire.len() > 4096
+    Ok(assigned
+        && d.allocation.as_deref() == Some(&format!("{}/{}", origin.session_id, origin.run_id))
+        && d.worker.as_ref().is_none_or(|p| p == &origin.fingerprint))
+}
+
+pub(super) fn worker_slot(
+    db: &Connection,
+    grant: &str,
+    target: &str,
+    slot: u32,
+    origin: &Origin,
+) -> Result<Slot> {
+    let d = destination(db, grant, target, slot)?.ok_or("authority")?;
+    if d.slot.target != target
+        || d.slot.slot != slot
+        || !allocated(db, &d, origin)?
+        || d.slot.directory() != Ok(d.directory)
     {
+        return Err("origin");
+    }
+    Ok(d.slot)
+}
+
+fn eligible(
+    db: &Connection,
+    d: &Destination,
+    a: &Action,
+    origin: &Origin,
+    wire: &str,
+) -> Result<bool> {
+    if !allocated(db, d, origin)? || wire.len() > 4096 {
         return Ok(false);
     }
     let Ok(data) = serde_json::from_str::<Wire<'_>>(wire) else {
@@ -239,7 +266,7 @@ fn reserve(
     if closed(db, &a.grant, revoked, expires)? {
         return refused();
     }
-    let Some(d) = destination(db, a)? else {
+    let Some(d) = destination(db, &a.grant, &a.target, a.slot)? else {
         return refused();
     };
     // An app restart without the local preview is reversible. No admission
@@ -419,7 +446,11 @@ pub(in super::super) fn dispatch(
 ) -> Result<Value> {
     if op == "action" {
         let r: Request = decode(bytes)?;
-        if r.origin.is_some() || r.result_text_bytes.is_some() {
+        if r.origin.is_some()
+            || r.result_text_bytes.is_some()
+            || r.document.is_some()
+            || r.result_document_bytes.is_some()
+        {
             return Err("input");
         }
         authenticated(db, machine, &r.grant, &r.key, &r.request, &r.input_sha256)?;

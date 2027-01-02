@@ -4,9 +4,17 @@ import unittest
 from pathlib import Path
 
 if __package__:
-    from .tide import API, groups, native_step, outcome, step, view
+    from .tide import API, command, groups, native_step, outcome, step, view
 else:
-    from tide import API, groups, native_step, outcome, step, view
+    from tide import API, command, groups, native_step, outcome, step, view
+
+
+def legacy_port(call):
+    def dispatch(request):
+        if request["op"] == "events":
+            return {"status": "refused", "reason": "permission"}
+        return call(request)
+    return dispatch
 
 
 class TideTest(unittest.TestCase):
@@ -29,7 +37,7 @@ class TideTest(unittest.TestCase):
         west = {"handle": "a" * 32, "label": "West", "primary": False}
         east = {"handle": "b" * 32, "label": "East", "primary": False}
         for members in ([], [west], [west], [west, east], [west, east]):
-            native_step(self.path, lambda _: next(replies))
+            native_step(self.path, legacy_port(lambda _: next(replies)))
             before = self.path.read_bytes()
             group = {"id": "main", "label": "Tide probes", "members": members}
             self.assertEqual(groups(self.path, {}), {"groups": [group] if members else []})
@@ -49,7 +57,7 @@ class TideTest(unittest.TestCase):
         ])
         degraded = ["West probe is degraded"]
         for expected in ([], degraded, degraded, degraded):
-            native_step(self.path, lambda _: next(replies))
+            native_step(self.path, legacy_port(lambda _: next(replies)))
             before = self.path.read_bytes()
             legacy = groups(self.path, {})
             self.assertNotIn("notices", legacy)
@@ -66,6 +74,56 @@ class TideTest(unittest.TestCase):
             view(self.path, {"surface": "page"})
         self.assertEqual(outcome(self.path, {"request": "f" * 32}), {"status": "unknown"})
         self.assertFalse(panel.exists())
+
+    def test_native_turn_counts_follow_the_selected_probe_without_reporting_health(self):
+        self.assertEqual(API["session.events"], 1)
+        west, east = "a" * 32, "b" * 32
+        panel = {"surface": "page"}
+        calls = []
+
+        def tick(*replies):
+            calls.clear()
+            def call(request):
+                calls.append(request)
+                return replies[len(calls) - 1]
+            report = native_step(self.path, call)
+            self.assertEqual(len(calls), len(replies))
+            self.assertLessEqual(len(calls), 4)
+            self.assertLessEqual(sum(q["op"] in ("start", "send") for q in calls), 1)
+            return report
+
+        confirmed = {"status": "confirmed"}
+        waiting = tick({"targets": ["west", "east"]}, {"gap": True}, {"cursor": 7, "sessions": []})
+        self.assertEqual(calls, [{"op": "targets"}, {"op": "events", "after": 0}, {"op": "snapshot"}])
+        self.assertEqual(tick({"status": "absent"}, dict(confirmed, session=west)), waiting)
+        original = view(self.path, panel)
+        events = [dict(seq=8, kind="turn_started", session=west, id="probe-1"),
+                  dict(seq=9, kind="turn_ended", session=west, id="probe-1"),
+                  dict(seq=10, kind="turn_started", session=east, id=None),
+                  dict(seq=11, kind="result", session=west, id="probe-1")]
+        self.assertEqual(tick({"status": "absent"}, {"status": "unknown"},
+                              dict(gap=False, cursor=11, events=events)), dict(waiting, reason="unknown"))
+        self.assertEqual(calls[-1], {"op": "events", "after": 7})
+        self.assertEqual(view(self.path, panel), dict(original, rows=[
+            *original["rows"], dict(label="Turns observed", value="1")]))
+        self.assertEqual(tick(confirmed, dict(gap=False, cursor=11, events=[])), waiting)
+        self.assertEqual(calls[-1], {"op": "events", "after": 11})
+        self.assertEqual(view(self.path, panel)["rows"][-1]["value"], "1")
+        self.assertEqual(tick(confirmed, {"gap": True},
+                              dict(cursor=30, sessions=[dict(handle=west, active="probe-1")])), waiting)
+        self.assertEqual(calls[-1], {"op": "snapshot"})
+        self.assertEqual(view(self.path, panel)["rows"][-1]["value"], "0")
+        self.assertEqual(tick(dict(confirmed, result=271), dict(gap=False, cursor=30, events=[]))["healthy"], 1)
+        self.assertEqual(calls[-1], {"op": "events", "after": 30})
+        tick(dict(confirmed, session=east))
+        tick(confirmed, dict(gap=False, cursor=31, events=[
+            dict(seq=31, kind="turn_started", session=east, id="probe-2")]))
+        self.assertEqual(view(self.path, panel)["rows"][-1]["value"], "0")
+        switch = dict(panel, id="next", revision=view(self.path, panel)["revision"], request="c" * 32)
+        self.assertEqual(command(self.path, switch)["status"], "applied")
+        self.assertEqual(view(self.path, panel)["rows"][-1]["value"], "1")
+        self.assertEqual(tick(confirmed, {"status": "refused", "reason": "permission"})["completed"], 1)
+        self.assertNotIn("Turns observed", str(view(self.path, panel)))
 
     def test_lost_returns_and_delayed_results(self):
         receipts = {}
@@ -152,9 +210,10 @@ class TideTest(unittest.TestCase):
                     log.append(request)
                     return next(replies)
 
+                port = legacy_port(call) if run is native_step else call
                 for _ in range(7):
-                    self.assertEqual(run(path, call)["status"], "running")
-                report = run(path, call)
+                    self.assertEqual(run(path, port)["status"], "running")
+                report = run(path, port)
                 self.assertEqual((report["completed"], report["healthy"]), (1, 1))
                 self.assertEqual([r["op"] for r in log if r["op"] != "receipt"],
                                  ["targets", "start", "send"])
@@ -188,7 +247,7 @@ class TideTest(unittest.TestCase):
                 return {"status": "confirmed", "result": value if len(log) == 1 else 0}
 
             for _ in range(4):
-                report = native_step(path, call)
+                report = native_step(path, legacy_port(call))
             self.assertEqual([r["session"] for r in log], ["session/west", "session/east"])
             self.assertIn("Compute 173 + 98.", log[0]["text"])
             self.assertIn("Compute 90 - 90.", log[1]["text"])
@@ -204,8 +263,9 @@ class TideTest(unittest.TestCase):
             path = self.path.with_name(repr(value))
             replies = iter([{"targets": ["west", "east"]}, {"status": "confirmed", "session": "a"},
                             {"status": "confirmed", "result": value}])
-            native_step(path, lambda _: next(replies))
-            report = native_step(path, lambda _: next(replies))
+            call = legacy_port(lambda _: next(replies))
+            native_step(path, call)
+            report = native_step(path, call)
             self.assertEqual(report["reason"], "invalid-result")
             self.assertEqual(native_step(path, self.fail), report)
 

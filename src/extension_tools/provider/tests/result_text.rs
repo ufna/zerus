@@ -18,16 +18,6 @@ fn register(f: &Fixture, lookup: &Value) -> Result<Value> {
     Ok(answer)
 }
 
-fn report(f: &Fixture, data: Value) -> Result<Value> {
-    let mut db = open(f.state.path(), false)?;
-    let tx = db.transaction().unwrap();
-    let answer = result(&tx, &f.owner, decode(data.to_string().as_bytes())?, || {
-        Some(f.origin.clone())
-    })?;
-    tx.commit().unwrap();
-    Ok(answer)
-}
-
 #[test]
 fn expect_and_confirm_bind_both_the_capability_and_exact_note() {
     let caps = command(&[OsString::from("--describe")]).unwrap();

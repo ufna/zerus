@@ -111,6 +111,14 @@ program only. Older desktop managers reject the additional field. End
 access on a compatible desktop before downgrading. See the [operator
 contract](provider-sessions.md#what-an-author-implements) for receipt handling.
 
+For [assignment and reply documents](provider-sessions.md#assignment-and-reply-documents)
+request `"documentBytes":"65536"` in the same header. The
+[stock check](../examples/extensions/stock_check.py) sends a document,
+and the [agenda](../examples/extensions/workshop_agenda.py) reads one.
+For [session events](provider-sessions.md#session-events-and-recovery)
+declare `API["session.events"] = 1`. Record the cursor with your state.
+Use receipts for completion even after observing an end of turn.
+
 The target count is a **decimal string** from `"1"` to `"16"` without
 leading zeros, spaces or signs. Each target is one session. You can use
 up to four distinct computers, including the local computer if selected.
@@ -328,8 +336,9 @@ Activation, migrations and calls are serialized. Code must be trusted.
 This is a developer experiment. The simulator below uses fixture identities.
 For Codex, Claude and existing Kimi Code sessions use the separate
 [session/1 operator](provider-sessions.md) and implement `native_step`.
-That contract has four calls, unsigned 32-bit results and a single operator
-approval per installation. Keep owner keys and worker identity outside the guest.
+That contract has four base operations, two optional event reads, unsigned
+32-bit results and a single operator approval per installation. Keep owner
+keys and worker identity outside the guest.
 
 For a real session, a provider with an approved `"resultTextBytes":"384"`
 header can request [optional notes](provider-results.md#optional-result-text)

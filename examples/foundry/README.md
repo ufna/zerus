@@ -165,6 +165,13 @@ sees jobs with their assigned workers. Each worker sees up to four of
 their own jobs. This window follows the next assignment and keeps the last
 four jobs at the end. Refresh after stepping the operator.
 
+On operators with session events, **Last observed** shows the latest
+event Foundry has read for that member. It records history and may lag
+the session. After a gap, Foundry clears the old labels and shows which
+members had an active request at the snapshot. New events replace those
+labels. These updates leave edit offers intact. A result event or a turn
+ending cannot advance a job. Foundry waits for the original receipt.
+
 For a reproducible edit, pause the step loop while `seed` is pending.
 Open **Worker A**, enter `8` for **Change job 3**, then submit. The row
 changes from +3 to +8. Resume stepping. The worker calculates 33 + 8

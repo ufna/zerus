@@ -100,6 +100,7 @@ mod supported {
         stage!(
             "checkpoint.py",
             "session_desktop.py",
+            "session_events.py",
             "session_host.py",
             "session_renewal.py",
             "session_update.py",

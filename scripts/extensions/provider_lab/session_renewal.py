@@ -74,12 +74,17 @@ def _begin(host, owners, previous, expires, window):
     # Read-only checks use the same trusted owner and approval as enrollment.
     # No extension is applied until the request IDs and decision are durable.
     requests = {r["machine"]: str(uuid.uuid4()) for r in owners}
+    program, = host.db.execute("SELECT program FROM installation").fetchone()
+    documents = host.document_bytes(program)
     host.cli_timeout = 6
     for owner in owners:
         description = host._call(owner["machine"], ["extension", "provider", "--describe"])
         api = description.get("sessionAuthority")
         _check(isinstance(api, dict) and api.get("api") == "session.owner/1" and api.get("renew") is True,
                "settings_unsupported")
+        if documents:
+            _check(type(api.get("documentBytes")) is int and api["documentBytes"] == documents,
+                   "settings_unsupported")
         body = _proposal(owner, previous, expires, requests)
         if any("server" in slot for slot in body["approval"]["slots"]):
             _check(api.get("modelServer") is True and api.get("observedModel") is True, "settings_unsupported")

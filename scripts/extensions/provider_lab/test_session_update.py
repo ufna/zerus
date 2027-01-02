@@ -109,7 +109,8 @@ class Updates(unittest.TestCase):
         if args == ["version"]:
             return "version"
         if args == ["extension", "provider", "--describe"]:
-            return {"sessionAuthority": {"api": "session.owner/1", "resultTextBytes": 384}}
+            return {"sessionAuthority": {"api": "session.owner/1", "resultTextBytes": 384,
+                                         "documentBytes": 65536}}
         if args[0] == "inspect":
             return dict(self.origin, agent="codex", cwd="/tmp", activity="idle")
         if args[:3] == ["extension", "provider", "origin"]:
@@ -151,6 +152,10 @@ class Updates(unittest.TestCase):
                     reply = {"ticket": uid()}
                     if "result_text_bytes" in data:
                         reply["result_text_bytes"] = data["result_text_bytes"]
+                    if "document" in data:
+                        reply["document_sha256"] = sha256(data["document"].encode()).hexdigest()
+                    if "result_document_bytes" in data:
+                        reply["result_document_bytes"] = data["result_document_bytes"]
                 elif op == "action":
                     reply = {"status": "unknown"}
                 else:
@@ -160,6 +165,8 @@ class Updates(unittest.TestCase):
                         reply.update(status="confirmed", value=self.answers[data["request"]])
                         if getattr(self, "note", None):
                             reply["text"] = self.note
+                        if getattr(self, "document", None):
+                            reply.update(document=self.document, document_sha256=sha256(self.document.encode()).hexdigest())
         if self.fail == (machine, op):
             self.fail = None
             raise TimeoutError("lost reply")
@@ -242,6 +249,36 @@ class Updates(unittest.TestCase):
         self.answers[self.sends[-1]] = value
         h.pump()
         self.assertEqual(update.resume(h), "active")
+
+    def test_documents_survive_compatible_rotation_while_event_cursors_do_not(self):
+        prefix = ('# zerus-provider: {"id":"fixture.demo","name":"Reporter","api":"provider.session/1",'
+                  '"targets":"2","documentBytes":"65536"}\n')
+        self.one.write_text(prefix + V1)
+        h = self.install()
+        with self.assertRaisesRegex(update.ProtocolError, "fresh installation"):
+            update.upgrade(h, self.two, digest(self.two))
+        old = h.connect(h.generation)
+        self.assertEqual(old(dict(op="snapshot"))["cursor"], 0)
+        job = self.send(h, "review", document="Assignment\n" * 1000, resultDocumentBytes=65536)
+        page = old(dict(op="events", after=0))
+        self.assertEqual([e["kind"] for e in page["events"]], ["start", "send"])
+        self.two.write_text(prefix + V2)
+        self.assertEqual(update.upgrade(h, self.two, digest(self.two)), "pending")
+        self.document = "Reply\n" * 1000
+        self.settle(h, 0)
+        request = dict(op="receipt", request=job)
+        self.assertEqual(old(request)["reason"], "inactive")
+        cursor = page["cursor"]
+        for rollback in (False, True):
+            if rollback:
+                self.assertEqual(update.rollback(h, digest(self.one)), "active")
+            port = h.connect(h.generation)
+            self.assertEqual(port(request), dict(status="confirmed", result=0, resultDocument=self.document,
+                                                resultDocumentSha256=sha256(self.document.encode()).hexdigest()))
+            self.assertEqual(port(dict(op="events", after=cursor)), {"gap": True})
+            cursor = port(dict(op="snapshot"))["cursor"]
+            self.assertEqual(port(dict(op="events", after=cursor))["events"], [])
+        self.assertEqual(len(self.sends), 1)
 
     def test_result_text_survives_matching_rotation_and_rollback_only(self):
         prefix = ('# zerus-provider: {"id":"fixture.demo","name":"Reporter","api":"provider.session/1",'

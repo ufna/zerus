@@ -8,7 +8,14 @@ use std::sync::{atomic::AtomicBool, Arc};
 use zerus_client_core::{run::run_owned, Invocation};
 
 pub(super) fn check_worker(slot: &Slot, wanted: &Origin) -> bool {
-    provider_origin::matches_launch(
+    verified_worker(slot, wanted).is_some()
+}
+
+pub(super) fn verified_worker<'a>(
+    slot: &Slot,
+    wanted: &'a Origin,
+) -> Option<provider_origin::VerifiedLaunch<'a>> {
+    provider_origin::verified_launch(
         wanted,
         &slot.agent,
         &slot.folder,

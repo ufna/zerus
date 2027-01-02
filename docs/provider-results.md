@@ -157,6 +157,32 @@ The operator can pass the content to other agents. Treat it as untrusted.
 It conveys no new authority. Older numeric tickets keep their original
 format. Avoid downgrading the owner with opt-in tickets outstanding.
 
+## Document tickets
+
+Check for `sessionAuthority.documentBytes` equal to 65536. The trusted
+operator can include `document` and/or `result_document_bytes:65536` in
+`expect`. A document assignment also works with a short result note.
+Choose only one reply format per ticket. Check the exact
+`document_sha256` and/or `result_document_bytes` echoes before sending.
+Hashes are lowercase SHA-256 of the UTF-8 bytes without normalization.
+Changing an option or an assignment on the same request conflicts.
+
+The worker receives a short instruction containing the ticket. For an
+assignment, run `hgs extension provider assignment --json` with
+`{"ticket":"<uuid>"}` on stdin. The command returns `document` and
+`document_sha256`. Check the digest from the instruction. Only the bound
+worker can read a pending assignment after the owner has admitted the send.
+An ordinary result-only ticket cannot retrieve an assignment.
+
+The worker may add a `document` string to the numeric `result` submission
+if requested. The same text rules apply in both directions. Use 1 to
+65,536 UTF-8 bytes with tabs and line breaks allowed. Avoid invisible
+formatting and other controls. Never include a ticket or secrets. The
+owner binds the document to the integer in one transaction. An active
+confirmed receipt returns both `document` and `document_sha256` if present.
+Late and revoked answers never disclose documents to a new lookup.
+The host cannot recall copies already read.
+
 ## Qualification
 
 Run with a private test binary and tmux. The agents are local scripted

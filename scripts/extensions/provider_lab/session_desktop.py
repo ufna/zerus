@@ -353,6 +353,7 @@ def _reservations(db, host, row, *, advance=False):
 def _entry(root, cli, row, db, *, inventory=False, ticking=False):
     phase, expires, placements = "ready", None, None
     result_limit = 0
+    document_limit = 0
     limit = DEFAULT_OPERATIONS
     try:
         header = desktop._header(row["program"].decode())
@@ -360,6 +361,7 @@ def _entry(root, cli, row, db, *, inventory=False, ticking=False):
                (header["id"], header["name"]) == (row["id"], row["name"]) and
                header["targets"] == str(row["targets"]), "store")
         _, result_limit = _session_limits(header)
+        document_limit = Host.document_bytes(row["program"])
         limit = operation_limit(header)
         if row["owner_generation"] is not None:
             with closing(Host(_root(root, row), cli=cli)) as host:
@@ -386,6 +388,8 @@ def _entry(root, cli, row, db, *, inventory=False, ticking=False):
         session["renewUntil"] = pending
     if result_limit:
         session["resultTextBytes"] = result_limit
+    if document_limit:
+        session["documentBytes"] = document_limit
     if placements is not None:
         session["placements"] = placements
     return dict(id=row["id"], name=row["name"], digest=row["digest"], generation=pin,
@@ -739,6 +743,9 @@ def dispatch(root, req, *, cli):
                 if "resultTextBytes" in entry["session"]:
                     fields.add("resultTextBytes")
                     _check(req.get("resultTextBytes") == str(entry["session"]["resultTextBytes"]))
+            if op in ("enable", "renew") and "documentBytes" in entry["session"]:
+                fields.add("documentBytes")
+                _check(req.get("documentBytes") == str(entry["session"]["documentBytes"]))
             if op in ("enable", "renew") and "operationLimit" in entry["session"]:
                 fields.add("operationLimit")
                 _check(req.get("operationLimit") == str(entry["session"]["operationLimit"]))

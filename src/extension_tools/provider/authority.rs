@@ -7,9 +7,11 @@ use serde::Serialize;
 
 mod actions;
 mod attachment;
+mod events;
 mod first;
 mod renewal;
 pub(super) use actions::{answered, dispatch};
+pub(super) use events::events;
 pub(super) use first::{bind_first, check_first, resolved, verify_first};
 pub(super) use renewal::renew;
 

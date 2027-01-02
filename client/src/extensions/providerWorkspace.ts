@@ -41,9 +41,14 @@ export function resultNoteNotice(bytes: number) {
   return tr("Agents can include a short note (up to %1 bytes) with a result. This provider can save these notes and forward them to other agents without asking again.", bytes);
 }
 
+export function sessionDocumentNotice(bytes: number) {
+  return tr("Assignments and replies can each include up to %1 KiB of text. This provider can save the text and share it with other agents without asking again.", bytes / 1024);
+}
+
 export function sameInstallation(a?: InstalledProvider, b?: InstalledProvider) {
   return a?.id === b?.id && a?.generation === b?.generation && a?.digest === b?.digest &&
     a?.session?.resultTextBytes === b?.session?.resultTextBytes &&
+    a?.session?.documentBytes === b?.session?.documentBytes &&
     a?.session?.operationLimit === b?.session?.operationLimit;
 }
 

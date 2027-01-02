@@ -156,6 +156,8 @@ def _stage(host, path, digest, schema, undo):
                and sha256(program).hexdigest() == digest, "invalid replacement")
         _check(host.message_limits(program)[1] == host.message_limits(old["program"])[1],
                "changing result text requires a fresh installation")
+        _check(host.document_bytes(program) == host.document_bytes(old["program"]),
+               "changing document access requires a fresh installation")
         token = str(uuid.uuid4())
         current, staged = state_dir(host), host.root / ("data-" + token)
         current.mkdir(mode=0o700, exist_ok=True)
@@ -254,6 +256,8 @@ def _verified(host):
            "damaged candidate")
     _check(host.message_limits(program)[1] == host.message_limits(old["program"])[1],
            "changing result text requires a fresh installation")
+    _check(host.document_bytes(program) == host.document_bytes(old["program"]),
+           "changing document access requires a fresh installation")
     _deadline(host, old)
     return old, release
 

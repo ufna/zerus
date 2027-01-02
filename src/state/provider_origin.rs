@@ -16,6 +16,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod events;
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Origin {
@@ -325,22 +327,25 @@ fn exact_record(name: &str, session_id: &str) -> Option<Value> {
     Some(record)
 }
 
+pub(crate) struct VerifiedLaunch<'a> {
+    origin: &'a Origin,
+    journal: String,
+}
+
 /// Recheck the approved launch and live settings from the same private
 /// record as the process proof. A change of directory reported by a hook
 /// cannot silently move an approved session into another project.
-pub(crate) fn matches_launch(
-    wanted: &Origin,
+pub(crate) fn verified_launch<'a>(
+    wanted: &'a Origin,
     agent: &str,
     folder: &str,
     account: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
     server: Option<&zerus_client_core::model_servers::DirectServer>,
-) -> bool {
-    let Some(record) = exact_record(&wanted.name, &wanted.session_id) else {
-        return false;
-    };
-    record["agent"] == agent
+) -> Option<VerifiedLaunch<'a>> {
+    let record = exact_record(&wanted.name, &wanted.session_id)?;
+    let matches = record["agent"] == agent
         && record["launch_dir"] == folder
         && (record["cwd"].is_null() || record["cwd"] == folder)
         && account.is_none_or(|id| super::account_binding(&record)["id"] == id)
@@ -376,7 +381,11 @@ pub(crate) fn matches_launch(
                     && observed == id
                     && effort.is_none_or(|expected| expected == level)
             },
-        )
+        );
+    matches.then(|| VerifiedLaunch {
+        origin: wanted,
+        journal: super::journal::journal_name(&record).to_owned(),
+    })
 }
 
 /// Use this process's markers only to locate the claimed record. The strict
@@ -495,9 +504,12 @@ mod tests {
         let first = resolve_first(name, id).unwrap();
         assert!(first.conversation_id.is_empty());
         assert_ne!(first.fingerprint, current.fingerprint);
-        assert!(matches_launch(
-            &first, "codex", "/fixture", None, None, None, None
-        ));
+        let worker = verified_launch(&first, "codex", "/fixture", None, None, None, None).unwrap();
+        assert_eq!(
+            worker.events(&root().unwrap(), None).unwrap(),
+            json!({"cursor":0,"events":[],"gap":false})
+        );
+        assert!(worker.events(&root().unwrap(), Some(0)).is_err());
         assert!(resolve(name).is_none() && resolve_exact(name, id).is_none());
         assert!(caller().is_none());
         for (field, invalid) in [
@@ -523,9 +535,7 @@ mod tests {
         row["conversation_id"] = json!(current.conversation_id);
         write_private(&path, &row);
         assert!(resolve_first(name, id).is_none());
-        assert!(!matches_launch(
-            &first, "codex", "/fixture", None, None, None, None
-        ));
+        assert!(verified_launch(&first, "codex", "/fixture", None, None, None, None).is_none());
         let state = root().unwrap();
         let dir = state.join("input_receipts");
         fs::create_dir(&dir).unwrap();
@@ -649,13 +659,16 @@ mod tests {
         let agent = name.split('/').next().unwrap();
         let account = format!("native-{agent}");
         let matches = |folder: &str, account: Option<&str>, model: Option<&str>| {
-            matches_launch(&current, agent, folder, account, model, None, None)
+            verified_launch(&current, agent, folder, account, model, None, None).is_some()
         };
         assert!(matches("/fixture", None, None));
         assert!(matches("/fixture", Some(&account), Some("example")));
         assert!(!matches("/other", None, None));
         assert!(!matches("/fixture", Some("other"), None));
         assert!(!matches("/fixture", None, Some("other")));
+        let mut stale = current.clone();
+        stale.conversation_id = Uuid::new_v4().to_string();
+        assert!(verified_launch(&stale, agent, "/fixture", None, None, None, None).is_none());
         if mode == "sibling" && agent == "codex" {
             opening_send(&current);
         }
