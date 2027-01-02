@@ -39,6 +39,56 @@ class Anchors(unittest.TestCase):
     def test_badge_spacing_preserves_the_exact_session_title(self):
         self.assertEqual(smoke.line_text([{"text": "kept"}, {"text": " Ready"}]), "kept Ready")
 
+    def test_one_ocr_line_can_cover_both_folder_choices(self):
+        words = [
+            {"text": text, "left": str(left), "width": str(width)}
+            for text, left, width in [
+                ("Keep", 501, 28), ("working", 533, 48), ("folder", 587, 37),
+                ("Remove", 758, 49), ("working", 811, 49), ("folder", 864, 37),
+            ]
+        ]
+        self.assertEqual([smoke.line_text(group) for group in smoke.word_groups(words)],
+                         ["Keep working folder", smoke.REMOVE_FOLDER])
+
+    def test_row_must_be_unique_and_stable_across_frames(self):
+        initial = dict(text="clean", x=134, y=411)
+        grouped = dict(text="clean Ready", x=157, y=451)
+        screen = mock.Mock()
+
+        def capture(label, settled):
+            self.assertEqual(label, "clean-row")
+            for frame in ([initial], [initial], [initial], [grouped], [initial, grouped],
+                          [grouped], [], [grouped], [grouped], [grouped]):
+                self.assertFalse(settled(frame))
+                screen.at.assert_not_called()
+            self.assertTrue(settled([grouped]))
+
+        screen.wait.side_effect = capture
+        smoke.Screen.row(screen, "clean")
+        screen.at.assert_called_once_with(157, 451, 3)
+
+    def test_confirm_the_requested_session_and_the_full_pid(self):
+        offer = [{"text": "claude/unknown/unknown"}, {"text": "clean Ready"}]
+        self.assertFalse(smoke.has_session(offer, "clean"))
+        self.assertTrue(smoke.has_session(offer, "unknown"))
+        programs = [{"text": "python3 (PID 308)"}]
+        self.assertFalse(smoke.has_program(programs, 30))
+        self.assertTrue(smoke.has_program(programs, 308))
+
+    def test_preconfirmation_census_requires_stable_process_identities(self):
+        original = dict(pid=4, birth="10")
+        probe = dict(pid=5, birth="11")
+        reused = dict(pid=5, birth="12")
+        frames = [[original, probe], [original, reused], [original], [original]]
+        with mock.patch.object(smoke, "census", side_effect=frames), mock.patch.object(smoke.time, "sleep"):
+            self.assertEqual(smoke.settled_census(), [original])
+
+    def test_persistent_churn_refuses_confirmation(self):
+        frames = [[dict(pid=4, birth=str(i))] for i in range(26)]
+        with mock.patch.object(smoke, "census", side_effect=frames), mock.patch.object(smoke.time, "sleep"):
+            with self.assertRaisesRegex(AssertionError, "did not settle"):
+                smoke.settled_census()
+
     def test_every_anchor_is_in_its_product_source(self):
         for what, path, text in smoke.ANCHORS:
             with self.subTest(what=what):
@@ -54,7 +104,6 @@ class Anchors(unittest.TestCase):
             (smoke.STOP_AND_REMOVE, "Stop and remove folder button"),
             (smoke.ONE_PROGRAM, "one other program summary"),
             (smoke.VIEW_PROGRAMS, "view programs button"),
-            (smoke.CLOSE_PROGRAMS, "close programs button"),
             ("(" + smoke.PROGRAM_PID, "program PID line"),
             (smoke.REVIEW_TITLE, "cleanup review title"),
         ]:
@@ -65,7 +114,7 @@ class Anchors(unittest.TestCase):
         source = SMOKE.read_text(encoding="utf-8")
         walk = source[source.index("def worker("):source.index("def outer(")]
         for constant in (smoke.TERMINATE, smoke.REMOVE_FOLDER, smoke.STOP_AND_REMOVE, smoke.ONE_PROGRAM,
-                         smoke.VIEW_PROGRAMS, smoke.CLOSE_PROGRAMS, smoke.REVIEW_TITLE):
+                         smoke.VIEW_PROGRAMS, smoke.REVIEW_TITLE):
             with self.subTest(constant=constant):
                 self.assertNotIn(repr(constant), walk)
 

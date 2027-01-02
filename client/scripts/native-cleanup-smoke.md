@@ -22,6 +22,11 @@ python3 client/scripts/native-cleanup-smoke.py \
 The output directory must be new. Repeat with a new output directory for an
 independent walk. An English model can also be supplied from a private directory;
 the input paths and SHA-256 hashes are recorded.
+The tested `tessdata_fast` English model has SHA-256
+`7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2`.
+If OCR fails, compare the screenshot and the recognized boxes before repeating
+the walk in a fresh namespace. The inverted OCR pass uses a double-size image.
+The JSON boxes use the original screen coordinates.
 
 The outer `gui_sandbox` masks `/tmp` and `/run/user/<uid>`, binds the person's
 home (by `HOME` and by the passwd entry) read-only, and isolates network and
