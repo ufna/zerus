@@ -1,6 +1,7 @@
 """Exercise larger desktop and source grants using the real guest and a scripted owner."""
 
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -63,6 +64,23 @@ class Quota(unittest.TestCase):
                     if key:
                         self.assertFalse(configure.recognized(program.replace(part, b"", 1),
                                                               desktop_key=key, installed=True))
+
+    def test_larger_installed_team_keeps_its_verified_template_after_a_kit_change(self):
+        original = configure.BASE.read_bytes()
+        program = configure.render(4, findings=True, operations=384)
+        named = configure.desktop_variant(program, "docs")
+        previous = {"prior": hashlib.sha256(original).hexdigest()}
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "whitewh.py"
+            path.write_bytes(original + b"\n# New kit version\n")
+            pinned = patch.dict(configure.PREVIOUS_DESKTOP_SHA256, previous, clear=True)
+            with patch.object(configure, "BASE", path), pinned:
+                for source, key in ((program, None), (named, "docs")):
+                    self.assertFalse(configure.recognized(source, desktop_key=key))
+                    self.assertTrue(configure.recognized(source, desktop_key=key, installed=True))
+                    changed_limit = source.replace(b'"operationLimit":"384"', b'"operationLimit":"385"', 1)
+                    for changed in (source + b"# unrecognized\n", changed_limit):
+                        self.assertFalse(configure.recognized(changed, desktop_key=key, installed=True))
 
     def test_cli_reviews_exact_limit_and_team_before_writing_a_large_plan(self):
         with tempfile.TemporaryDirectory() as work:
@@ -168,6 +186,7 @@ class Quota(unittest.TestCase):
             review, program = resume.prepare(captured, choices, operations=384)
             self.assertGreater(review["onePass"]["operations"], 128)
             self.assertEqual(review["onePass"]["limit"], 384)
+            self.assertEqual(review["operationLimit"], 384)
             self.assertTrue(configure.recognized(program))
             self.assertFalse(configure.recognized(program.replace(b"SOURCE_LIMIT = 384", b"SOURCE_LIMIT = None")))
             old = program.replace(b',"operationLimit":"384"', b"", 1)

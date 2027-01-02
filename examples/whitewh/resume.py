@@ -372,6 +372,7 @@ def prepare(captured, choices, *, findings=False, operations=whitewh.EFFECTS, pr
     c.require(configure.recognized(program), "unrecognized_program")
     return dict(sha256=hashlib.sha256(program).hexdigest(), bytes=len(program),
                 slots=len(plan["members"]), onePass=dict(whitewh.validate_plan(plan), limit=operations), history=transfer,
+                **({"operationLimit": operations} if operations > whitewh.EFFECTS else {}),
                 **({"resultTextBytes": 384} if findings else {})), program
 
 
@@ -423,7 +424,7 @@ def main(argv=None):
     parser.add_argument("--findings", action="store_true",
                         help="Review and permit short text on new result tickets")
     parser.add_argument("--operations", type=int, default=whitewh.EFFECTS,
-                        help="Set a source operation limit of 128–1024 for the new installation")
+                        help="Set the installation limit for starts and sends (128–1024). Defaults to 128.")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     try:

@@ -212,7 +212,7 @@ def recognized(source, *, desktop_key=None, installed=False):
         findings = b'"resultTextBytes":"384"' in source.partition(b"\n")[0]
         stock = BASE.read_bytes()
         legacy = operations > DEFAULT_OPERATIONS and b'"operationLimit"' not in source.partition(b"\n")[0]
-        if installed and (operations == DEFAULT_OPERATIONS or legacy):
+        if installed:
             # Render against the verified original so growth of the current
             # kit cannot push a valid older installation over the size limit.
             stock = _desktop_template(stock, source)
