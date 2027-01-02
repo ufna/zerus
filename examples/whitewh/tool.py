@@ -16,6 +16,7 @@ sys.path.insert(0, str(MODULES if MODULES.is_dir() else HERE))
 try:
     import auto
     import console_gate
+    import tools
     from console_gate import control, runner, source
     from control import require
 finally:
@@ -260,6 +261,28 @@ def _unknown(summary):
                 "Check the original outcome before continuing. Never repeat an uncertain Git update.")
 
 
+def _missing_tools(args, request, error):
+    """The failed preview released its lease. Discard stale findings before display."""
+    with console_gate.session_desktop.local_tool(args.registry, request["provider"], args.program,
+                                                  generation=request["generation"]) as host:
+        with host._lock(seconds=1):
+            host._require()
+            pending, _ = console_gate._pending(host)
+            require(pending["kind"] == "build", "different_gate")
+            ticket = pending["ticket"]
+            gate = source.gate(host, ticket, measured=True)
+            task, attempt = gate["task"], gate["attempt"]
+            require(type(task) is int and 1 <= task <= 64 and type(attempt) is int and 1 <= attempt <= 10
+                    and runner._digest(gate) == error.gate_digest, "changed_attempt")
+            require(console_gate._unused(host, "build", ticket), "already_reserved")
+            spec, digest, identity = runner._recipe(args, host.root)
+            require((digest, identity) == error.recipe, "changed_proposal")
+    advice = tools.missing_advice(spec, error.names)
+    return dict(status="refused", message=(
+        f"Build for task #{task}, attempt {attempt}. {advice} "
+        "Choose Review action again to recheck."))
+
+
 def handle(request):
     args = _arguments(request)
     applying = None
@@ -289,9 +312,12 @@ def handle(request):
                     return _refusal(error, "The action failed before reservation. Check the inputs and review again.")
                 return _unknown(summary)
             return _outcome(summary, result)
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt) as error:
         # A failed reply or journal close can follow an irreversible action.
         if applying is None:
+            if (sys.platform == "linux" and args.action == "build" and args.expect is None
+                    and isinstance(error, runner.MissingTools)):
+                return _missing_tools(args, request, error)
             raise
         return _unknown(applying)
 

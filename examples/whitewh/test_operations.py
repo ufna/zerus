@@ -34,6 +34,18 @@ class Operations(unittest.TestCase):
         self.click("home")
         self.click("approve")
 
+    def running_standard(self, auto=False):
+        self.owner.hold.add("work-1-1")
+        self.click("add", "Prepare examples")
+        if auto:
+            self.click("phases")
+            self.click("standard")
+            self.click("standard-on", "standard")
+            self.click("home")
+        else:
+            self.click("approve")
+        self.team.until(lambda r: "work-1-1" in r["pending"])
+
     def blocked_code(self):
         self.owner.votes["work-1-1"] = 2
         self.click("add", "Fix selection")
@@ -225,11 +237,169 @@ class Operations(unittest.TestCase):
         self.click("phases")
         self.click("close")
         self.inbox()
+        self.assertNotIn("propose", self.offers())
         self.click("letter", "2")
         self.assertNotIn("allow", self.offers())
         self.click("deny", "Stream ended")
         self.assertIn("Stream ended", str(self.view()))
         self.assertEqual(self.sql("SELECT count(*) FROM task"), [(1,)])
+
+    def test_running_standard_addition_needs_one_exact_approval_even_after_auto_release(self):
+        self.running_standard(auto=True)
+        self.owner.votes["consult-0-1"] = 2
+        self.inbox()
+        self.click("propose", "[2] Self", status="refused")
+        self.assertEqual(self.sql("PRAGMA user_version"), [(2201,)])
+        self.click("propose", "[1] Check links")
+        self.assertEqual(self.sql("PRAGMA user_version"), [(2401,)])
+        self.team.until(lambda _: "allow" in self.offers())
+        self.assertEqual(self.team.step()["total"], 1)
+        self.assertIn("Standard phase", str(self.view()))
+        self.assertIn("Urgent", str(self.view()))
+        event = self.click("allow")
+        self.assertEqual(w.command(self.team.path, event), {"status": "applied"})
+        self.click("allow", status="refused")
+        task = self.task(2)
+        self.assertEqual((task["phase"], task["deps"], task["text"]), (1, [1], "Check links"))
+        self.assertEqual(task["admitted"], event["revision"] + 1)
+        self.assertTrue(task["urgent"])
+        self.assertNotIn("auto", task)
+        self.click("home")
+        self.click("open", "2")
+        self.assertIn("Standard phase 1", str(self.view()))
+        self.assertEqual(self.team.step()["pending"], ["work-1-1"])
+        self.owner.replies["work-1-1"]["result"] = 1
+        self.assertEqual(self.team.state("done")["completed"], 2)
+        runs = list(self.owner.requests)
+        self.assertLess(runs.index("review-1-1"), runs.index("work-2-1"))
+
+    def test_standard_proposal_stays_with_its_release_across_free_navigation(self):
+        self.running_standard()
+        c = self.click
+        c("phases")
+        c("extend", "Later stream")
+        c("phases")
+        c("mode")
+        c("auto", "2")
+        c("select", "1")
+        self.inbox()
+        c("propose", "Independent work")
+        self.team.until(lambda _: "allow" in self.offers())
+        c("home")
+        c("phases")
+        c("select", "2")
+        self.inbox()
+        c("letter", "1")
+        c("allow")
+        self.assertEqual(self.task(2)["phase"], 1)
+        self.assertEqual(self.team.until(lambda r: r["completed"] == 1)["pending"], ["work-1-1"])
+        c("home")
+        c("phases")
+        c("select", "1")
+        c("phases")
+        c("urgent-phase", "Separate urgent work")
+        self.inbox()
+        self.assertNotIn("propose", self.offers())
+        c("propose", "Change an urgent release", status="refused")
+
+    def pending_final_review(self):
+        self.owner.hold.add("review-1-1")
+        self.click("add", "Finish the documentation")
+        self.click("approve")
+        self.team.until(lambda _: "review-1-1" in self.owner.requests)
+        self.inbox()
+        self.click("propose", "Late suggestion")
+
+    def test_standard_completion_before_lead_start_spends_no_operations(self):
+        self.pending_final_review()
+        before = set(self.owner.requests)
+        self.owner.replies["review-1-1"]["result"] = 1
+        self.assertEqual(self.team.state("done")["effects"], len(before))
+        self.assertEqual(set(self.owner.requests), before)
+        self.assertIn("Standard phase finished", str(self.view()))
+        self.assertNotIn("allow", self.offers())
+
+    def test_standard_completion_after_lead_start_spends_no_send(self):
+        self.pending_final_review()
+        self.team.until(lambda _: "start-1" in self.owner.requests)
+        before = set(self.owner.requests)
+        self.owner.replies["review-1-1"]["result"] = 1
+        self.assertEqual(self.team.state("done")["effects"], len(before))
+        self.assertEqual(set(self.owner.requests), before)
+        self.assertIn("Standard phase finished", str(self.view()))
+
+    def test_team_reminders_must_be_off_for_initial_whole_plan_approval(self):
+        self.click("add", "First")
+        self.click("phases")
+        self.click("extend", "After review")
+        self.click("add", "Second")
+        self.assertIn("review-plan", self.offers())
+        self.inbox()
+        self.click("timers")
+        self.click("follow", "10")
+        self.click("home")
+        self.assertNotIn("review-plan", self.offers())
+        self.inbox()
+        self.click("timers")
+        self.click("stop")
+        self.click("home")
+        self.assertIn("review-plan", self.offers())
+
+    def test_standard_completion_retires_both_the_offer_and_the_ready_proposal(self):
+        self.running_standard()
+        self.inbox()
+        self.click("propose", "Too late")
+        self.team.until(lambda _: "allow" in self.offers())
+        event = self.team.form("allow")
+        self.owner.replies["work-1-1"]["result"] = 1
+        self.team.state("done")
+        self.assertEqual(w.command(self.team.path, event), {"status": "stale"})
+        self.click("allow", status="refused")
+        self.click("deny", "Finished")
+        self.click("inbox")
+        self.click("propose", "Reopen", status="refused")
+        self.assertEqual(self.team.step()["total"], 1)
+
+    def test_standard_proposal_checks_combined_capacity_then_rechecks_on_approval(self):
+        self.running_standard()
+        self.inbox()
+        # Two worker starts, two sends, two reviews sharing one start,
+        # plus a Lead start and send. Either addition alone would fit.
+        with patch.object(w, "EFFECTS", 8):
+            self.assertIn("question", self.offers())
+            self.click("propose", "Another task", status="refused")
+        with patch.object(w, "EFFECTS", 9):
+            self.click("propose", "Another task")
+            self.team.until(lambda _: "allow" in self.offers())
+            self.click("inbox")
+            self.click("question", "Should we keep the current scope?")
+            self.team.until(lambda _: "ack" in self.offers())
+            self.click("inbox")
+            self.click("letter", "1")
+            self.click("allow", status="refused")
+            self.assertEqual(self.team.step()["total"], 1)
+
+    def test_standard_proposal_rechecks_operator_and_pipeline_before_approval(self):
+        self.running_standard()
+        c = self.click
+        c("designer")
+        c("catalog")
+        c("default", "release")
+        c("home")
+        self.inbox()
+        c("propose", "Build package", base.PAGE, status="refused")
+        c("propose", "Build package")
+        self.team.until(lambda _: "allow" in self.offers())
+        c("allow", location=base.PAGE, status="refused")
+        c("home")
+        c("designer")
+        c("catalog")
+        c("default", "docs")
+        c("home")
+        self.inbox()
+        c("letter", "1")
+        c("allow", status="refused")
+        self.assertEqual(self.team.step()["total"], 1)
 
     def test_recreated_draft_invalidates_a_lead_pipeline_suggestion(self):
         c = self.click

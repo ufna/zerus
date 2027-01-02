@@ -32,7 +32,7 @@ def parse(argv):
         if action != "outcome":
             command.add_argument("--task", required=True, type=int)
             command.add_argument("--stage", required=True, choices=STAGES)
-            command.add_argument("--choice", required=True, action="append", metavar="MODEL[@EFFORT]")
+            command.add_argument("--choice", required=True, action="append", metavar="MODEL[@EFFORT]|server=ID")
         if action != "plan":
             command.add_argument("--scope", required=True)
     return parser.parse_args(argv)
@@ -42,15 +42,25 @@ def _matches(choices, pairs):
     require(1 <= len(choices) <= 20 and len(set(choices)) == len(choices), "invalid_choices")
     matches = []
     for choice in choices:
-        model, sep, level = choice.partition("@")
-        require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}", model) and
-                (not sep or control.session_host._launch_effort("codex", level)), "invalid_choice")
+        # A direct API may use '@' as part of the literal ID. Never parse an
+        # effort out of it or let it select an ordinary account with the same ID.
+        direct = choice.startswith("server=")
+        if direct:
+            model, sep, level = choice[7:], "", ""
+            require(re.fullmatch(r"[a-zA-Z0-9._:/@+-]{1,120}", model)
+                    and not model.startswith("-") and all(part not in ("", ".", "..")
+                                                          for part in model.split("/")), "invalid_choice")
+        else:
+            model, sep, level = choice.partition("@")
+            require(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}", model) and
+                    (not sep or control.session_host._launch_effort("codex", level)), "invalid_choice")
         slots = []
         for n, (_, target) in enumerate(pairs, 1):
             slot, = target["slots"]
             # A bare model accepts any effort on a fresh, explicitly pinned
             # launch. A reused conversation is never a candidate.
-            if "existing" not in slot and slot.get("model") == model and (not sep or slot.get("effort") == level):
+            if ("existing" not in slot and slot.get("model") == model and (not sep or slot.get("effort") == level)
+                    and (not direct or "server" in slot and control.session_host._server_slot(slot))):
                 slots.append(n)
         matches.append(dict(choice=choice, slots=slots))
     union = sorted({n for match in matches for n in match["slots"]})

@@ -23,7 +23,7 @@ BLOCKED = {"command", "notification", "delivery", "missing", "pending", "git_unk
 APPROVALS = ("approve", "approve-plan")
 VERDICTS = ("accept", "return")
 HOME_SOURCES = ("Task", "Lead request", "Lead inbox", "Workflow", "Team operations", "Designer",
-                "Waiting for you", "Attempts")
+                "Waiting for you", "Attempts", "Lead timers")
 MAX_PAGES = 128
 REVIEW_BYTES = 1 << 20
 
@@ -93,7 +93,7 @@ def _assignments(data, tasks, phases):
     """Plan cards omit long details, role constraints and some routes. Keep whole draft fields."""
     allowed = set("n phase text details criteria deps minutes owner routes rounds pipeline automatic_slot "
                   "output paths advisory standby parent children sublead work_role stage_roles model_routes "
-                  "urgent escalate may_wait read_only share_report predecessors state ordinal index reason note created".split())
+                  "urgent escalate may_wait read_only share_report predecessors swap_test state ordinal index reason note created".split())
     assignments = []
     for task in tasks.values():
         if task["phase"] not in phases:
@@ -103,7 +103,13 @@ def _assignments(data, tasks, phases):
                 "unsupported_assignment")
         stages = ["work", *data["catalog"][task["pipeline"]]]
         route = [dict(stage=s, slot=whitewh.executor(task, s, len(data["roles"]))) for s in stages]
-        assignments.append(dict(task, stages=route))
+        assignment = dict(task, stages=route)
+        if "swap_test" in task:
+            original, other = task["swap_test"]
+            require(task["pipeline"] == "code" and original == task["owner"] and
+                    other == whitewh.executor(task, "test", len(data["roles"])), "unsupported_assignment")
+            assignment["whenBusy"] = dict(work=other, test=original)
+        assignments.append(assignment)
     return assignments
 
 

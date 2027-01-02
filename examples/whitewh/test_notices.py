@@ -209,9 +209,46 @@ class Notices(unittest.TestCase):
         labels = self.read()
         self.assertEqual(len(labels), 8)
         for hint in ("Manual build", "Blocked", "limit reached", "Held tasks", "Lead inbox",
-                     "1 pending 20 min or more / 1 to review", "Phases",
+                     "Lead replies to review (1)", "Phases",
                      "paused", "Designer"):
             self.assertIn(hint, str(labels))
+        self.assertNotIn("pending 20 min", str(labels))
+
+    def test_wait_excludes_pauses_and_hides_during_recent_lead_work(self):
+        a = self.app
+        key = "consult-0-1"
+        a.owner.hold.add(key)
+        for action in ("workflow", "operations", "inbox", "timers"):
+            self.click(action)
+        for raw in ("-1", "00", "1441", "1.5"):
+            self.click("warn", raw, status="refused")
+        self.click("warn", "2")
+        self.click("inbox")
+        with patch.object(w, "now", return_value=1000) as clock:
+            self.click("question", PRIVATE)
+            self.click("home")
+            self.click("workflow")
+            clock.return_value += 35
+            self.click("pause")
+            clock.return_value += 7200
+            self.assertFalse(any("pending" in s for s in self.read()))
+            self.click("resume")
+            clock.return_value += 84
+            self.assertFalse(any("pending" in s for s in self.read()))
+            clock.return_value += 1
+            self.assertIn("1 pending 2 min", str(self.read()))
+            a.until(lambda r: key in a.owner.requests)
+            a.owner.replies[key]["activity"] = dict(state="working", since=clock.return_value,
+                                                     sampled=clock.return_value)
+            a.step()
+            self.assertNotIn("pending 2 min", str(self.read()))
+            clock.return_value += 121
+            self.assertIn("1 pending 2 min", str(self.read()))
+            for action in ("operations", "inbox", "timers"):
+                self.click(action)
+            self.click("warn", "0")
+            self.assertNotIn("pending 2 min", str(self.read()))
+            self.assertEqual(len(a.owner.requests), 2)
 
     def test_incomplete_or_unrecognized_checkpoint_does_not_trigger_repair(self):
         self.path.write_bytes(b"")

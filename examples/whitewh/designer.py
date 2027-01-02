@@ -105,7 +105,8 @@ class Pages:
         data = fields(details)
         state, = match(fr"#{number}  (.+)", row["label"])
         minutes, attempt, rounds, lock = match(
-            r"(\d+) minutes  /  Attempt (\d+)  /  Automatic limit (\d+)(?:  /  Output lock (.*))?", data["Plan"])
+            r"(\d+) minutes(?:  /  Work (?:\d+s finished|pending|timing incomplete))?"
+            r"  /  Attempt (\d+)  /  Automatic limit (\d+)(?:  /  Output lock (.*))?", data["Plan"])
         node = view["graph"][-1]
         check(node["id"] == f"t{number}")
         deps = [int(match(r"t(\d+)", n)[0]) for n in node["after"]]

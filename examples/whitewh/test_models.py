@@ -123,6 +123,24 @@ class Models(unittest.TestCase):
             self.call()
         self.assertFalse(self.calls)
 
+    def test_direct_server_ids_are_literal_and_only_use_approved_new_server_slots(self):
+        server = dict(name="lab", root="http://127.0.0.1:8080")
+        def direct(model):
+            return dict(agent="codex", model=model, server=server)
+        slots = [direct("org/edge:q4"), direct("writer@high"), direct("writer"),
+                 dict(agent="codex", model="writer", effort="high"),
+                 dict(direct("writer"), existing={}), dict(direct("writer"), effort="low")]
+        pairs = [(str(i), dict(slots=[slot])) for i, slot in enumerate(slots)]
+        for choice, expected in (("server=org/edge:q4", 1), ("server=writer@high", 2),
+                                 ("server=writer", 3), ("writer@high", 4)):
+            self.assertEqual(models._matches([choice], pairs), ([dict(choice=choice, slots=[expected])], [expected]))
+        for raw in ("", "models/../a", "org//edge", "/a", "-a", "a?", "a" * 121):
+            with self.assertRaisesRegex(control.Refused, "invalid_choice"):
+                models._matches(["server=" + raw], pairs)
+        for raw in ("org/Edge:q4", "writer@low", "org/edge"):
+            with self.assertRaisesRegex(control.Refused, "no_matching_slots"):
+                models._matches(["server=" + raw], pairs)
+
     def test_role_and_slot_preview_does_not_decide_the_guest_intersection(self):
         with whitewh.store(self.path) as db:
             p = whitewh.Project(db)

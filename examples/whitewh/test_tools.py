@@ -123,12 +123,30 @@ class Tools(_Recipe):
             runner.sandbox.toolchain(self.steps)
 
     def test_maximum_report(self):
-        self.save(sorted(runner.sandbox.TOOLS))
+        self.save(["cc", *sorted(runner.sandbox.TOOLS - {"cc"})])
+        spec = json.loads(self.raw)
+        spec["build"].update(argv=["/usr/bin/cc"], sha256="d" * 64, units=dict(
+            sources=["one.c", "two.c"], headers=[], cacheSeconds=60, backend="ccache"))
+        self.write(json.dumps(spec).encode())
         self.binary.side_effect = self.runtime.side_effect = ValueError("untrusted_system_path")
         result = self.report(1)
-        self.assertEqual((result["stepCount"], len(result["issues"])), (9, 15))
-        self.assertEqual(self.binary.call_count, 12)
+        self.assertEqual((result["stepCount"], len(result["issues"])), (9, 16))
+        self.assertEqual(self.binary.call_count, 13)
         self.assertEqual(self.runtime.call_count, 3)
+        advice = tools.missing_advice(spec, [i["name"] for i in result["issues"] if i["kind"] == "tool"])
+        self.assertIn("ccache (build)", advice)
+        self.assertLessEqual(len(advice), 380)
+        self.assertNotIn("private", advice)
+        self.assertNotIn("/", advice)
+
+    def test_installed_advice_uses_only_required_executables_and_recipe_positions(self):
+        spec = json.loads(self.raw)
+        self.assertEqual(tools.missing_advice(spec, ["node", "as", "cc", "bwrap"]),
+                         "Missing as (build, suites 3, 4), bwrap (all steps), cc (build, suite 3), "
+                         "node (suite 2). Ask your administrator for these system tools.")
+        for invalid in (["private-argument"], ["cc", "cc"], ["clang"], ["cc", "lib"], [], ["x" * 10000]):
+            with self.assertRaisesRegex(runner.ReviewError, "^invalid_prerequisites$"):
+                tools.missing_advice(spec, invalid)
 
     def test_recipe_change_during_probe_even_with_identical_bytes(self):
         def swap(path):

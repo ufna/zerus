@@ -9,7 +9,8 @@ children in its own session. The parent still follows its own pipeline.
 ## Example with four slots
 
 1. Add two draft tasks. Open each one and choose **Assign work** with
-   slot 3. Choose **Change pipeline** and enter `check`. Each child now
+   slot 3. If the task has several controls, look under **Task settings
+   → Choose members and roles**. Choose **Change pipeline** and enter `check`. Each child now
    has an implementation and a Lead decision. Use `code` when you also
    want Review and Test before the decision.
 2. Add `[1,2] Summarize the two changes`. Give this parent task to slot 2
@@ -19,10 +20,14 @@ children in its own session. The parent still follows its own pipeline.
    Sub-team**. Check the names and assignments. Choose **Route child
    decisions to slot 2** and enter `1,2`. Inspect the proposed group. You
    can restore draft routes while keeping the tasks and dependencies.
-4. Approve the phase. The children can now start. Their Lead decisions
+4. To pass written results in a team with [written answers](findings.md),
+   choose **Preview workflow → Require and share answer** for both
+   children and the parent. On the parent also choose **Share dependency
+   results** and confirm slot 2. Check the [message limits](predecessors.md).
+5. Approve the phase. The children can now start. Their Lead decisions
    go to slot 2. A negative decision follows the child's correction
    policy. The summary waits until both children have been accepted.
-5. Open **Attempts and evidence → Sub-team** on a released task to see
+6. Open **Sub-team** on a released task to see
    progress, including the lead of each child. Read the actual summary
    in the assigned session. The scheduler records a numeric result
    and never decides acceptance from the text of that summary.
@@ -50,6 +55,9 @@ and move the affected check to an eligible member first.
 
 One approval releases the whole group. Nested groups, separate child
 approvals and transferring membership to a different installation are
-outside this workflow. The parent report references the accepted task
-numbers. Session content and working files are never copied between
-members. Arrange access to the shared work before approval.
+outside this workflow. By default the parent sees task numbers. With
+sharing enabled, its Work instruction also includes the accepted child
+answers. In the [four-slot example](test_predecessors.py), slot 2 gets
+the corrected answer and the second child's answer. Slot 4 gets the
+parent summary alone. Full conversations and working files stay in place.
+Arrange access to the shared work before approval.

@@ -657,6 +657,47 @@ class Stream(unittest.TestCase):
         self.assertEqual(self.owner.requests["work-3-2"]["session"], self.owner.handles[2])
         self.assertEqual(self.sql("SELECT slot FROM attempt WHERE task=3 ORDER BY ordinal"), [(3,), (3,)])
 
+    def exchange(self):
+        self.warm()
+        self.click("add", "Work with a separate tester")
+        self.team.use(3, "code")
+        self.click("phases")
+        self.click("balance")
+        self.click("home")
+        self.click("open", "3")
+        self.click("preview")
+        self.click("swap-test")
+        self.assertIn("fixed-test", self.offers())
+
+    def test_reviewed_exchange_commits_both_slots_once_even_after_lost_reply(self):
+        self.exchange()
+        self.click("task")
+        self.click("home")
+        self.click("approve")
+        self.owner.after = "work-3-1"
+        with self.assertRaises(base.LostReply):
+            self.team.until(lambda _: "work-3-1" in self.owner.requests)
+        task = self.task(3)
+        self.assertEqual((task["owner"], task["moved_from"], task["routes"]), (3, 2, [0, 2, 0]))
+        self.assertNotIn("swap_test", task)
+        self.team.until(lambda _: "review-3-1" in self.owner.requests)
+        self.team.step()
+        self.assertNotIn("test-3-1", self.owner.requests)
+        self.owner.replies["work-1-1"]["result"] = 1
+        self.assertEqual(self.team.state("done")["completed"], 3)
+        for stage, slot in (("work", 3), ("review", 4), ("test", 2), ("lead", 1)):
+            self.assertEqual(self.owner.requests[f"{stage}-3-1"]["session"], self.owner.handles[slot - 1])
+
+    def test_explicit_checks_retire_an_exchange_and_never_reenable_it(self):
+        self.exchange()
+        self.click("task")
+        self.click("settings")
+        self.click("routes", "4 3 1")
+        self.assertNotIn("swap_test", self.task(3))
+        self.click("task")
+        self.click("preview")
+        self.assertNotIn("swap-test", self.offers())
+
     def test_assigned_checked_single_session_and_locked_jobs_stay_put(self):
         self.warm()
         self.click("open", "1")

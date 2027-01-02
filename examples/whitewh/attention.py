@@ -17,12 +17,12 @@ import uuid
 
 if __package__:
     from . import control
-    from .whitewh import FREE_BUILD, checkpoint_version, initial_plan, stage_limit
+    from .whitewh import FREE_BUILD, checkpoint_version, delayed_request, initial_plan, lead_cutoff, stage_limit
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         import control
-        from whitewh import FREE_BUILD, checkpoint_version, initial_plan, stage_limit
+        from whitewh import FREE_BUILD, checkpoint_version, delayed_request, initial_plan, lead_cutoff, stage_limit
     finally:
         sys.path.pop(0)
 
@@ -52,7 +52,7 @@ ACTIONS = {
     "decide": "Review the self-check and decide in Waiting for you.",
     "recommendation": "Review the pipeline suggestion in Designer.",
     "inbox": "Open the numbered Lead inbox request and review its result.",
-    "delayed": "Check this Lead request and its original session. It has waited at least 20 minutes.",
+    "delayed": "This request reached the Lead wait limit. Check its original session.",
     "budget": "Review elapsed time and notices in Team operations / Time budgets.",
     "plan": "Review all phases, routes and dependencies before approving the whole Standard plan.",
     "draft": "Inspect the draft, routes and dependencies in Phases before approval.",
@@ -165,6 +165,7 @@ def checkpoint(db, team, targets, history, now, add, *, operations=control.DEFAU
     inbox = data.get("inbox", [])
     require(len(inbox) <= 32)
     delegated = set()
+    cutoff = lead_cutoff(db, data, now) if inbox else None
     for n, item in enumerate(inbox, 1):
         require(item["id"] == n)
         state = item["state"]
@@ -173,8 +174,8 @@ def checkpoint(db, team, targets, history, now, add, *, operations=control.DEFAU
         if state in ("ready", "answered", "failed", "deferred"):
             require(item["kind"] in ("add", "pipeline", "retry", "question", "budget", "priority"))
             add("inbox", request=n, topic=item["kind"], state=state)
-        elif state in ("queued", "starting", "running") and now - item["created"] >= 1200:
-            add("delayed", request=n)
+        elif delayed_request(item, cutoff):
+            add("delayed", request=n, minutes=(now - cutoff) // 60)
 
     # Gate rows are separate. Read only the fields needed for current waits.
     bound = stage_limit(operations)

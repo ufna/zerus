@@ -70,6 +70,46 @@ class Decisions(unittest.TestCase):
         self.assertEqual(proposal["scope"]["team"]["scopeSha256"], review["scopeSha256"])
         self.assertEqual(self.resolve(proposal), {"status": "applied"})
 
+    def test_approval_can_leave_saved_timer_settings(self):
+        self.click("add", "Prepare documentation")
+        for action in ("workflow", "operations", "inbox", "timers"):
+            self.click(action)
+        self.assertEqual(self.team.sql("PRAGMA user_version"), [(2401,)])
+        self.click("warn", "45")
+        self.assertEqual(self.resolve(self.review("draft", "approve")), {"status": "applied"})
+
+    def test_release_binds_both_alternatives_and_rejects_a_withdrawn_exchange(self):
+        self.click("add", "Split work and test")
+        self.click("phases")
+        self.click("balance")
+        self.click("home")
+        self.click("open", "1")
+        self.click("pipeline", "code")
+        self.click("preview")
+        self.click("swap-test")
+        self.click("task")
+        self.click("home")
+        with self.assertRaisesRegex(control.Refused, "review_balancing_in_plan"):
+            self.review("draft", "approve")
+        self.click("phases")
+        self.click("extend", "After review")
+        self.click("add", "[1] Review")
+        proposal = self.review("plan", "approve-plan")
+        row = proposal["scope"]["assignments"][0]
+        self.assertEqual([s["slot"] for s in row["stages"]], [2, 4, 3, 1])
+        self.assertEqual(row["whenBusy"], dict(work=3, test=2))
+        self.click("home")
+        self.click("open", "1")
+        self.click("preview")
+        self.click("fixed-test")
+        self.click("task")
+        self.click("home")
+        with self.assertRaises(control.Refused):
+            self.resolve(proposal)
+        current = self.review("plan", "approve-plan")
+        self.assertNotIn("whenBusy", current["scope"]["assignments"][0])
+        self.assertEqual(self.resolve(current), {"status": "applied"})
+
     def test_previous_target_digest_still_proves_the_original_outcome_only(self):
         self.click("add", "Prepare documentation")
         with patch.object(decisions, "_target_digest", decisions.digest):

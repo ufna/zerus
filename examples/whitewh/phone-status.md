@@ -34,8 +34,9 @@ Check the **Checked** and **Stale after** times in UTC. The file shows the
 remaining operation budget and the first 12 items from the team's
 [attention queue](attention.md). An entry can include a task, phase,
 attempt, author slot, request number or budget in minutes. A delayed Lead
-request has waited at least 20 minutes. The timer cannot establish whether
-the Lead is idle. Open the team in Zerus to inspect details or act.
+request has reached the team's wait limit (20 minutes by default).
+The [desktop timer rules](attention.md) apply at snapshot time, including
+pauses and recent work. Open the team in Zerus to inspect details or act.
 
 No task text, findings, account names, machine or session identifiers,
 paths, digests or tickets appear in the report. Queue counts and assignments
