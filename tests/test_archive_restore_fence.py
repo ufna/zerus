@@ -337,7 +337,7 @@ class ArchiveRestoreSource(pause.Harness):
         # writer.lock freezes publication but does not close the idle worker's
         # Shared WAL reader. Stop it only for the exclusive-lock arm. Release
         # the launch lock before waiting for the real worker to restore the cut.
-        from test_listing_index import without_listing_worker
+        from test_listing_index import stop_listing_worker, without_listing_worker
         guard = without_listing_worker(state) if exclusive_shared else nullcontext()
         with guard, (cache / "writer.lock").open("rb") as writer:
             fcntl.flock(writer, fcntl.LOCK_EX)
@@ -356,10 +356,16 @@ class ArchiveRestoreSource(pause.Harness):
             self.assertNotEqual(json.loads(self.hgs("listing-index", "status", "--json"))["state"],
                                 "ready", "status certified the rolled-back cut")
             yield cache / "index.sqlite3"
-        for extra in ROLLBACK_LISTING_MODES:
-            with self.subTest(recovered=extra):
-                self.wait(lambda: listing_with(saved, extra))
-                print(f"rollback recovery {extra}: exact saved occupant verified", flush=True)
+        try:
+            for extra in ROLLBACK_LISTING_MODES:
+                with self.subTest(recovered=extra):
+                    self.wait(lambda: listing_with(saved, extra))
+                    print(f"rollback recovery {extra}: exact saved occupant verified", flush=True)
+        finally:
+            # The replacement worker started during recovery also needs to
+            # relinquish its lease before the harness verifies helper exit.
+            if exclusive_shared:
+                stop_listing_worker(state)
 
     def assert_rollback_refuses_listing_modes(self, reason):
         # The CLI can retry an unresolved cut for ten seconds. The subprocess
