@@ -9744,7 +9744,7 @@ the endpoint.
 
 The native adapter accepts exactly the reviewed `@deepseek-ai/dsh` releases
 `0.2.1-rc.2`, `0.2.1-rc.5`, `0.2.2-rc.1`, `0.2.2-rc.5`, `0.3.0-rc.1`,
-`0.3.0-rc.2`, `0.3.0-rc.3` and `0.3.0-rc.4`. The reviewed 0.3 releases expose the model
+`0.3.0-rc.2`, `0.3.0-rc.3`, `0.3.0-rc.4` and `0.4.0-rc.2`. The reviewed 0.3 releases expose the model
 catalog through the model controller.
 Existing session controllers keep their original read path. Neither path
 initializes or saves the account default when listing models.
@@ -9762,6 +9762,10 @@ questions with no time limit can route to the parent session.
 [Version `0.3.0-rc.4`](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)
 accepts Bash calls without a description. The same question routing and
 input tracking rules apply.
+
+On `0.4.0-rc.2` the adapter reads session history through `events` at
+the exact cursor of the current projection. Older hosts that expose `page`
+keep that path. Errors propagate without a second read.
 
 The Accounts installer still selects `0.2.2-rc.5`. To install the same release
 on the agent host, apply its reviewed overrides and sign in, run

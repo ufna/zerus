@@ -411,6 +411,14 @@ export function readModelCatalog(ctx) {
   return controller.catalog();
 }
 
+// 0.4 removed the page alias. Keep one read at the projection's exact
+// cursor, including -1. A rejected read must never trigger another read.
+export function readSessionPage(api, address, throughSeq, signal) {
+  const request = { address, throughSeq, maxMessages: 150 };
+  if (typeof api.page === 'function') return api.page(request, signal);
+  return api.events(request, signal);
+}
+
 export function apply(ctx, config) {
   const api = ctx.sessionController;
   const control = api.agents;
@@ -809,7 +817,7 @@ export function apply(ctx, config) {
         address = { kind: 'subagent', parentSessionId: sessionId, childSessionId: agentId, mode: 'unknown' };
         ({ baseline, page, unstarted = false } = await childHistory(address));
     }
-    page ??= await api.page({ address, throughSeq: baseline.asOfSeq, maxMessages: 150 }, new AbortController().signal);
+    page ??= await readSessionPage(api, address, baseline.asOfSeq, new AbortController().signal);
     const lifecycleRows = agentId ? null : await api.list({}, new AbortController().signal);
     const lifecycleIdle = lifecycleRows?.items?.find(row => row.sessionId === sessionId)?.running === false;
     const parentLive = ctx.agents.get(sessionId);
