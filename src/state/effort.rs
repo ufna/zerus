@@ -855,6 +855,7 @@ fn effort_reason(record: &Value, known: bool, running: bool, resumed: bool) -> &
 pub(super) fn native_model(record: &Value) -> String { settings(record,true).model }
 
 /// Read both launch constraints from one history and terminal observation.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn observed_settings(record: &Value) -> (String, String) {
     let value = settings(record, true);
     (value.model, value.effort)

@@ -82,14 +82,17 @@ pub(super) fn main_codex_hook(record: &Value) -> bool {
         && record["pid"].as_u64() == Some(u64::from(source.pid)))
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(super) use self::supervised_hook as first_codex_prompt;
+
 // A direct-audio terminal has two processes. The launch-owned app server
 // emits its hooks. Keep the general headless classification for arbitrary
 // servers, nested CLIs, clear, resume and every other caller decision.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn first_codex_prompt(record: &Value) -> bool {
     if supervised_hook(record) {
         return true;
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if record["codex_voice"].is_object() {
         let Some(pin) = process_index_writer::original_pin(record) else { return false };
         return caller(record).is_some_and(|source| {
