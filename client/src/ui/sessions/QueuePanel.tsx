@@ -3,8 +3,6 @@ import { For, Show, createEffect, createMemo, createSignal, createUniqueId, on, 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { copyVerbatim, inTauri } from "../../bridge";
 import { composer, MAX_PIXELS, MAX_TEXT_BYTES, TOO_LONG } from "../../store/composer";
-import { activity } from "../../store/session";
-import { draftKey } from "../../store/draftKeys";
 import { selected } from "../../store/ui";
 import { chord } from "../../store/shortcuts";
 import { tr, trNoop } from "../../i18n";
@@ -13,7 +11,8 @@ import { TextArea } from "../lib/TextField";
 import { AGENT_LABEL, Icon } from "../lib/icons";
 import { OutgoingMessage } from "./Activity";
 import { DeliveryHeader, OutboxActions, OutboxScope } from "./OutboxMessage";
-import { nativePending, queuePresentation } from "./queue-message";
+import { createAgentQueue, partitionQueue } from "./agent-queue";
+import { QueueIndex } from "./queue-index-context";
 import type { OutboxItem } from "./types";
 
 const SEND_HINTS = [
@@ -152,42 +151,9 @@ export function QueuePanel(props: { button?: (element: HTMLButtonElement) => voi
   const selection = createMemo(() => JSON.stringify([selected()?.key, selected()?.runId, selected()?.conversationId,
     composer.view()?.handle, composer.opening()]));
   createEffect(on(selection, () => close(false), { defer: true }));
-  const current = createMemo(() => {
-    const s = selected(), view = composer.view();
-    if (!s || s.archiveId || s.state === "archived" || !view?.loaded || view.subagent || composer.opening()
-      || view.key !== draftKey({ computer: s.computer, key: s.catalogKey, name: s.name, session_id: s.sessionId ?? null, archive_id: null })) return;
-    return view;
-  });
-  const provider = createMemo(() => {
-    const s = selected(), view = current(), target = activity.target(), state = activity.currentSummary();
-    if (!s || !view || view.inspect_error || s.status === "offline" || !s.runId || !s.conversationId
-      || target?.id !== s.key || target.key !== s.catalogKey || target.computer !== s.computer) return;
-    const queue = composer.queue();
-    const live = state?.run_id === s.runId && state.conversation_id === s.conversationId;
-    const inbox = activity.currentInbox();
-    const rows = live ? nativePending(s, view, state, inbox.size ? owner?.inbox?.() ?? [] : [], inbox) : [];
-    // The terminal and structured projection can describe the same queue.
-    // Prefer exact IDs. Never infer which request an anonymous line represents.
-    const screen = !rows.length && queue?.id && queue.run_id === s.runId && state?.run_id === s.runId
-      && !!queue.conversation_id && queue.conversation_id === state.conversation_id ? queue : undefined;
-    const display = screen ? queuePresentation(screen, s, view, target, state, false) : undefined;
-    const scope = live ? { computer: s.computer, name: s.name, conversation_id: s.conversationId, archive_id: null } : undefined;
-    return { screen, items: display?.items ?? rows, scope: display ? display.scope : scope };
-  }, undefined, { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
-  const pending = createMemo(() => {
-    const local = current() ? owner?.rows() ?? [] : [];
-    const native = provider()?.items ?? [];
-    const accepted = new Set(native.map(row => row.id));
-    // During handoff both snapshots can own one original. Keep an unresolved
-    // local review visible even when the provider already lists its ID.
-    const review = new Set(local.filter(row => row.state === "unknown" && !row.target_changed
-      && accepted.has(`local-${row.request_id}`)).map(row => `local-${row.request_id}`));
-    return {
-      local: local.filter(row => row.target_changed || review.has(`local-${row.request_id}`) || !accepted.has(`local-${row.request_id}`)),
-      native: native.filter(row => !review.has(row.id)),
-      review,
-    };
-  });
+  const { current, provider, connectInbox } = useContext(QueueIndex)?.agent ?? createAgentQueue();
+  if (owner?.inbox) connectInbox(owner.inbox);
+  const pending = createMemo(() => partitionQueue(current() ? owner?.rows() ?? [] : [], provider()?.items ?? []));
   const waiting = () => pending().local;
   const count = () => waiting().length + pending().native.length;
   const title = () => tr("Queue (%1)", count());

@@ -4,22 +4,9 @@ import { activity } from "../../store/session";
 import { now, selected } from "../../store/ui";
 import { tr } from "../../i18n";
 import { Icon } from "../lib/icons";
-import { parseActivityReference } from "./activity-reference";
-import { timeText, toolPreview } from "./transcript";
-import { pendingAnswers, receiptUuid, type AnswerSnapshot } from "./pending-answers";
-
-interface Submission {
-  request_id?: unknown;
-  run_id?: unknown;
-  conversation_id?: unknown;
-  submitted_at?: unknown;
-  sender?: unknown;
-  transport?: unknown;
-  native_queued_message_id?: unknown;
-  native_queue_state?: unknown;
-  shared_terminal?: unknown;
-  preview?: unknown;
-}
+import { peerSubmissions, submissionExcerpt } from "./peer-submissions";
+import { timeText } from "./transcript";
+import { pendingAnswers, type AnswerSnapshot } from "./pending-answers";
 
 function waitTime(at: number) {
   const seconds = Math.max(0, Math.floor(now() - at));
@@ -30,19 +17,12 @@ function waitTime(at: number) {
 function MessagePreview(props: { text: string; question?: string }) {
   const [expanded, setExpanded] = createSignal(false);
   const id = createUniqueId();
-  // A pasted session reference can fill the entire first line. Only shorten
-  // it in the excerpt. The selectable body is always literal text.
-  const excerpt = () => toolPreview(props.text.replace(/zerus:\/\/session\?[a-zA-Z0-9._~%=&-]+/g, uri => {
-    const link = uri.replace(/\.+$/, "");
-    const tag = parseActivityReference(link)?.name.split("/").pop();
-    return (tag ? `@${tag}` : "zerus://…") + uri.slice(link.length);
-  }));
   return <div class="act-submission-preview">
     <button type="button" aria-expanded={expanded()} aria-controls={id} onClick={() => setExpanded(open => !open)}>
       <Icon name="chevron-right" size={14} />
       <span>{props.question ? expanded() ? tr("Hide answer") : tr("Show answer")
         : expanded() ? tr("Hide message") : tr("Show message")}</span>
-      <Show when={!expanded()}><span class="ell">{excerpt()}</span></Show>
+      <Show when={!expanded()}><span class="ell">{submissionExcerpt(props.text)}</span></Show>
     </button>
     <div id={id} class="act-submission-body" hidden={!expanded()} tabindex="0">
       <Show when={expanded()}>
@@ -90,40 +70,13 @@ export function PendingQuestionAnswers() {
   )}</Show>;
 }
 
-function submission(value: Submission | undefined, run: string, conversation: string, isCodex: boolean) {
-  if (!value || value.run_id !== run || value.conversation_id !== conversation
-    || !receiptUuid(value.request_id)
-    || typeof value.submitted_at !== "number" || !(value.submitted_at > 0 && value.submitted_at <= 8.64e12)
-    || typeof value.sender !== "string" || !value.sender) return;
-  const codex = isCodex && value.transport === "codex_queue" && receiptUuid(value.native_queued_message_id);
-  const preview = codex && typeof value.preview === "string" && value.preview.length <= 64 * 1024
-    && value.preview.trim() ? value.preview : "";
-  return { at: value.submitted_at, sender: value.sender, codex, preview, request: value.request_id,
-    queued: codex && value.native_queue_state === "queued", shared: value.shared_terminal === true };
-}
-
-/** The last input and the live queue can overlap. A later answer replaces
- * the last-input marker without consuming an earlier peer message. */
 export function PendingZerusSubmission() {
   const receipts = createMemo(() => {
     const session = selected(), target = activity.target(), summary = activity.currentSummary();
     if (!session || session.archiveId || !target || target.id !== session.key
       || target.key !== session.catalogKey || target.computer !== session.computer
-      || !session.runId || summary?.run_id !== session.runId
-      || !session.conversationId || summary.conversation_id !== session.conversationId) return [];
-    const rows = new Map<string, NonNullable<ReturnType<typeof submission>>>();
-    if (summary.previous_message_pending === true) {
-      const last = submission(summary.pending_zerus_submission as Submission, session.runId, session.conversationId, session.cmd === "codex");
-      if (last) rows.set(last.request, last);
-    }
-    const queued = summary.queued_zerus_submissions;
-    if (session.cmd === "codex" && Array.isArray(queued) && queued.length <= 100) {
-      for (const raw of queued) {
-        const row = submission(raw, session.runId, session.conversationId, true);
-        if (row?.queued && !rows.has(row.request)) rows.set(row.request, row);
-      }
-    }
-    return [...rows.values()].sort((a, b) => b.at - a.at);
+      || !summary) return [];
+    return peerSubmissions(session, summary);
   });
   const [chosen, choose] = createSignal<string>();
   const index = createMemo(() => Math.max(0, receipts().findIndex(r => r.request === chosen())));

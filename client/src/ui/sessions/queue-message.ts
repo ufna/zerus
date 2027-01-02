@@ -3,8 +3,9 @@ import type { ActivityEvent, ComposerView, LocalMessage, QueueView } from "../..
 import type { AttachmentScope } from "../../store/activitySource";
 import type { FollowTarget } from "../../store/activity";
 import type { ActivityItem, Session } from "./types";
-import { CODEX_QUEUE_RECEIPT, mergeCodexQueueReceipts, type QueueReceiptEvent } from "./codex-queue-receipts";
+import { CODEX_QUEUE_RECEIPT, mergeCodexQueueReceipts, taskQueueState, type QueueReceiptEvent } from "./codex-queue-receipts";
 import { attachments, receiptFiles, timeText } from "./transcript";
+import { peerSubmissions } from "./peer-submissions";
 import { draftKey } from "../../store/draftKeys";
 import { tr } from "../../i18n";
 
@@ -204,19 +205,48 @@ export function queuePresentation(queue: QueueView, session: Session | undefined
   return { items: queuedMessages(queue, current ? view.local : [], host), scope };
 }
 
+export type AgentMessage = ActivityItem & { queuedAt?: number };
+
 /** Only this follow's current snapshot can prove membership. Receipt pages
  * and the local accepted history keep their cards independently. */
-export function nativePending(session: Session, view: ComposerView, state: Record<string, unknown>,
-  inbox: ActivityItem[], currentInbox: ReadonlySet<string>): ActivityItem[] {
+export function nativePending(session: Session, view: ComposerView | undefined, state: Record<string, unknown>,
+  inbox: ActivityItem[], currentInbox: ReadonlySet<string>): AgentMessage[] {
   if (!session.runId || !session.conversationId || state.run_id !== session.runId
     || state.conversation_id !== session.conversationId) return [];
   if (session.cmd === "opencode") {
     return inbox.filter(row => !!row.inbox && row.inbox.run === session.runId && row.inbox.conversation === session.conversationId
       && currentInbox.has(row.inbox.messageId)).map(row => ({ ...row, local: undefined, outbox: undefined }));
   }
-  if (session.cmd !== "codex" || !Array.isArray(state.codex_queued_messages)) return [];
-  const rows = mergeCodexQueueReceipts([], state, view.local, receiptFiles);
-  return rows.flatMap((row: QueueReceiptEvent) => row[CODEX_QUEUE_RECEIPT] && row.native_queue_state === "queued"
-    ? [{ id: `local-${row.request_id}`, kind: "receipt" as const, label: tr("Queued in Codex"), at: timeText(row.at),
-        body: row.detail, attachments: attachments(row) }] : []);
+  if (session.cmd !== "codex") return [];
+  // A queue row can be present in several snapshots during handoff.
+  // Match exact IDs only, never timestamps, message text or screen position.
+  const items = new Map<string, AgentMessage>();
+  const nativeIds = new Set<string>();
+  const add = (request: string, nativeId: string, queuedAt: number, body: string,
+    extra: Pick<ActivityItem, "sender" | "attachments"> = {}) => {
+    if (items.has(request) || nativeIds.has(nativeId)) return;
+    nativeIds.add(nativeId);
+    items.set(request, { id: `local-${request}`, kind: "receipt", label: tr("Queued in Codex"),
+      at: timeText(queuedAt), queuedAt, body, ...extra });
+  };
+  for (const peer of peerSubmissions(session, state)) {
+    if (peer.queued && peer.nativeId) add(peer.request, peer.nativeId, peer.at, peer.preview || tr("Preview unavailable"), { sender: peer.sender });
+  }
+  const local = view?.local ?? [];
+  if (Array.isArray(state.codex_queued_messages)) {
+    for (const row of mergeCodexQueueReceipts([], state, local, receiptFiles) as readonly QueueReceiptEvent[]) {
+      if (row[CODEX_QUEUE_RECEIPT] && row.native_queue_state === "queued"
+        && typeof row.request_id === "string" && typeof row.native_queued_message_id === "string") {
+        add(row.request_id, row.native_queued_message_id, row.at!, row.detail!, { attachments: attachments(row) });
+      }
+    }
+  }
+  for (const row of local) {
+    if (row.codex_task_queue_id && (row.source === "zerus_outbox" || row.source === "zerus_terminal_status")
+      && taskQueueState(row, state) === "queued" && receiptFiles(row.id, row.attachments)) {
+      add(row.id, row.codex_task_queue_id, row.submitted_at, row.text,
+        { attachments: attachments({ attachments: row.attachments }) });
+    }
+  }
+  return [...items.values()].sort((a, b) => a.queuedAt! - b.queuedAt!);
 }
