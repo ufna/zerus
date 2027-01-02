@@ -17,10 +17,11 @@
     {
       "id": "build",
       "label": "Run Build",
-      "description": "Measure the current Build attempt from a committed Git snapshot. Read the recipe before approving. Leave the commit blank to use HEAD.",
+      "description": "Read the recipe first. Leave the commit blank for HEAD. Leave the base blank for all suites. On Linux, an ancestor commit selects suites by changed paths. Land and quarantine rechecks require all suites.",
       "fields": [
         {"id": "repo", "label": "Git checkout", "kind": "folder", "optional": false},
         {"id": "head", "label": "Full commit ID", "kind": "text", "optional": true},
+        {"id": "base", "label": "Base commit ID for affected suites only (Linux)", "kind": "text", "optional": true},
         {"id": "recipe", "label": "Build recipe", "kind": "file", "optional": false},
         {"id": "recheck", "label": "Recheck quarantined suites with zero retries", "kind": "toggle", "optional": false}
       ]

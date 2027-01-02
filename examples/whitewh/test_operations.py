@@ -319,6 +319,15 @@ class Operations(unittest.TestCase):
         self.assertIn("Standard phase finished", str(self.view()))
         self.assertNotIn("allow", self.offers())
 
+    def test_standard_deferral_explains_the_budget_without_starting_the_lead(self):
+        self.pending_final_review()
+        before = set(self.owner.requests)
+        with patch.object(w, "EFFECTS", len(before) + 1):
+            self.team.step()
+            self.assertIn("Not enough operations", str(self.view()))
+        self.assertNotIn("Standard phase finished", str(self.view()))
+        self.assertEqual(set(self.owner.requests), before)
+
     def test_standard_completion_after_lead_start_spends_no_send(self):
         self.pending_final_review()
         self.team.until(lambda _: "start-1" in self.owner.requests)

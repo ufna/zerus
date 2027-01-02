@@ -335,6 +335,9 @@ def _installed_receipt(args, host, pin, binding, program):
     if stage == "build" and "receipt" in saved:
         summary.update(notificationAttempt=saved.get("notificationAttempt", 1),
                        verdict=saved["receipt"]["verdict"], commit=saved["scope"]["source"]["head"])
+        if saved["scope"].get("base"):
+            summary.update(base=saved["scope"]["base"], full=False,
+                           selected=[s["name"] for s in saved["scope"]["steps"][1:]])
         if saved.get("missingNotification"):
             summary["missingNotification"] = True
             control.require(action == "status", "missing_notification")
@@ -509,6 +512,8 @@ def _installed_review(args, host, *, desktop):
     """Keep the CLI summary separate from the private proposal used for native review."""
     action = args.action
     control.require(not args.recheck or action == "build", "recheck_requires_build")
+    control.require(args.base is None or (action == "build" and sys.platform == "linux"), "base_requires_linux_build")
+    control.require(args.base is None or not args.recheck, "recheck_needs_full_commit")
     control.require(args.feature is None or action == "land", "merge_requires_land")
     with host._lock(seconds=1):
         host._require()
@@ -550,7 +555,7 @@ def _installed_review(args, host, *, desktop):
                 control.require(len(row) == 1, "missing_measured_build")
                 ticket = row[0][0]
         source.validate_ticket(ticket)
-        if desktop:
+        if desktop or stage == "build":
             # Never offer to run a reserved attempt again after a lost reply.
             control.require(_unused(host, stage, ticket), "already_reserved")
     control.require(args.repo, "missing_head")
@@ -570,7 +575,8 @@ def _installed_review(args, host, *, desktop):
         return series.prepare(host, args, summary, ticket, binding)
     if action == "build":
         control.require(args.recipe and not args.policy and not args.branch, "need_recipe")
-        job = runner.Job(ticket, args.repo, head, args.recipe, full=True, fresh=True, recheck=args.recheck)
+        job = runner.Job(ticket, args.repo, head, args.recipe, base=args.base, full=args.base is None,
+                         fresh=True, recheck=args.recheck)
         try:
             proposal = runner.plan(host, job)
         except runner.ReviewError as error:
@@ -581,7 +587,16 @@ def _installed_review(args, host, *, desktop):
         steps = proposal["scope"]["steps"]
         if args.recheck:
             summary.update(recheck=sorted(proposal["scope"]["quarantine"]), retries=0)
-        summary.update(recipeSha256=proposal["scope"]["recipeSha256"], full=True, fresh=True,
+        if job.base is not None:
+            spec, digest, identity = runner._recipe(job, host.root)
+            scope = proposal["scope"]
+            control.require((digest, identity) == (scope["recipeSha256"], scope["recipeFile"]), "changed_proposal")
+            names = [s["name"] for s in spec["suites"]]
+            chosen = [s["name"] for s in steps[1:]]
+            summary.update(base=job.base, changed=scope["changed"], selected=chosen,
+                           positions=[names.index(name) + 1 for name in chosen],
+                           skipped=[name for name in names if name not in chosen])
+        summary.update(recipeSha256=proposal["scope"]["recipeSha256"], full=job.full, fresh=True,
                        suites=len(steps)-1, seconds=sum(s["seconds"] for s in steps))
         def execute():
             return runner.run(host, job, proposal["scopeSha256"])

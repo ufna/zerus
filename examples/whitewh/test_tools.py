@@ -148,6 +148,14 @@ class Tools(_Recipe):
             with self.assertRaisesRegex(runner.ReviewError, "^invalid_prerequisites$"):
                 tools.missing_advice(spec, invalid)
 
+    def test_selected_tools_keep_recipe_numbers_and_omit_skipped_steps(self):
+        spec = json.loads(self.raw)
+        self.assertEqual(tools.missing_advice(spec, ["cc", "as"], selected=("private-3", "private-4")),
+                         "Missing as (all steps), cc (build, suite 3). Ask your administrator for these system tools.")
+        for selected in (("private-1",), ("private-2", "unknown"), ("private-3", "private-2")):
+            with self.assertRaisesRegex(runner.ReviewError, "^invalid_prerequisites$"):
+                tools.missing_advice(spec, ["node"], selected=selected)
+
     def test_recipe_change_during_probe_even_with_identical_bytes(self):
         def swap(path):
             self.binary.side_effect = None

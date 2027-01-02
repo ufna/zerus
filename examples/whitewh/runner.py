@@ -273,9 +273,14 @@ def _suites(job, spec, working_set=None):
     suites = spec["suites"]
     if job.full:
         return suites, []
-    _require(re.fullmatch("[0-9a-f]{%d}" % len(job.head), job.base)
-             and git(job.repo, "cat-file", "-t", job.base) == b"commit\n", "invalid_base")
-    git(job.repo, "merge-base", "--is-ancestor", job.base, job.head)
+    _require(re.fullmatch("[0-9a-f]{%d}" % len(job.head), job.base), "invalid_base")
+    try:
+        _require(git(job.repo, "cat-file", "-t", job.base) == b"commit\n", "invalid_base")
+        git(job.repo, "merge-base", "--is-ancestor", job.base, job.head)
+    except ReviewError as error:
+        if str(error) != "git_failed":
+            raise
+        raise ReviewError("invalid_base") from None
     raw = git(job.repo, "diff-tree", "-r", "-z", "--no-commit-id", "--name-only",
               "--no-renames", "--no-ext-diff", "--no-textconv", job.base, job.head, limit=8 << 20)
     changes = set(job.files) | {name.decode() for name in raw.split(b"\0") if name}
@@ -897,7 +902,9 @@ class MissingTools(ReviewError):
         super().__init__("missing_tools_" + "_".join(names))
         self.gate_digest = _digest(gate)
         self.recipe = inputs["recipeSha256"], inputs["recipeFile"]
+        self.source = inputs["source"]
         self.names = tuple(names)
+        self.suites = tuple(s["name"] for s in inputs["steps"][1:])
 
 
 def _prepare(host, job, stack=None, *, remote=False):

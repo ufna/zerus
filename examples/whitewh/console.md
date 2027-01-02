@@ -36,7 +36,7 @@ The desktop stays in charge of sessions. Do not start a second scheduler.
 
 | Action | What to check |
 | --- | --- |
-| **Run Build** | Read the [recipe](runner.md) and check its digest, suite names, retries and limits. This runs a fresh full build of committed files. To release quarantine, fix the failure first and select **Recheck quarantined suites with zero retries** on a new Build attempt. |
+| **Run Build** | Read the [recipe](runner.md) and check its digest, suite names, retries and limits. All suites run by default. Linux also supports [affected suites](#run-affected-suites-on-linux). To release quarantine, fix the failure first and select **Recheck quarantined suites with zero retries** on a new Build attempt. |
 | **Run build series** | Review [two to four exact attempts](#approve-a-build-series) on one committed revision. |
 | **Run Command** | Read the committed script and [policy](command-stage.md). Verify the script path, output digest, exit decisions and limits. |
 | **Update local branch** | For [Land](publication.md), verify the measured commit, Build evidence and previous tip. Enter the full local ref such as `refs/heads/integration`. The branch must be free of checkouts. For a [two-parent candidate](#update-a-local-branch-after-a-merge), supply the original feature commit as well. Select **Pre-update check policy** to require an additional script. The operation never pushes. |
@@ -62,6 +62,27 @@ To use a different kit version, disconnect and review the new version.
 Keep the original kit while resolving outstanding actions. The desktop
 and terminal can inspect the same attempt. Each uses its own review
 and confirmation.
+
+### Run affected suites on Linux
+
+For a single **Run Build**, leave **Base commit ID** blank to run all
+suites. To run only suites mapped to changes, enter the full lowercase
+commit ID of the last verified ancestor. Choose it independently. A
+newer base can omit changes that still need testing.
+
+The runner builds the entire committed snapshot at the selected checkout's
+`HEAD` from scratch. It maps each changed path since the base to the
+[recipe](runner.md) and runs the union of those suites. Check **Base
+commit**, **Commit**, **Changed paths** (the count), **Skipped suites**
+and each selected suite before approving. Numbers match the recipe even
+when earlier suites are skipped. A pass covers the selected suites only.
+**Check status** and **Recover result** keep the original base.
+
+An empty change set or any unmapped path stops the review. Check the
+base or clear it for a full run. Use a full run for a pipeline with
+Land, a quarantine recheck, a build series or macOS. Changing the
+selection requires a new review. An interrupted attempt still consumes
+its ticket.
 
 ### Update a local branch after a merge
 
@@ -205,6 +226,10 @@ installed_tool build --repo "$REPO" --head "$HEAD_ID" --recipe "$RECIPE"
 installed_tool command --repo "$REPO" --head "$HEAD_ID" --policy "$CHECK"
 installed_tool land --repo "$REPO" --head "$HEAD_ID" --branch refs/heads/integration
 ```
+
+For [affected suites](#run-affected-suites-on-linux), add
+`--base "$BASE_ID"` to both the review and the approval of
+`installed_tool build`. Check `base`, `changed`, `selected` and `skipped`.
 
 For a [combined candidate](#update-a-local-branch-after-a-merge), use
 the candidate checkout and its full commit ID. Add

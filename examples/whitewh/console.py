@@ -460,6 +460,7 @@ def installed(argv):
     for field in ("repo", "recipe", "policy"):
         parser.add_argument("--" + field, type=Path)
     parser.add_argument("--head")
+    parser.add_argument("--base", help="Linux Build only. Select suites by changes since this full ancestor commit ID.")
     parser.add_argument("--branch")
     parser.add_argument("--merge-from", dest="feature", help="Exact second parent for a measured two-parent Land")
     parser.add_argument("--stage", choices=("build", "command", "land"))
@@ -485,6 +486,7 @@ def main(argv=None):
             "need_rebased_candidate", "wrong_merge_parents", "unverified_merge_tree",
             "not_direct_child", "need_divergent_tips", "path_conflict", "possible_rename",
             "no_feature_change", "wrong_repository_or_tip", "branch_checked_out",
+            "need_full_committed_run", "invalid_base", "choose_full", "unmapped_change_choose_full",
         }:
             code = str(error)
         print(json.dumps(dict(error=code)), file=sys.stderr)

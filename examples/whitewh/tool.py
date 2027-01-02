@@ -46,7 +46,7 @@ def _arguments(request):
     require(type(values) is dict and set(values) == {f["id"] for f in spec["fields"]}, "invalid_request")
     args = argparse.Namespace(action=action, registry=_path(request["registry"]), program=request["digest"],
                               desktop_key=key, expect=request["expect"], repo=None, head=None, recipe=None,
-                              policy=None, branch=None, feature=None, recheck=False,
+                              policy=None, branch=None, feature=None, base=None, recheck=False,
                               stage="land" if action == "cancel" else None,
                               task=None, attempt=None)
     for field in spec["fields"]:
@@ -66,7 +66,7 @@ def _arguments(request):
             if name in ("task", "attempt"):
                 require(re.fullmatch("[1-9][0-9]?", value), "need_attempt")
                 value = int(value)
-            elif name == "feature" and not value:
+            elif name in ("feature", "base") and not value:
                 continue
             elif name == "pairs":
                 pairs = value.split(" ")
@@ -87,14 +87,22 @@ def _stage(summary):
     return f"{action.capitalize()} for task #{summary['task']}, attempt {summary['attempt']}"
 
 
-def _build(rows, scope):
+def _build(rows, scope, summary=None):
     steps = scope["steps"]
     seconds = sum(s["seconds"] for s in steps)
-    rows["Build"] = f"Full, fresh snapshot with {len(steps)-1} suites. Up to {seconds} seconds including retries."
+    mode = "Full"
+    if scope.get("base"):
+        mode = "Affected suites only"
+        rows["Base commit"] = scope["base"]
+        rows["Changed paths"] = str(scope["changed"])
+        rows["Skipped suites"] = ", ".join(summary["skipped"]) or "None"
+    rows["Build"] = f"{mode}, fresh snapshot with {len(steps)-1} suites. Up to {seconds} seconds including retries."
     rows["Recipe SHA-256"] = scope["recipeSha256"]
     if scope.get("recheck"):
         rows["Release quarantine on pass"] = ", ".join(sorted(scope["quarantine"]))
     for index, step in enumerate(steps):
+        if index and scope.get("base"):
+            index = summary["positions"][index - 1]
         label = "Build step" if not index else f"Suite {index}"
         rows[label] = (f"{step['name']} / {step['tool']} / {step['seconds']} s / "
                        f"{step['memoryMiB']} MiB / retries {step['retries']}")
@@ -149,7 +157,7 @@ def _review(args, summary, proposal):
             rows["Policy"] = str(args.policy)
     scope = proposal.get("scope", {})
     if args.action == "build":
-        _build(rows, scope)
+        _build(rows, scope, summary)
     elif args.action == "series":
         _series(rows, args, summary, scope)
     elif args.action == "command":
@@ -175,6 +183,9 @@ def _review(args, summary, proposal):
                 rows["Policy SHA-256"] = scope["check"]["policySha256"]
             else:
                 rows["Verdict"] = summary["verdict"]
+                if scope.get("base"):
+                    rows["Base commit"] = scope["base"]
+                    rows["Affected suites only"] = ", ".join(s["name"] for s in scope["steps"][1:])
                 rows["Recipe SHA-256"] = scope["recipeSha256"]
                 rows["Notification attempt"] = str(summary["notificationAttempt"] + int(summary["outcome"] == "refused"))
     if "source" in scope:
@@ -207,6 +218,8 @@ def _status(summary, saved):
     parts = [_stage(summary), state]
     if stage == "build" and "verdict" in summary:
         parts += [summary["verdict"], summary["commit"], f"notification {summary['notificationAttempt']}"]
+        if base := saved["scope"].get("base"):
+            parts.append("affected suites since " + base)
         if summary.get("missingNotification"):
             parts.append("Missing notification record. Do not retry.")
     if stage == "command" and "receipt" in saved:
@@ -237,6 +250,8 @@ def _outcome(summary, result):
             return dict(status="done", message="Tools attached to this team. Each action needs its own review.")
         receipt = result.get("receipt", {})
         decision = result.get("decision") or receipt.get("verdict") or receipt["decision"]
+        if summary.get("base") and summary.get("full") is False:
+            stage += " (affected suites only)"
         return dict(status="done", message=f"{stage} / {decision}. Result recorded by the team.")
     if state == "held":
         return dict(status="done", message=f"{stage} held by the check. The local branch was not updated.")
@@ -277,7 +292,11 @@ def _missing_tools(args, request, error):
             require(console_gate._unused(host, "build", ticket), "already_reserved")
             spec, digest, identity = runner._recipe(args, host.root)
             require((digest, identity) == error.recipe, "changed_proposal")
-    advice = tools.missing_advice(spec, error.names)
+            require(source.repository(args.repo)[1] == error.source["repository"]
+                    and source.identity_of(args.repo, args.repo.stat()) == error.source["checkout"]
+                    and source.git(args.repo, "rev-parse", "--verify", "HEAD").strip() == error.source["head"].encode(),
+                    "changed_head")
+    advice = tools.missing_advice(spec, error.names, selected=error.suites)
     return dict(status="refused", message=(
         f"Build for task #{task}, attempt {attempt}. {advice} "
         "Choose Review action again to recheck."))
@@ -323,6 +342,12 @@ def handle(request):
 
 
 MESSAGES = {
+    "invalid_base": "Enter the full lowercase ID of an ancestor commit or leave the base blank for all suites.",
+    "choose_full": "Choose a base with a nonempty, bounded change set or leave the base blank for all suites.",
+    "unmapped_change_choose_full": "A changed path has no suite in this recipe. Leave the base blank to run all suites.",
+    "base_requires_linux_build": "Affected suites require an individual Linux Build. Leave the base blank for this action.",
+    "need_full_committed_run": "A local branch update requires a full Build. Leave the base blank to run all suites.",
+    "recheck_needs_full_commit": "Quarantine rechecks require a full Build. Leave the base blank to run all suites.",
     "busy": "The team journal is busy. Wait for the current operation to finish, then review again.",
     "unsupported": "This kit cannot read the desktop registry. Connect a compatible kit version.",
     "sandbox_unavailable": "The local sandbox check failed. Verify the system tools and review the action again.",
