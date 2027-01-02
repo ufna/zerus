@@ -152,7 +152,7 @@ fn event_messages(agent: &str, id: &str, event: &Value) -> Vec<Value> {
 
 /// Recent Codex rollouts put the queue client on the completed UserMessage
 /// item. Its adjacent response_item has a different ID and cannot prove delivery.
-fn completed_user_client<'a>(agent: &str, thread: &str, event: &'a Value) -> Option<&'a str> {
+pub(super) fn completed_user_client<'a>(agent: &str, thread: &str, event: &'a Value) -> Option<&'a str> {
     let payload = &event["payload"];
     let item = &payload["item"];
     if agent != "codex" || event["type"] != "event_msg" || payload["type"] != "item_completed"

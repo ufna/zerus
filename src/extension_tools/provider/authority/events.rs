@@ -3,14 +3,20 @@
 use super::*;
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Query {
-    grant: String,
+pub(super) struct Worker {
+    pub(super) grant: String,
     key: String,
     owner: String,
     target: String,
     slot: u32,
-    origin: Origin,
+    pub(super) origin: Origin,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Query {
+    #[serde(flatten)]
+    worker: Worker,
     after: Option<i64>,
 }
 
@@ -38,6 +44,19 @@ pub(super) fn read(
     if q.after.is_some_and(|seq| seq < 0) {
         return Err("input");
     }
+    observe(state, machine, &q.worker, |_, slot| {
+        page(slot, &q.worker.origin, q.after)
+    })
+}
+
+/// Both native observations concern a single acquired worker. Keep the
+/// caller proof, grant and controller checks identical for either read.
+pub(super) fn observe(
+    state: &Path,
+    machine: &str,
+    q: &Worker,
+    read: impl FnOnce(&Connection, &Slot) -> Result<Value>,
+) -> Result<Value> {
     if q.owner != machine || q.origin.machine_id != machine {
         return Err("authority");
     }
@@ -65,7 +84,7 @@ pub(super) fn read(
     if slot.existing.is_some() {
         gate.check(&q.origin, &project, &digest)?;
     }
-    let result = page(&slot, &q.origin, q.after);
+    let result = read(&db, &slot);
     let (revoked, expires) = control(&db, machine, &q.grant, &q.key)?;
     if revoked || now()? >= expires {
         return Ok(json!({"status":"closed"}));

@@ -450,11 +450,307 @@ fn active_turn(file: &mut File, end: u64) -> Option<(Value, bool)> {
     turn.map(|turn| (turn, observed_start))
 }
 
+/// Read the same account's bounded rollout tail and native queue. Both
+/// checks must finish while the original rollout is still current.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::state) fn active_input(
+    record: &Value,
+    turn: &Value,
+    submitted: &str,
+) -> Option<bool> {
+    use super::super::codex_queue::verified_history;
+    if record["active_tools"]
+        .as_object()?
+        .values()
+        .any(|tool| tool["permission_requested"] == true || question(string(tool, "name")))
+    {
+        return Some(false);
+    }
+    let account = verified_history(record).ok()?;
+    let recorded = Path::new(string(record, "transcript"));
+    let path = account.resolve_transcript(recorded).ok()?;
+    let conversation = string(record, "conversation_id");
+    let source = super::source_checked(
+        &path,
+        Some(conversation),
+        super::BYTES as usize,
+        crate::state::launch_observation::unique_json,
+    )?;
+    if !source.header.as_ref()?["payload"]["source"]["subagent"].is_null()
+        || !only_input(&source.rows, conversation, turn, submitted, || {
+            super::advisor_codex::codex_history_input(&account, conversation, turn.as_str()?)
+        })
+    {
+        return Some(false);
+    }
+    let queued = crate::state::codex_sqlite::has_queued_input(
+        account.path(),
+        conversation,
+        Instant::now() + Duration::from_millis(350),
+    )
+    .ok()?;
+    Some(
+        !queued
+            && verified_history(record)
+                .ok()?
+                .resolve_transcript(recorded)
+                .ok()?
+                == path
+            && account.verify().is_ok()
+            && source.current(),
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn question(name: &str) -> bool {
+    matches!(
+        name,
+        "request_user_input"
+            | "functions.request_user_input"
+            | "request_user_input_async"
+            | "functions.request_user_input_async"
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn only_input(
+    rows: &[Value],
+    conversation: &str,
+    turn: &Value,
+    submitted: &str,
+    history: impl Fn() -> Option<(String, String)>,
+) -> bool {
+    let Some(start) = super::codex_active_boundary(rows, turn) else {
+        return false;
+    };
+    let attribution = &rows[start]["payload"]["turn_attribution"];
+    if !(attribution.is_null() || attribution.is_object())
+        || attribution
+            .get("turn_trigger")
+            .is_some_and(|trigger| trigger != "user")
+        || timestamp(&rows[start]).is_none()
+    {
+        return false;
+    }
+    let mut typed = false;
+    let mut prompt = false;
+    for row in &rows[start + 1..] {
+        let payload = &row["payload"];
+        if timestamp(row).is_none()
+            || !payload.is_object()
+            || (!payload["turn_id"].is_null() && payload["turn_id"] != *turn)
+        {
+            return false;
+        }
+        let kind = string(payload, "type");
+        let envelope = string(row, "type");
+        match envelope {
+            "event_msg" | "response_item"
+                if !kind.is_empty()
+                    && kind
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') => {}
+            "turn_context" | "token_usage_record" | "compacted" => {}
+            _ => return false,
+        }
+        match (envelope, kind) {
+            ("event_msg", "user_message") => {
+                if prompt || !payload["client_id"].is_null() || payload["message"] != submitted {
+                    return false;
+                }
+                prompt = true;
+            }
+            ("event_msg", "item_completed") => {
+                let item = &payload["item"];
+                if string(item, "type").is_empty() {
+                    return false;
+                }
+                // Newer Codex reports a completed UserMessage with a client
+                // ID even on Enter. Its own item ID joins to thread history.
+                if item["type"] == "UserMessage" {
+                    let Some(client) = crate::state::provider_messages::completed_user_client(
+                        "codex",
+                        conversation,
+                        row,
+                    ) else {
+                        return false;
+                    };
+                    if prompt
+                        || !typed
+                        || attribution["turn_trigger"] != "user"
+                        || text(&item["content"], "text") != Some(submitted)
+                        || !history()
+                            .is_some_and(|(first, stored)| item["id"] == first && client == stored)
+                    {
+                        return false;
+                    }
+                    prompt = true;
+                }
+            }
+            (
+                _,
+                "user_message" | "task_started" | "turn_started" | "task_complete"
+                | "turn_complete" | "turn_aborted",
+            ) => return false,
+            ("response_item", "message") if payload["role"] == "user" => {
+                if typed || text(&payload["content"], "input_text") != Some(submitted) {
+                    return false;
+                }
+                typed = true;
+            }
+            ("response_item", "message") if string(payload, "role").is_empty() => return false,
+            // A question can precede its hook. Do not infer settlement from
+            // a tool completion or the absence of a visible question card.
+            ("response_item", "function_call")
+                if string(payload, "name").is_empty() || question(string(payload, "name")) =>
+            {
+                return false;
+            }
+            (
+                "event_msg",
+                "request_user_input"
+                | "request_user_input_async"
+                | "exec_approval_request"
+                | "apply_patch_approval_request",
+            ) => return false,
+            _ => {}
+        }
+    }
+    typed && prompt
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn completed_user_message_requires_the_exact_history_item_and_client() {
+        let id = || uuid::Uuid::new_v4().to_string();
+        let thread = id();
+        let turn = json!(id());
+        let item = id();
+        let client = id();
+        let at = "2025-01-01T00:00:00Z";
+        let rows = [
+            json!({"timestamp":at,"type":"event_msg","payload":{"type":"task_started",
+                "turn_id":turn,"turn_attribution":{"turn_trigger":"user"}}}),
+            json!({"timestamp":at,"type":"turn_context","payload":{"turn_id":turn}}),
+            json!({"timestamp":at,"type":"response_item","payload":{"type":"message","role":"user",
+                "id":format!("msg_{}",id()),"content":[{"type":"input_text","text":"job"}]}}),
+            json!({"timestamp":at,"type":"event_msg","payload":{"type":"item_completed",
+                "thread_id":thread,"turn_id":turn,"item":{"id":item,"type":"UserMessage",
+                    "client_id":client,"content":[{"type":"text","text":"job"}]}}}),
+        ];
+        let accepted = |rows: &[Value]| {
+            only_input(rows, &thread, &turn, "job", || {
+                Some((item.clone(), client.clone()))
+            })
+        };
+        assert!(accepted(&rows));
+        assert!(!only_input(&rows, &thread, &turn, "job", || None));
+        for (index, field) in [
+            (0, "/payload/turn_attribution/turn_trigger"),
+            (2, "/payload/content/0/text"),
+            (3, "/payload/thread_id"),
+            (3, "/payload/turn_id"),
+            (3, "/payload/item/id"),
+            (3, "/payload/item/client_id"),
+            (3, "/payload/item/content/0/text"),
+        ] {
+            let mut changed = rows.clone();
+            *changed[index].pointer_mut(field).unwrap() = json!(id());
+            assert!(!accepted(&changed), "{field}");
+        }
+        let mut duplicate = rows.to_vec();
+        duplicate.push(rows[3].clone());
+        assert!(!accepted(&duplicate));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn terminal_turn_refuses_steering_queue_questions_and_native_completion() {
+        let mut rows = [
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+                "content":[{"type":"input_text","text":"job"}]}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","message":"job"}}),
+        ];
+        let at = json!("2025-01-01T00:00:00.000Z");
+        for row in &mut rows {
+            row["timestamp"] = at.clone();
+        }
+        let accepted = |rows: &[Value]| only_input(rows, "thread", &json!("turn"), "job", || None);
+        assert!(accepted(&rows));
+        let account = tempfile::tempdir().unwrap();
+        let sessions = account.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        let conversation = uuid::Uuid::new_v4().to_string();
+        let mut file = tempfile::NamedTempFile::new_in(sessions).unwrap();
+        let pid = std::process::id();
+        let mut record = json!({"agent":"codex","agent_home":account.path(),"active_tools":{},
+            "pid":pid,"process_start":crate::state::storage::process_start(pid),
+            "conversation_id":conversation,"transcript":file.path()});
+        let check = |record: &Value| active_input(record, &json!("turn"), "job");
+        let header = json!({"type":"session_meta","payload":{"id":conversation}});
+        for row in std::iter::once(&header).chain(&rows) {
+            writeln!(file, "{row}").unwrap();
+        }
+        assert_eq!(check(&record), Some(true));
+        record["active_tools"] = json!({"other":{"name":"Bash","permission_requested":true}});
+        assert_eq!(check(&record), Some(false));
+        record["active_tools"] = json!({});
+        let length = file.as_file().metadata().unwrap().len();
+        writeln!(file, r#"{{"type":"event_msg","timestamp":{at},"payload":{{"type":"task_complete","type":"token_count"}}}}"#).unwrap();
+        assert_eq!(check(&record), None);
+        file.as_file().set_len(length).unwrap();
+        let _closed = file.into_temp_path();
+        assert_eq!(check(&record), None);
+        assert!(!accepted(&rows[1..]));
+        assert!(!accepted(&rows[..2]));
+        assert!(!only_input(
+            &rows,
+            "thread",
+            &json!("different"),
+            "job",
+            || None
+        ));
+        assert!(!only_input(
+            &rows,
+            "thread",
+            &json!("turn"),
+            "other",
+            || None
+        ));
+        let mut queued = rows.clone();
+        queued[0]["payload"]["turn_attribution"] = json!({"turn_trigger":"queue"});
+        assert!(!accepted(&queued));
+        let mut queued = rows.clone();
+        queued[2]["payload"]["client_id"] = json!("queued");
+        assert!(!accepted(&queued));
+        for mut later in [
+            rows[1].clone(),
+            rows[2].clone(),
+            json!({"type":"event_msg","payload":{}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete "}}),
+            json!({"type":"event_msg","payload":"task_complete"}),
+            json!({"type":"response_item","payload":{"type":"task_complete"}}),
+            json!({"payload":{"type":"task_complete"}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}),
+            json!({"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"turn"}}),
+            json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"next"}}),
+            json!({"type":"turn_context","payload":{"turn_id":"other"}}),
+            json!({"type":"response_item","payload":{"type":"function_call","name":"request_user_input_async"}}),
+            json!({"type":"event_msg","payload":{"type":"exec_approval_request"}}),
+        ] {
+            let mut changed = rows.to_vec();
+            later["timestamp"] = at.clone();
+            changed.push(later);
+            assert!(!accepted(&changed));
+        }
+    }
 
     #[test]
     fn delayed_start_requires_the_original_rollout_and_its_first_input() {

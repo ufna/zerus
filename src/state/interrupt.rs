@@ -12,6 +12,37 @@ pub(super) fn eligible(record: &Value) -> bool {
 }
 pub(super) fn available(record: &Value, live: bool) -> bool { live && eligible(record) }
 
+/// Keep the exact native seconds value across JSON and the renderer.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn valid_turn(turn: &str) -> bool {
+    turn.len() <= 22
+        && turn.split_once('.').is_none_or(|(_, digits)| digits.len() <= 9)
+        && turn.parse::<f64>().is_ok_and(|seconds| {
+            seconds > 0.0 && seconds < 253_402_300_800.0 && seconds.to_string() == turn
+        })
+}
+
+/// Metadata only. Each caller must verify its own live process binding.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) fn working_turn(record: &Value) -> Option<String> {
+    if !eligible(record)
+        || !input::native_readiness::established(record)
+        || supervisor::owned_pending(record)
+        || codex_tasks::unresolved(record)
+        || input::input_typing(record).is_some()
+        || input::input_unconfirmed(record)
+        || input::settings_unconfirmed_metadata(record)
+        || !(record["main_done"].is_null() || record["main_done"] == false)
+        || !(record["attention_id"].is_null() || record["attention_id"] == "")
+        || !(record["pending_questions"].is_null()
+            || record["pending_questions"].as_object().is_some_and(|cards| cards.is_empty()))
+    {
+        return None;
+    }
+    let turn = record["turn_started"].as_f64()?.to_string();
+    valid_turn(&turn).then_some(turn)
+}
+
 #[cfg(target_os = "linux")]
 pub(super) fn check_original_turn(
     record: &Value,

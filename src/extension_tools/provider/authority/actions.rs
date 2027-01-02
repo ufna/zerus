@@ -532,9 +532,19 @@ pub(in super::super) fn dispatch(
     Ok(reply)
 }
 
+// A worker can be acquired before the first send creates the pins table.
+// Result-only stores and older owners need no session tables either.
+pub(super) fn has_delivery_pins(db: &Connection) -> Result<bool> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_pins')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|_| "store")
+}
+
 pub(in super::super) fn answered(db: &Connection, ticket: &str, origin: &Origin) -> Result<()> {
-    // Result-only stores and older owners need no session tables.
-    if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_pins')",[], |r|r.get::<_,bool>(0)).map_err(|_|"store")? {
+    if !has_delivery_pins(db)? {
         return Ok(());
     }
     let found = db
@@ -559,7 +569,7 @@ pub(in super::super) fn answered(db: &Connection, ticket: &str, origin: &Origin)
     Ok(())
 }
 
-fn submitted_evidence(origin: &Origin, request: &str, digest: &str) -> Value {
+pub(super) fn submitted_evidence(origin: &Origin, request: &str, digest: &str) -> Value {
     json!({"status":"submitted","name":origin.name,"request_id":request,
         "conversation_id":origin.conversation_id,"run_id":origin.run_id,
         "transport":"terminal","digest":digest})

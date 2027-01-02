@@ -1,4 +1,4 @@
-//! Active-turn proof used only by Advisor.
+//! Codex turn boundaries and Advisor's composer receipt proof.
 use super::*;
 use std::time::Instant;
 
@@ -99,7 +99,7 @@ fn advisor_codex_receipt(state: &Path, record: &Value, turn: &str) -> Option<Val
     .then_some(receipt)
 }
 
-fn codex_history_input(
+pub(super) fn codex_history_input(
     account: &codex_tasks::history::HistoryRoot,
     thread: &str,
     turn: &str,
@@ -149,7 +149,9 @@ fn codex_history_input(
         "SELECT i.item_id, json_extract(i.item_json,'$.clientId') FROM thread_turns t JOIN thread_items i
            ON i.thread_id=t.thread_id AND i.turn_id=t.turn_id AND i.item_id=t.first_user_item_id
          WHERE t.thread_id=?1 AND t.turn_id=?2 AND t.status='inProgress' AND i.item_type='userMessage'
-           AND length(i.item_json)<=393216 AND NOT EXISTS (
+           AND length(i.item_json)<=393216
+           AND (SELECT count(*) FROM json_each(i.item_json) WHERE key='clientId')<=1
+           AND NOT EXISTS (
              SELECT 1 FROM thread_items later WHERE later.thread_id=i.thread_id AND later.turn_id=i.turn_id
                AND later.rollout_ordinal>i.rollout_ordinal AND later.item_type='userMessage')",
         [thread, turn], |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?.unwrap_or_default())),
@@ -218,6 +220,15 @@ mod tests {
             id(6)
         );
         assert!(advisor_codex_receipt(&state, &record, &id(10)).is_none());
+        database.execute(
+            "UPDATE thread_items SET item_json=?",
+            [format!(r#"{{"clientId":"{first}","clientId":"{second}"}}"#)],
+        ).unwrap();
+        assert!(advisor_codex_receipt(&state, &record, &turn).is_none());
+        database.execute(
+            "UPDATE thread_items SET item_json=?",
+            [json!({"clientId":first}).to_string()],
+        ).unwrap();
         let config = crate::config::Config {
             home: fixture.path().display().to_string(),
             dir: fixture.path().join("config"),

@@ -45,7 +45,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending ON requests(grant_id,launch) WHERE val
 const HELP: &str = "hgs extension provider --describe
 hgs extension provider origin NAME --json
 hgs extension provider grant|expect|assignment|result|receipt|abandon|revoke --json
-hgs extension provider authorize|renew|start|first|send|action|events|close --json
+hgs extension provider authorize|renew|start|first|send|action|events|turn|close --json
 hgs extension provider access|suspend|unblock --json
 hgs extension provider caller --json
 Read one JSON object from standard input except for origin and caller. Linux and macOS.
@@ -601,6 +601,9 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
     if op == "renew" {
         return authority::renew(state, machine, bytes);
     }
+    if op == "turn" {
+        return authority::turn(state, machine, bytes);
+    }
     if op == "events" {
         return authority::events(state, machine, bytes);
     }
@@ -743,7 +746,7 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Ok(
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
             "sessionAuthority":{"api":"session.owner/1","maxTargets":MAX_TARGETS,"authorizeBytes":262144,"sendBytes":16384,
-              "grant":"authorize","renew":true,"events":1,"operations":["renew","start","first","send","action","events","close"],"management":["access","suspend","unblock"],
+              "grant":"authorize","renew":true,"events":1,"turn":1,"operations":["renew","start","first","send","action","events","turn","close"],"management":["access","suspend","unblock"],
               "firstMessage":true,"first":["name","session_id"],"existingSession":true,
               "existingAgents":["codex","claude","kimi"],
               "observedModel":true,"observedEffort":true,"modelServer":true,"resultTextBytes":RESULT_TEXT_BYTES,
@@ -778,7 +781,7 @@ fn command(args: &[OsString]) -> Result<Value> {
     if flag == "--json"
         && matches!(
             op,
-            "caller" | "authorize" | "renew" | "start" | "send" | "events"
+            "caller" | "authorize" | "renew" | "start" | "send" | "events" | "turn"
         )
     {
         crate::cli::check_send_caller(false).map_err(|_| "caller")?;
@@ -803,6 +806,7 @@ fn command(args: &[OsString]) -> Result<Value> {
                 | "send"
                 | "action"
                 | "events"
+                | "turn"
                 | "close"
                 | "access"
                 | "suspend"

@@ -52,7 +52,45 @@ def session_start():
     else:
         event("SessionStart", require_success=deferred_start)
 
-if not deferred_start:
+turn_probe = home / "turn-probe"
+if turn_probe.is_dir():
+    # Keep one rollout open across the real sender's Enter observation and
+    # every hook, including a later turn on the same established conversation.
+    import select
+    assert agent == "codex" and not deferred_start
+    account = pathlib.Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    folder = account / "sessions" / datetime.now(timezone.utc).strftime("%Y/%m/%d")
+    folder.mkdir(parents=True, exist_ok=True)
+    rollout = (folder / ("rollout-" + sid + ".jsonl")).open("x", buffering=1)
+
+    def append(kind, **payload):
+        stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        rollout.write(json.dumps(dict(type=kind, timestamp=stamp, payload=payload)) + "\n")
+
+    def hook(kind, **fields):
+        event(kind, transcript_path=rollout.name, require_success=True, **fields)
+
+    def begin_turn(text):
+        turn_id = str(uuid.uuid4())
+        append("event_msg", type="task_started", turn_id=turn_id)
+        hook("UserPromptSubmit", turn_id=turn_id, prompt=text)
+        append("response_item", type="message", role="user", content=[dict(type="input_text", text=text)])
+        append("event_msg", type="user_message", message=text)
+        return turn_id
+
+    def checkpoint(stage):
+        marker = turn_probe / stage
+        marker.touch()
+        deadline = time.monotonic() + 30
+        while marker.exists():
+            if time.monotonic() >= deadline:
+                raise TimeoutError(stage)
+            if select.select([0], [], [], .01)[0]:
+                raise AssertionError("unexpected terminal input")
+
+    append("session_meta", id=sid)
+    hook("SessionStart")
+elif not deferred_start:
     session_start()
 first = True
 
@@ -119,6 +157,16 @@ PROBE = r'''
         continue
     assert tail == b"\r"
     pending = b""
+    if turn_probe.is_dir():
+        original_turn = begin_turn(text)
+        checkpoint("working")
+        append("event_msg", type="task_complete", turn_id=original_turn)
+        checkpoint("before-stop")
+        hook("Stop", turn_id=original_turn, last_assistant_message="OK")
+        checkpoint("idle")
+        begin_turn(text)  # A manual repeat has the same text and a new native turn.
+        (turn_probe / "repeat").touch()
+        continue
     if deferred_start:
         if first:
             session_start()
@@ -923,6 +971,102 @@ class SessionHost(unittest.TestCase):
     def existing(self, agent):
         name = self.fixture.launch(agent, "chosen")
         return json.loads(self.fixture.hgs("extension", "provider", "origin", name, "--json"))
+
+    def assert_owner_wire_error(self, operation, raw, expected):
+        response = self.fixture.custody.run(
+            [str(test_pause.HGS), "extension", "provider", operation, "--json"],
+            env=self.fixture.env, cwd=self.fixture.project, input=raw,
+            capture_output=True, text=True, timeout=12)
+        self.assertEqual((response.returncode, response.stdout), (1, ""))
+        self.assertEqual(json.loads(response.stderr), expected)
+
+    def test_owner_turn_requires_the_current_native_turn_of_the_admitted_send(self):
+        probe = self.fixture.root / "turn-probe"
+        probe.mkdir()
+        origin = self.existing("codex")
+        read = self.fixture.cli
+        with closing(self.install("tally", "codex", TALLY, existing=origin)) as host:
+            target, = host.targets
+            self.enqueue_send(host)
+            self.pump_until(host, lambda: bool(self.sends))
+            (name, request, _), = self.sends
+            self.assertEqual(host.audit()[-1]["delivery"], "submitted")
+            self.fixture.wait((probe / "working").exists)
+            receipt = self.fixture.root / "state/input_receipts" / (request + ".json")
+            original = receipt.read_bytes()
+            self.assertTrue(json.loads(original)["codex_terminal_turn_id"])
+            lookup = self.lookups[request]
+            query = dict(lookup, owner=self.machine, target=target, slot=0, origin=origin)
+            current = read("turn", query)
+            self.assertEqual(current, dict(status="current", request=request, turn=current.get("turn")))
+            self.assertRegex(current["turn"], r"^[0-9a-f]{64}\Z")
+            for other in (dict(query, request=native.uid()), dict(query, input_sha256="b" * 64)):
+                self.assertEqual(read("turn", other), dict(status="unproven", request=other["request"]))
+            read("turn", dict(query, key=native.uid()), error="authority")
+            read("turn", dict(query, **self.fixture.grant()), error="authority")
+            read("turn", dict(query, origin=dict(origin, run_id=native.uid())), error="origin")
+            events = {key: value for key, value in query.items() if key not in ("request", "input_sha256")}
+            events["after"] = 0
+            self.assertIn("events", read("events", events))
+            for operation, body, field in (("turn", query, "request"), ("events", events, "after")):
+                with self.subTest(operation=operation):
+                    read(operation, dict(query, after=0), error="input")
+                # Preserve duplicate keys on stdin, including inside the worker pin.
+                for key in ("grant", field, "origin", "run_id"):
+                    with self.subTest(operation=operation, duplicate=key):
+                        value = origin[key] if key == "run_id" else body[key]
+                        pair = json.dumps({key: value})[1:-1]
+                        raw = json.dumps(body)
+                        self.assertEqual(raw.count(pair), 1)
+                        duplicate = raw.replace(pair, pair + "," + pair)
+                        self.assert_owner_wire_error(operation, duplicate, {"error": "input"})
+            self.assertEqual(read("turn", query), current)
+
+            # The worker still holds the original file open while a byte-for-byte
+            # copy occupies its path. Only restoring that file recovers the proof.
+            sessions = self.fixture.root / ".codex/sessions"
+            rollout, = sessions.rglob("rollout-" + origin["conversation_id"] + ".jsonl")
+            self.assertEqual(str(rollout), self.fixture.binding(name)["transcript"])
+            held = rollout.rename(probe / "held.jsonl")
+            try:
+                rollout.write_bytes(held.read_bytes())
+                self.assertFalse(rollout.samefile(held))
+                self.assertEqual(read("turn", query), dict(status="unproven", request=request))
+            finally:
+                held.replace(rollout)
+            self.assertEqual(read("turn", query), current)
+
+            # The queue can change without another hook or terminal redraw.
+            with closing(sqlite3.connect(self.fixture.root / ".codex/queue_1.sqlite")) as db:
+                db.executescript("PRAGMA journal_mode=WAL;"
+                                 "CREATE TABLE queued_items(id TEXT PRIMARY KEY, thread_id TEXT, queue_order INTEGER)")
+                db.execute("INSERT INTO queued_items VALUES(?,?,0)", (native.uid(), native.uid()))
+                db.commit()
+                self.assertEqual(read("turn", query), current)
+                db.execute("INSERT INTO queued_items VALUES(?,?,0)", (native.uid(), origin["conversation_id"]))
+                db.commit()
+                self.assertEqual(read("turn", query), dict(status="unproven", request=request))
+                db.execute("DELETE FROM queued_items WHERE thread_id=?", (origin["conversation_id"],))
+                db.commit()
+                self.assertEqual(read("turn", query), current)
+
+            # A delayed Stop leaves the hook state busy after native completion.
+            # A later identical prompt cannot transfer the still-open ticket.
+            for stage, following, activity in (("working", "before-stop", "busy"),
+                                               ("before-stop", "idle", "idle"),
+                                               ("idle", "repeat", "busy")):
+                (probe / stage).unlink()
+                self.fixture.wait((probe / following).exists)
+                record = self.fixture.binding(name)
+                self.assertEqual(record["run_id"], origin["run_id"])
+                self.assertEqual(record["conversation_id"], origin["conversation_id"])
+                self.assertEqual(record["activity"], activity)
+                self.assertEqual(read("turn", query), dict(status="unproven", request=request))
+            self.assertEqual(read("receipt", lookup), dict(status="waiting", active=True))
+            self.assertEqual(receipt.read_bytes(), original)
+            self.assertEqual(len(self.sends), 1)
+            host.revoke()
+            self.assert_owner_wire_error("turn", json.dumps(query), {"status": "closed"})
 
     def test_owner_refuses_fresh_kimi_or_a_changed_attachment(self):
         origin = self.existing("kimi")

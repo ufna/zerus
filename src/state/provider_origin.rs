@@ -17,6 +17,7 @@ use std::{
 use uuid::Uuid;
 
 mod events;
+mod turn;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -225,6 +226,9 @@ pub(crate) fn initial_launch(request: &str, name: &str) -> Option<(String, Strin
 
 fn binding(path: &Path, name: &str) -> Option<Value> {
     let bytes = snapshot(path, storage::ID_RECORD_BYTES)?;
+    if !super::launch_observation::unique_json(&bytes) {
+        return None;
+    }
     let record = storage::verify_metadata_at(path, name, &bytes).ok()?;
     session_id::verify(&record).ok()?;
     Some(record)
@@ -329,7 +333,13 @@ fn exact_record(name: &str, session_id: &str) -> Option<Value> {
 
 pub(crate) struct VerifiedLaunch<'a> {
     origin: &'a Origin,
-    journal: String,
+    record: Value,
+}
+
+impl VerifiedLaunch<'_> {
+    fn journal(&self) -> &str {
+        super::journal::journal_name(&self.record)
+    }
 }
 
 /// Recheck the approved launch and live settings from the same private
@@ -382,10 +392,7 @@ pub(crate) fn verified_launch<'a>(
                     && effort.is_none_or(|expected| expected == level)
             },
         );
-    matches.then(|| VerifiedLaunch {
-        origin: wanted,
-        journal: super::journal::journal_name(&record).to_owned(),
-    })
+    matches.then_some(VerifiedLaunch { origin: wanted, record })
 }
 
 /// Use this process's markers only to locate the claimed record. The strict

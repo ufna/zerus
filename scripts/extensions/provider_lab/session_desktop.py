@@ -504,7 +504,8 @@ class _ToolJournal(Host):
         raise Failure("unsupported")
 
     # A companion has no scheduling, session or grant-management role.
-    _run = connect = enroll = step = pump = revoke = remove = recover_start = abandon_result = _no_owner
+    _run = connect = enroll = step = pump = revoke = remove = _no_owner
+    recover_start = abandon_result = current_turn = _no_owner
 
     @contextmanager
     def _lock(self, seconds=0):
