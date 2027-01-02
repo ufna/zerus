@@ -150,6 +150,9 @@ for (const [file, text] of Object.entries(SOURCES)) {
 // Include the ordinary CLI listing's marked diagnostics alongside the Rust desktop sources.
 const RUST = import.meta.glob([
   "../core/src/**/*.rs",
+  // Match the native core test. The marker parser and its examples are not UI text.
+  "!../core/src/text.rs",
+  "!../core/src/text/tests.rs",
   "../src-tauri/src/**/*.rs",
   "../../src/state/listing_metadata/{listing,pages}.rs",
 ], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
@@ -159,6 +162,10 @@ const translated = catalog as Record<string, unknown>;
 const englishOnly = new Set(english as string[]);
 
 describe("interface string coverage", () => {
+  it("translates every marked Rust literal", () => {
+    expect([...marked].filter((source) => !Object.hasOwn(translated, source))).toEqual([]);
+  });
+
   it("translates every wrapped literal or lists it as English-only", () => {
     const missing = [...sources].filter(([source]) => !(source in translated) && !englishOnly.has(source)).map(([source, files]) => `${JSON.stringify(source)} in ${files[0]}`);
     expect(missing).toEqual([]);
