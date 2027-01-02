@@ -247,13 +247,20 @@ def earlier_program(program, stock, revision):
 class NewTeam(unittest.TestCase):
     def test_only_exact_previous_desktop_templates_and_canonical_settings_are_recognized(self):
         _, program = self.prepare(plan())
+        pre_limit = {"0ab2d00e3", "a9c6ce230", "b62ed09f3", "e171a0aca", "a9a544373"}
+        self.assertEqual(set(configure.PRE_LIMIT_DESKTOP_SHA256), pre_limit)
         for revision in configure.PREVIOUS_DESKTOP_SHA256:
             with self.subTest(revision=revision):
                 stock = previous(configure.BASE.read_bytes(), revision)
                 self.assertTrue(configure.recognized(stock, installed=True))
                 self.assertFalse(configure.recognized(stock))
-                self.assertFalse(configure.recognized(previous(configure.render(4, operations=129), revision),
-                                                      installed=True))
+                larger = previous(configure.render(4, operations=129), revision)
+                legacy = larger.replace(b',"operationLimit":"129"', b"", 1)
+                self.assertTrue(configure.recognized(legacy, installed=True))
+                self.assertEqual(configure.recognized(larger, installed=True), revision not in pre_limit)
+                keyed = configure.desktop_variant(larger, "docs")
+                self.assertEqual(configure.recognized(keyed, desktop_key="docs", installed=True),
+                                 revision not in pre_limit)
                 plain = previous(program, revision)
                 named = configure.desktop_variant(plain, "docs")
                 self.assertTrue(configure.recognized(plain, installed=True))
