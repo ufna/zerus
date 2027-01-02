@@ -70,17 +70,26 @@ giving two teams overlapping writable folders. Each team counts toward
 the four local providers allowed in the desktop, including disabled ones.
 Zerus refuses to add a duplicate ID. A different ID starts a fresh team.
 
-To prepare **WhiteWh Teams / docs** from the kit root, run
+To prepare **WhiteWh Teams / docs** with [review notes](#optional-review-notes),
+save your plan or the [three-slot example](#plan-format-for-people-and-agents)
+as `team.json`. From the kit root, preview the program.
 
 ```sh
-python3 -IB examples/whitewh/configure.py --plan team.json --desktop-key docs
-python3 -IB examples/whitewh/configure.py --plan team.json --desktop-key docs \
+python3 -IB examples/whitewh/configure.py --plan team.json --desktop-key docs --findings
+```
+
+Check the draft, slot count, package ID `whitewh.teams-docs` and limits.
+Set `REVIEWED_SHA256` to the reviewed `sha256` value. Write the program
+with the same team key and note setting.
+
+```sh
+python3 -IB examples/whitewh/configure.py --plan team.json --desktop-key docs --findings \
   --output docs.py --expect "$REVIEWED_SHA256"
 ```
 
-Set `REVIEWED_SHA256` to the digest from the first command after checking
-the draft, package ID `whitewh.teams-docs` and limits. Use **Add provider**
-and check that same ID and digest. Repeat with a different name for the
+For numeric results only, omit `--findings` from both commands. Changing
+either setting requires a fresh preview. Use **Add provider** and check
+the same ID and digest. Repeat with a different name for the
 second team. Choose the active team on the providers page.
 For [installed tools](console.md#use-tools-with-an-installed-team), connect
 the kit to this team under **Companion tools**. In a terminal, pass

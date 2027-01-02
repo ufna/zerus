@@ -27,8 +27,9 @@ JSON proposal from an agent. Review the team and each assignment, then
 download the Python provider. The page works offline. Save the JSON too
 if you want to edit the plan later. See [the agent format and CLI](examples/whitewh/new-team.md)
 to prepare or verify the exact same program from a terminal. The wizard
-enables review notes by default. To reproduce that choice, add `--findings`
-to both CLI commands. Keep the same `--desktop-key` for a named team.
+enables review notes by default. The
+[named team example](examples/whitewh/new-team.md#keep-several-teams-in-the-desktop)
+shows how to keep the same team key and note setting in both commands.
 To start with one local Lead and review several rounds, follow
 [Planning rounds](examples/whitewh/planner.md). You can also give the
 downloaded request to an ordinary session yourself.
@@ -52,15 +53,19 @@ Choose the evidence you need before generating your program.
   branch update choose [Land](examples/whitewh/publication.md). A custom
   pipeline can use [Command](examples/whitewh/command-stage.md).
 
-In the app, select
-the generated program or, for an empty four-slot team,
-**examples/whitewh/whitewh.py** in **Settings → Extensions → My
-extensions → Local providers → Add provider**. It is the only file to
-install. Review the program and digest before enabling it. Check for
+Open **Settings → Extensions → My extensions → Local providers → Add
+provider**. Select one Python file and assign one session per slot.
+
+* **Generated team.** Select the program you downloaded or generated.
+  Match the number and order of slots you reviewed in the plan. For
+  example, a three-slot plan uses a Lead, one worker and a reviewer.
+* **Empty team.** Select **examples/whitewh/whitewh.py**. Its four slots
+  are Lead, Worker A, Worker B and Reviewer, in that order.
+
+Review the program, digest and assignments before enabling it. Start with
+disposable folders and sessions. To reuse conversations, check for
 `sessionAuthority.existingSession` with `hgs extension provider --describe`
-on each computer to reuse conversations. Choose four default slots for
-the lead, two implementers and the reviewer, in that order. Start with
-disposable folders and sessions. Existing agents must still be running
+on each computer. Existing agents must still be running
 their original conversation. A resumed conversation or a fork cannot
 replace that identity. Agents retain their own OS permissions.
 Arrange shared outputs separately. [Change the roster](examples/whitewh/roster.md)
