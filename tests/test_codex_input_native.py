@@ -382,6 +382,15 @@ class NativeCodexInput(unittest.TestCase):
     def test_ordered_manual_send_steers_a_working_turn_with_an_empty_native_queue(self):
         self.held_tool_manual_send(ordered=True, earlier=False)
 
+    def test_shared_foreground_receives_a_peer_during_the_held_tool(self):
+        self.held_tool_manual_send(ordered=False, earlier=False, shared=True)
+
+    def test_shared_foreground_receives_manual_send_during_the_held_tool(self):
+        self.held_tool_manual_send(ordered=True, earlier=False, shared=True)
+
+    def test_shared_foreground_preserves_earlier_native_queue_order(self):
+        self.held_tool_manual_send(ordered=True, earlier=True, shared=True)
+
     def test_ordered_manual_send_appends_behind_older_native_input_after_desktop_ack(self):
         self.held_tool_manual_send(ordered=True, earlier=True)
 
@@ -397,7 +406,7 @@ class NativeCodexInput(unittest.TestCase):
     def test_busy_terminal_activity_equal_manual_input_never_confirms_send(self):
         self.held_tool_manual_send(ordered=False, earlier=False, activity_match='equal-manual')
 
-    def held_tool_manual_send(self, ordered, earlier, activity_match=None):
+    def held_tool_manual_send(self, ordered, earlier, activity_match=None, shared=False):
         import hashlib
         import base64
         # Hold the first actual tool call until the regular guarded Send finishes.
@@ -435,6 +444,9 @@ class NativeCodexInput(unittest.TestCase):
         native.type_in_terminal(self, hold)
         self.wait_for(marker.exists)
         self.record.update(activity='busy', phase='tool')
+        if shared:
+            self.record['codex_native_tasks'] = dict(parent=self.conversation_id, run=self.run_id,
+                pending={}, threads={'11111111-1111-4111-8111-111111111111': True})
         self.write_record()
         typed = 'Keep my unsent native draft'
         self.tmux('send-keys', '-l', '-t', self.pane, typed)

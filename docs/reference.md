@@ -3704,7 +3704,7 @@ outgoing row with **Queued in Zerus**, its original local enqueue time, and
 its attachments. The agent receives no input during that save. The desktop
 checks the original run and sends messages in order. On a host with native
 Codex queue support, **Send** can hand a message to the exact working Codex
-conversation for its next turn. **Queued in Codex** confirms native acceptance.
+conversation for a later turn. **Queued in Codex** confirms native acceptance.
 Tool results, progress messages and context compaction can all occur within
 one turn. They do not drain that queue. Zerus never pastes an already accepted
 queue entry into Terminal a second time.
@@ -4584,11 +4584,12 @@ and their question badge without recording a user answer. Continued tool work
 alone does not close a question. Questions belonging to a native child remain
 with that child's parent; they are not requests for the person.
 
-When one Codex process hosts multiple conversations, **Queue answer** sends
-the reply to the conversation that asked the question. Codex can pick it up
-after the current turn. Zerus checks the account, running process, conversation
-history and pending question again before queueing. It never types into the
-shared terminal. **Skip** dismisses just this card in Zerus. If Zerus cannot
+When one Codex process hosts multiple conversations, **Submit answer** targets
+the conversation that asked the question. Zerus checks the account, running
+process, conversation history and pending question. During a working turn,
+Zerus can deliver the answer immediately if it verifies the foreground session
+as described below. Otherwise the answer joins that conversation’s native
+queue. **Skip** dismisses just this card in Zerus. If Zerus cannot
 verify the destination or an older host cannot queue answers, open **Terminal**,
 select the conversation that asked the question and press **Shift+←** while
 the question is still open.
@@ -12174,9 +12175,19 @@ Codex can open independent interactive tasks in the same native process.
 Its own MCP create/fork results and addressed thread IDs keep those tasks
 separate from the tracked main conversation; their hooks cannot replace its
 Activity binding. Known task membership survives a main-context change in the
-same run and expires with a new run. For such a process, an ordinary send uses the running
-Codex version's exact-thread native queue, without `--resume`, after the
-existing identity and empty-composer checks. The original request is reserved
+same run and expires with a new run.
+
+On Linux and macOS, a fresh **Send**, peer message or question answer can
+reach a working turn in a shared Codex process. With no attached terminal
+client, no earlier queued input and an empty native composer, Zerus checks
+the **Session** tab of Codex’s `/status` panel. Only an exact conversation ID
+permits delivery to the foreground. This check is specific to one submission.
+It does not authorize Stop, settings changes or delivery to a different
+conversation. A draft, an attached client, compaction, an earlier queue item
+or an unverified foreground prevents this shortcut.
+
+If foreground delivery is unavailable, an eligible send uses the running
+Codex version's exact-thread native queue without `--resume`. The original request is reserved
 before the one offer. A `codex_queue` receipt includes the exact native queued
 message UUID; submission still does not prove that the agent read it. A missing
 capability or uncertain result never falls back to terminal keys or replays the
@@ -12198,8 +12209,8 @@ why submission is unavailable and keeps the draft.
 For a pending message from another Zerus session, Activity shows the declared
 sender and the submission time. A matching native queue ID in the exact Codex
 account and conversation adds **Queued in Codex** and the elapsed wait.
-When several conversations share a terminal, Codex takes the message on the
-recipient's next turn. Progress updates during a turn do not drain that queue.
+Codex can take one queued message per turn. Progress updates and compaction
+within a turn do not drain that queue.
 If the row disappears or the queue cannot be checked, Activity shows the
 original acceptance and waits for confirmation. Only the existing input
 confirmation rules clear the pending state. A newer submission can replace

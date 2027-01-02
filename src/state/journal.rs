@@ -1675,11 +1675,15 @@ pub(super) fn inspection_with(
         if record["agent"] == "codex" {
             output["codex_interrupted_outbox_supported"] = json!(true);
             output["codex_busy_outbox_supported"] = json!(true);
-            // A multi-task pane cannot prove which thread would receive Enter.
-            // Its existing exact-thread queued route remains available.
+            // Only the ordered host route can verify a shared foreground.
+            // Never enable an unguarded direct send on a shared terminal.
+            let manual = !codex_tasks::multiple(&record);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            { output["codex_ordered_manual_turn_send"] = json!(!codex_tasks::multiple(&record)); }
-            output["codex_manual_turn_send"] = json!(!codex_tasks::multiple(&record));
+            let manual = manual || (!codex_tasks::unresolved(&record) && record["activity"] == "busy"
+                && matches!(record["phase"].as_str(), Some("working" | "tool")));
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            { output["codex_ordered_manual_turn_send"] = json!(manual); }
+            output["codex_manual_turn_send"] = json!(manual);
             output["codex_idle_outbox_supported"] = json!(true);
         }
         if record["agent"] == "claude" {

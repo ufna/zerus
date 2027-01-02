@@ -19,6 +19,7 @@ use zerus_client_core::attachments::{
 pub(super) const SEND_TARGET_CHANGED: &str = "session identity changed; refresh before sending";
 
 pub(in crate::state) mod acceptance;
+mod codex_foreground;
 mod codex_queue;
 #[cfg(target_os = "linux")]
 pub(super) fn codex_queue_empty(record: &Value) -> bool {
@@ -3587,7 +3588,7 @@ fn submit_core(
         return Err(gated(typed, Gate::NotIdle));
     }
     let mode = if mode == SendMode::CodexOrderedTurn {
-        if codex_tasks::multiple(&record) {
+        if codex_tasks::unresolved(&record) {
             return Err(refused(typed, "Codex task bindings changed before the ordered Send".into()));
         }
         match codex_queue::has_earlier(&record) {
@@ -3612,6 +3613,17 @@ fn submit_core(
         Some(prepared)
     } else {
         None
+    };
+    // The verified foreground may receive a fresh request while working.
+    // The queue is the fallback only before the message itself is staged.
+    let foreground = codex_foreground::select(&record, mode, matches!(origin, Origin::Answer), &mut queue);
+    if foreground.is_some() && matches!(origin, Origin::Answer) {
+        if let Some(check) = admit { check().map_err(|e| refused(typed, e))?; }
+    }
+    let mode = match (mode, foreground.is_some(), queue.is_some()) {
+        (SendMode::CodexQueue, true, _) => SendMode::Ordinary,
+        (SendMode::CodexOrderedTurn, _, true) => SendMode::CodexQueue,
+        _ => mode,
     };
     // A staging error may leave a buffer loaded: unknown, never a witness.
     if queue.is_none()
@@ -3825,7 +3837,10 @@ fn submit_core(
         if request.only_when_idle && !mode.idle_input_ready(&read(name)?) {
             return Err("The agent began work before the team reminder could be pasted.".into());
         }
-        if process.pinned() {
+        if let Some(visible) = &foreground {
+            visible.recheck(&record, true)?;
+            if !process.recheck(&record) { return Err("agent changed before paste".into()); }
+        } else if process.pinned() {
             checked_terminal(&record, true)?;
             if !process.recheck(&record) {
                 return Err("agent changed before paste".into());
@@ -3892,7 +3907,11 @@ fn submit_core(
         if !process.recheck(&record) || !matches(&record, panes_of(&live()?, &record)) {
             return Err("agent changed after paste".into());
         }
-        checked_terminal(&record, false)?;
+        if let Some(visible) = &foreground {
+            visible.recheck(&record, false)?;
+        } else {
+            checked_terminal(&record, false)?;
+        }
         if process.pinned() && !process.recheck(&record) {
             return Err("agent changed after paste".into());
         }

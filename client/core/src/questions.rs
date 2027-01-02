@@ -1591,7 +1591,7 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
         if question.approval {
             crate::text!("Approval applies only to this command. Review it before continuing.")
         } else if queue_answer {
-            crate::text!("This Codex terminal has several conversations. Your answer will be queued for this conversation.")
+            crate::text!("This Codex terminal has several conversations. If Zerus cannot deliver your answer now, it will wait in this conversation’s queue for a later turn.")
         } else if question.optional {
             crate::text!("The agent can continue. Answer when ready or skip this question.")
         } else if complete {
@@ -1608,8 +1608,6 @@ pub fn card(question: &Question, draft: &AnswerDraft, ctx: &CardContext) -> Card
         crate::text!("Submitting…")
     } else if confirming {
         crate::text!("Confirm")
-    } else if queue_answer {
-        crate::text!("Queue answer")
     } else if forms.len() == 1 {
         crate::text!("Submit answer")
     } else {

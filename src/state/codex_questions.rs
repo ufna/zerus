@@ -417,6 +417,18 @@ pub(super) fn outbox_questions_clear(record: &Value, deadline: Instant) -> Resul
     }))
 }
 
+/// An ordinary foreground message must not close an open native question.
+/// Inspect the native journal directly. Even an already submitted answer is
+/// pending here until Codex records it. No delivery receipt can grant access.
+pub(super) fn foreground_clear(record: &Value, deadline: Instant) -> Result<bool> {
+    let cache = index_with(record, &cache_path(record)?, Some(deadline), false, absolute_root,
+        |_| Box::new(Locator))?;
+    Ok(cache.is_some_and(|cache| cache["initialized"] == true && cache["items"].as_object()
+        .is_some_and(|items| items.values().all(|item| {
+            !item["response"].is_null() || !item["closed"].is_null() || item["skipped"] == true
+        }))))
+}
+
 fn send_questions_clear(record: &Value, cache: &Value) -> bool {
     if record["activity"] == "busy"
         && matches!(record["phase"].as_str(), Some("working" | "tool" | "compacting"))

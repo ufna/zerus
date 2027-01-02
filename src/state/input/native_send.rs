@@ -676,6 +676,34 @@ mod tests {
         // any gate also fails this guard. before_input owns the common
         // post-publication refusal persistence for both kinds of gate.
         let mut original = format!("fn submit_core({body}");
+        // The fresh shared Codex path still prepares the exact queue before
+        // asking the foreground to identify itself. Pin both delivery fences.
+        for (current, previous) in [
+            (r#"    // The verified foreground may receive a fresh request while working.
+    // The queue is the fallback only before the message itself is staged.
+    let foreground = codex_foreground::select(&record, mode, matches!(origin, Origin::Answer), &mut queue);
+    if foreground.is_some() && matches!(origin, Origin::Answer) {
+        if let Some(check) = admit { check().map_err(|e| refused(typed, e))?; }
+    }
+    let mode = match (mode, foreground.is_some(), queue.is_some()) {
+        (SendMode::CodexQueue, true, _) => SendMode::Ordinary,
+        (SendMode::CodexOrderedTurn, _, true) => SendMode::CodexQueue,
+        _ => mode,
+    };
+"#, ""),
+            (r#"        if let Some(visible) = &foreground {
+            visible.recheck(&record, true)?;
+            if !process.recheck(&record) { return Err("agent changed before paste".into()); }
+        } else if process.pinned() {"#, "        if process.pinned() {"),
+            (r#"        if let Some(visible) = &foreground {
+            visible.recheck(&record, false)?;
+        } else {
+            checked_terminal(&record, false)?;
+        }"#, "        checked_terminal(&record, false)?;"),
+        ] {
+            assert_eq!(original.matches(current).count(), 1, "{current}");
+            original = original.replacen(current, previous, 1);
+        }
         // The transcribed voice worker may add its verified provenance only
         // to the new receipt. Keep the seal over every delivery guard.
         let voice = "    if let ProcessCheck::Voice(proof) = &process {\n        proof.bind(&mut receipt);\n    }\n";
@@ -971,7 +999,7 @@ mod tests {
         return Err(gated(typed, Gate::NotIdle));
     }
     let mode = if mode == SendMode::CodexOrderedTurn {
-        if codex_tasks::multiple(&record) {
+        if codex_tasks::unresolved(&record) {
             return Err(refused(typed, "Codex task bindings changed before the ordered Send".into()));
         }
         match codex_queue::has_earlier(&record) {
