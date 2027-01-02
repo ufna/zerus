@@ -96,7 +96,7 @@ impl Query {
         };
         Ok((origin == self.worker.origin
             && digest(&wire)
-            && saved.to_string() == outcome
+            && serde_json::to_string(&saved).map_err(|_| "store")? == outcome
             && saved == actions::submitted_evidence(&origin, &self.request, &wire))
         .then_some(wire))
     }
