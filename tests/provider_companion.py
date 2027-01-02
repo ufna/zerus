@@ -1,4 +1,4 @@
-"""Three private desktop installations. The Rust test owns all tool dialogs.
+"""Private desktop installations. The Rust test owns all tool dialogs.
 
 Run the ignored desktop test installed_companion_round_trip. The worker
 and Git operations are real. No owner, model or live provider is contacted.
@@ -124,6 +124,26 @@ def exercise(manifest, key):
         with patch.object(team, "tool", attach):
             if key == "qa-series":
                 exercise_series()
+            elif key == "qa-affected":
+                team.click("add", "Verify the committed change")
+                team.click("open", "1")
+                team.click("pipeline", "release")
+                team.click("home")
+                attach("attach", approve=True)
+                team.click("approve")
+                team.run_until("build")
+                job = team.fixture
+                # The docs suite is outside this diff. Running it would fail.
+                job.spec["suites"][1]["stdoutSha256"] = "0"*64
+                job.save()
+                form = dict(repo=True, head="", base=job.base, recipe=True, recheck=False)
+                paths = [team.repo, job.recipe]
+                result = run("build", paths=paths, values=form)
+                team.assertEqual(result["status"], "done", result)
+                team.assertIn("affected suites only", result["message"])
+                team.assertIn("pass", result["message"])
+                result = run("status", values=dict(stage="build", task="1", attempt="1"))
+                team.assertIn(job.base, result["message"])
             elif key == "qa-check":
                 _, repo, _, head, _, policy = team.command_inputs()
                 result = run("command", paths=[repo, policy], values=dict(repo=True, head=head, policy=True))
@@ -131,7 +151,7 @@ def exercise(manifest, key):
                 team.assertEqual(send("receipt")["operation"], "command")
             else:
                 branch, old, feature, head = team.publish_candidate()
-                form = dict(repo=True, head="", recipe=True, recheck=False)
+                form = dict(repo=True, head="", base="", recipe=True, recheck=False)
                 paths = [team.repo, team.fixture.recipe]
                 team.assertEqual(run("build", paths=paths, values=form, accept=False)["status"], "cancelled")
                 team.assertEqual(send("receipt")["operation"], "attach")
@@ -168,3 +188,5 @@ if __name__ == "__main__":
         manifest = kit(Path(directory))
         for key in ("qa-build", "qa-check", "qa-series"):
             exercise(manifest, key)
+        if sys.platform == "linux":
+            exercise(manifest, "qa-affected")

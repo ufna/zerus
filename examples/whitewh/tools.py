@@ -64,9 +64,12 @@ def _missing_offer(name):
     return _MISSING.get(name, "Ask for the approved system C or C++ compiler.")
 
 
-def missing_advice(spec, missing):
-    """Project a full Build's missing executables using the fixed dependency map."""
-    steps = [spec["build"], *spec["suites"]]
+def missing_advice(spec, missing, *, selected=None):
+    """Keep recipe positions even when only some suites were selected."""
+    suites = spec["suites"]
+    positions = [0] + [i for i, s in enumerate(suites, 1) if selected is None or s["name"] in selected]
+    steps = [spec["build"], *(suites[i - 1] for i in positions[1:])]
+    _require(selected is None or tuple(s["name"] for s in steps[1:]) == tuple(selected), "invalid_prerequisites")
     required, _ = sandbox._requirements(steps)
     allowed = sandbox.TOOLS | {"as", "ld", "bwrap", "ccache"}
     _require(0 < len(missing) <= len(allowed) and len(set(missing)) == len(missing)
@@ -74,7 +77,7 @@ def missing_advice(spec, missing):
     labels = []
     for name in sorted(missing):
         indexes = required[name]
-        suites = [str(i) for i in indexes if i]
+        suites = [str(positions[i]) for i in indexes if i]
         parts = ["build"] if 0 in indexes else []
         if suites:
             parts.append(("suite " if len(suites) == 1 else "suites ") + ", ".join(suites))

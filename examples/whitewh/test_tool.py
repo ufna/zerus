@@ -64,7 +64,7 @@ class Protocol(unittest.TestCase):
         self.assertTrue(all(0 < len(a["description"]) <= 240 for a in actions))
         request = dict(version=1, registry=str(HERE), generation="a"*32, provider="whitewh.teams",
                        digest="1"*64, operation="build", expect=None)
-        form = dict(repo=str(HERE), head="", recipe=str(ENTRY), recheck=False)
+        form = dict(repo=str(HERE), head="", base="", recipe=str(ENTRY), recheck=False)
         self.assertEqual(tool._arguments(dict(request, values=form)).recipe, ENTRY)
         for change in (dict(repo="relative"), dict(head="\u202e"), dict(head="a"*241), dict(recheck=0),
                        dict(recipe=None), dict(attempt="1"), dict(recipe=str(HERE))):
@@ -194,12 +194,110 @@ class Companion(unittest.TestCase):
         self.assertEqual("unapplied" in result, unapplied)
         return dict(request, expect=result["scopeSha256"]), {r["label"]: r["value"] for r in result["review"]}
 
-    def build(self, *, recheck=False):
+    def build(self, *, recheck=False, base=""):
         f = self.fixture
-        return self.request("build", repo=str(f.repo), head="", recipe=str(f.fixture.recipe), recheck=recheck)
+        return self.request("build", repo=str(f.repo), head="", base=base, recipe=str(f.fixture.recipe), recheck=recheck)
 
     def attempt(self, action, stage, attempt="1"):
         return self.request(action, stage=stage, task="1", attempt=attempt)
+
+    def ordinary_build(self, f):
+        f.click("add", "Verify the committed change")
+        f.click("open", "1")
+        f.click("pipeline", "release")
+        f.click("home")
+        f.tool("attach", approve=True)
+        f.click("approve")
+        f.run_until("build")
+
+    @unittest.skipUnless(sys.platform == "linux", "Affected suites on Linux")
+    def test_select_affected_suites_for_one_build_and_record_the_scope(self):
+        with self.team() as f:
+            self.ordinary_build(f)
+            job = f.fixture
+            # The first suite would fail if run. Keep the original suite numbers.
+            job.spec["suites"].reverse()
+            job.spec["suites"][0]["stdoutSha256"] = "0"*64
+            job.save()
+            request = self.build(base=job.base)
+            apply, rows = self.review(request)
+            self.assertIn("Affected suites only", rows["Build"])
+            self.assertEqual((rows["Base commit"], rows["Commit"]), (job.base, job.head))
+            self.assertEqual((rows["Changed paths"], rows["Skipped suites"]), ("1", "smoke"))
+            self.assertNotIn("Suite 1", rows)
+            self.assertTrue(rows["Suite 2"].startswith("unit /"))
+            terminal = installed.console.installed(["build", *f.inputs, "--repo", str(f.repo), "--head", job.head,
+                                                     "--recipe", str(job.recipe), "--base", job.base])
+            self.assertEqual(terminal["scope"]["actionSha256"], rows["Action SHA-256"])
+            self.check(dict(apply, expect=terminal["scopeSha256"]), "refused")
+            self.assertEqual(terminal["scope"]["selected"], ["unit"])
+            self.assertTrue(terminal["scope"]["fresh"])
+            self.check(dict(apply, values=self.build()["values"]), "refused")
+            self.assertEqual(f.status("build")["status"], "missing")
+            result = self.check(apply, "done")
+            self.assertIn("affected suites only", result["message"])
+            self.assertIn("pass", result["message"])
+            self.check(apply, "refused")
+            f.run_until(None)
+            self.assertIn(job.base, self.check(self.attempt("status", "build"), "done")["message"])
+            self.assertEqual(f.status("build")["scope"]["selected"], ["unit"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Affected suites on Linux")
+    def test_bad_base_unmapped_change_and_recheck_spend_no_attempt(self):
+        with self.team() as f:
+            self.ordinary_build(f)
+            job = f.fixture
+            for commit in (job.base[:8], "HEAD", "0"*len(job.head)):
+                self.assertIn("ancestor", self.check(self.build(base=commit), "refused")["message"])
+            self.assertIn("nonempty", self.check(self.build(base=job.head), "refused")["message"])
+            self.assertIn("Quarantine", self.check(self.build(base=job.base, recheck=True), "refused")["message"])
+            job.spec["suites"][0]["paths"] = ["other.c"]
+            job.save()
+            self.assertIn("no suite", self.check(self.build(base=job.base), "refused")["message"])
+            self.assertEqual(f.status("build")["status"], "missing")
+            apply, rows = self.review(self.build())
+            self.assertIn("Full, fresh", rows["Build"])
+            self.assertIn("pass", self.check(apply, "done")["message"])
+
+    def test_affected_build_never_replaces_publication_proof(self):
+        with self.team() as f:
+            f.publish()
+            result = self.check(self.build(base=f.fixture.base), "refused")
+            self.assertIn("full Build" if sys.platform == "linux" else "Linux Build", result["message"])
+            self.assertEqual(f.status("build")["status"], "missing")
+
+    @unittest.skipUnless(sys.platform == "linux", "Affected suites on Linux")
+    def test_selected_tool_advice_is_withdrawn_when_head_moves(self):
+        with self.team() as f:
+            self.ordinary_build(f)
+            job = f.fixture
+            raw = json.dumps(self.build(base=job.base)).encode()
+            binary = runner.sandbox._binary
+
+            def missing(path):
+                if path.name == "cc":
+                    runner.git(f.repo, "checkout", "--detach", job.base)
+                    raise FileNotFoundError
+                return binary(path)
+
+            with patch.object(runner.sandbox, "_binary", side_effect=missing):
+                self.assertEqual(tool.response(raw), dict(status="refused", message=tool.MESSAGES["changed_head"]))
+            self.assertEqual(f.status("build")["status"], "missing")
+
+    @unittest.skipUnless(sys.platform == "linux", "Affected suites on Linux")
+    def test_interrupted_selected_measurement_refuses_both_terminal_and_desktop_review(self):
+        with self.team() as f:
+            self.ordinary_build(f)
+            job = f.fixture
+            args = ["build", *f.inputs, "--repo", str(f.repo), "--head", job.head,
+                    "--recipe", str(job.recipe), "--base", job.base]
+            review = installed.console.installed(args)
+            with patch.object(runner, "_measure", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+                installed.console.installed([*args, "--expect", review["scopeSha256"]])
+            with self.assertRaisesRegex(control.Refused, "^already_reserved$"):
+                installed.console.installed(args)
+            self.assertIn("already", self.check(self.build(base=job.base), "refused")["message"])
+            self.assertEqual(f.status("build")["status"], "unconfirmed")
 
     def test_review_has_no_writes_and_binds_the_exact_active_installation(self):
         with self.team() as f:

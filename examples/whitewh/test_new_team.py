@@ -39,6 +39,38 @@ def previous(program, revision):
         begin = stock.index(start)
         stock = stock[:begin] + original + stock[stock.index(stop, begin):]
 
+    # Undo the availability and deferral fixes for the first inbox release.
+    restore(b'            # Availability gates dispatch.', b'                task.pop("swap_test")',
+            b'            if "swap_test" in task and not self.test_exchange(task):\n')
+    stock = (stock.replace(b', *, check_availability=True', b'')
+             .replace(b', check_availability=True', b'')
+             .replace(b'if check_availability and slot in', b'if slot in')
+             .replace(b'all(not self.issue(t, check_availability=check_availability) for t in (task, moved))',
+                      b'not self.issue(task) and not self.issue(moved)')
+             .replace(b'and (reason := addition_issue(p, item))', b'and not current_addition(p, item)')
+             .replace(b'if addition_issue(p, item):', b'if not current_addition(p, item):'))
+    restore(b'                item.update(state="deferred", reason=reason)', b'            if item["kind"] == "priority"',
+            b'                item.update(state="deferred", reason="Standard phase finished or the proposed addition changed.")\n'
+            b'                return\n')
+    restore(b'def addition_issue(p, item):', b'def proposed_change', b'''def current_addition(p, item):
+    task = item["task"]
+    phase = task["phase"]
+    try:
+        if p.prepare(item["input"], phase_number=phase) != task:
+            return False
+    except Invalid:
+        return False
+    if item["released"]:
+        stream = p.intake() and phase == latest_plan(p.meta)
+        if not (stream or p.standard_addition(phase)) or p.intake_issue(task):
+            return False
+    return item["scope"] == proposal_scope(p, task)
+
+
+''')
+    if revision == "0ab2d00e3":
+        return earlier_program(program, stock, revision)
+
     # Undo the Lead inbox, routing and timing additions in reverse order.
     # This fixture is test-only. Verify the entire template against the release
     # hash, even in an exported kit without a Git checkout.

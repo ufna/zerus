@@ -111,6 +111,11 @@ exchange requires a delivered job on 2 and a bound slot 3 with no pending
 work. The scheduler records both roles with the first Work reservation.
 Test waits for slot 2 even if another member is idle. Pinning a route
 clears the choice. Only use this when both workers have equivalent access.
+If a member's session changes, the exchange stays pending while that
+slot is unavailable. Inspect the original session before resuming the
+slot. Only new assignments can use it. The refused attempt stays held.
+Changing the roles or routing during the outage can still retire the
+exchange.
 
 For a submitted assignment whose worker cannot report, you can
 [close the original reply and choose a successor](recovery.md).

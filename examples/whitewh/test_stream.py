@@ -698,6 +698,30 @@ class Stream(unittest.TestCase):
         self.click("preview")
         self.assertNotIn("swap-test", self.offers())
 
+    def test_checked_member_can_resume_the_reviewed_exchange_without_retrying_refused_work(self):
+        self.exchange()
+        self.click("task")
+        self.click("home")
+        # The tester must first have returned a valid result on this binding.
+        self.click("add", "Another job for the tester")
+        self.team.use(4, "none")
+        self.owner.reject["work-4-1"] = "stale"
+        self.click("approve")
+        self.team.until(lambda _: self.task(4)["state"] == "held")
+        self.assertEqual(self.task(3)["swap_test"], [2, 3])
+        for _ in range(3):
+            self.team.step()
+        self.assertNotIn("work-3-1", self.owner.requests)
+        self.click("designer")
+        self.click("members")
+        self.click("resume-slot", "3")
+        self.team.until(lambda _: "work-3-1" in self.owner.requests)
+        self.assertEqual(self.owner.requests["work-3-1"]["session"], self.owner.handles[2])
+        self.assertEqual(self.task(3)["routes"], [0, 2, 0])
+        self.assertNotIn("swap_test", self.task(3))
+        self.assertEqual(self.task(4)["state"], "held")
+        self.assertNotIn("work-4-2", self.owner.requests)
+
     def test_assigned_checked_single_session_and_locked_jobs_stay_put(self):
         self.warm()
         self.click("open", "1")

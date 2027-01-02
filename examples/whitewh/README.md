@@ -75,7 +75,7 @@ provides a separate offline graph editor and a session provider in the kit.
 | Give one worker several independent branches | [Approve per-task switching](branches.md) |
 | Have every check inspect the same commit | [Pin a Git range for review](branches.md#pin-the-commit-for-review) |
 | Alert the Lead once when a member reaches a time budget | [Choose manual or automatic notification](budget.md) |
-| Run a real build and selected or full suites | [Review a recipe and its inputs](runner.md) |
+| Run a real build and selected or full suites | [Choose suites in the installed team](console.md#run-affected-suites-on-linux) or [review a source recipe](runner.md) |
 | Prepare a working folder for each member | [Review a batch of linked checkouts](checkouts.md) |
 | Measure a full build on a Linux or macOS worker | [Choose an available worker](link.md#select-an-available-worker) or [hand off an approved snapshot](offload.md) |
 | Check a build computer without running the project | [Review missing tools](tools.md) |

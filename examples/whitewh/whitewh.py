@@ -420,7 +420,8 @@ class Project:
         for task in self.tasks.values():
             if "predecessors" in task and self.draft(task) and not handoff_valid(self, task):
                 task["predecessors"] = dict(slot=task["predecessors"]["slot"], scope=None)
-            if "swap_test" in task and not self.test_exchange(task):
+            # Availability gates dispatch. It does not change the reviewed pair.
+            if "swap_test" in task and not self.test_exchange(task, check_availability=False):
                 task.pop("swap_test")
         last = self.phase(latest_plan(self.meta))
         if "auto" in last and not self.automatic():
@@ -734,7 +735,7 @@ class Project:
         other.pop("standby", None)
         return not self.issue(other) and all(executor(task, k) == executor(other, k) for k in self.stages(task)[1:])
 
-    def issue(self, task):
+    def issue(self, task, *, check_availability=True):
         if task["owner"] not in SLOTS:
             return "Choose an approved author slot"
         if "predecessors" in task and not handoff_valid(self, task):
@@ -768,7 +769,7 @@ class Project:
                 name = task["stage_roles"][CHECKS.index(kind)]
                 if name and slot not in self.pool(name):
                     return f"Choose a {kind} slot from the {name} role"
-            if slot in self.meta["unavailable"]:
+            if check_availability and slot in self.meta["unavailable"]:
                 return f"Slot {slot} unavailable"
         return ""
 
@@ -905,7 +906,7 @@ class Project:
         if not gate and 1 not in busy and budget_ready(self, letter):
             return None, "consult", 1
 
-    def test_exchange(self, task, *, preview=False):
+    def test_exchange(self, task, *, preview=False, check_availability=True):
         """Exchange just the two reviewed slots. Never select a third tester."""
         owner = task["owner"]
         if (not unstarted(task) or task["pipeline"] != "code" or owner not in WORKERS
@@ -919,7 +920,7 @@ class Project:
                 or not preview and task.get("swap_test") != [owner, tester]):
             return
         moved = dict(task, owner=tester, routes=[0, owner, 0])
-        if not self.issue(task) and not self.issue(moved):
+        if all(not self.issue(t, check_availability=check_availability) for t in (task, moved)):
             return moved
 
     def alternatives(self, t, manual=False):
@@ -1507,10 +1508,10 @@ def reserve(p, task, kind, slot):
             ordinal = item["id"]
             if (item["kind"] == "add" and item["released"]
                     and not p.phase(item["task"]["phase"]).get("free")
-                    and not current_addition(p, item)):
+                    and (reason := addition_issue(p, item))):
                 # Another receipt can finish this phase before the Lead
                 # starts, or between start and send. Spend no further work.
-                item.update(state="deferred", reason="Standard phase finished or the proposed addition changed.")
+                item.update(state="deferred", reason=reason)
                 return
             if item["kind"] == "priority" and not current_order(p, item):
                 item.update(state="deferred", reason="Lead scheduling changed before delivery.")
@@ -2825,19 +2826,22 @@ def answer_letter(item, result):
     item.update(choice=choice, state=state, answered=now())
 
 
-def current_addition(p, item):
+def addition_issue(p, item):
     task = item["task"]
     phase = task["phase"]
+    changed = "The proposed addition changed."
     try:
         if p.prepare(item["input"], phase_number=phase) != task:
-            return False
+            return changed
     except Invalid:
-        return False
+        return changed
     if item["released"]:
         stream = p.intake() and phase == latest_plan(p.meta)
-        if not (stream or p.standard_addition(phase)) or p.intake_issue(task):
-            return False
-    return item["scope"] == proposal_scope(p, task)
+        if not (stream or p.standard_addition(phase)):
+            return "Standard phase finished." if not p.phase(phase).get("free") else changed
+        if reason := p.intake_issue(task):
+            return reason
+    return "" if item["scope"] == proposal_scope(p, task) else changed
 
 
 def proposed_change(p, item):
@@ -2848,7 +2852,7 @@ def proposed_change(p, item):
     m, number, kind = p.meta, task["n"], item["kind"]
     candidate = task.copy()
     if kind == "add":
-        if not current_addition(p, item):
+        if addition_issue(p, item):
             return
         if item["choice"] == "Urgent":
             candidate["urgent"] = True
