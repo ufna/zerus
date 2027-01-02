@@ -105,6 +105,10 @@ observations in an uninterrupted series. Supported states are `working`,
 
 The operator samples up to four eligible sends after its ordinary pump
 work. For each it requests `inspect SESSION --summary --work-count`.
+On a verified live run, `busy` with phase `input` or `approval` means
+`needs_attention`. This includes decisions that can only be made in
+Terminal. A provider receives no question text or answer capability.
+Other busy phases remain `working`.
 Only an idle terminal needs an OS sample, and only the count is projected.
 If an older owner refuses the option, the operator can still read its
 ordinary summary within the same deadline. It never requests process

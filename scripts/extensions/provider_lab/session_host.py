@@ -1386,6 +1386,10 @@ class Host(_OwnerCLI):
             return "exited"
         if snap.get("runtime_state") != "live" or snap.get("process_state") != "running":
             return "unreadable"
+        # A native chooser keeps the turn busy. Its phase is the only
+        # evidence of the wait in the content-free inspection.
+        if snap.get("activity") == "busy" and snap.get("phase") in ("input", "approval"):
+            return "needs_attention"
         if snap.get("activity") == "idle":
             # A native turn can end while owned jobs are still running.
             # Older and compact inspections may have no process sample.
