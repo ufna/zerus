@@ -163,6 +163,7 @@ const REVIEWED_VERSIONS: &[&str] = &[
     "0.3.0-rc.2",
     "0.3.0-rc.3",
     "0.3.0-rc.4",
+    "0.4.0-rc.2",
 ];
 #[cfg(any(unix, windows))]
 fn reviewed_harness_version(version: &str) -> bool {
@@ -3874,6 +3875,9 @@ mod compatibility_tests {
         assert!(reviewed_harness_version("0.3.0-rc.3"));
         assert!(reviewed_harness_version("0.3.0-rc.4"));
         assert!(!reviewed_harness_version("0.3.0-rc.5"));
+        assert!(reviewed_harness_version("0.4.0-rc.2"));
+        assert!(!reviewed_harness_version("0.4.0-rc.1"));
+        assert!(!reviewed_harness_version("0.4.0-rc.3"));
         for unknown in ["0.2.1-rc.1", "0.2.1-rc.3", "0.2.1-rc.4", "0.2.1-rc.6",
             "0.2.1-rc.50", "0.2.1", "0.2.2", "0.2.2-rc.2", "0.3.0", "0.2.1-rc.5+unreviewed", "0.2.1-rc.5\nother"] {
             assert!(!reviewed_harness_version(unknown), "{unknown}");

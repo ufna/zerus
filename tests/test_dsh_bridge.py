@@ -18,7 +18,7 @@ class ModelSelection(unittest.TestCase):
     def run_js(self, body):
         script = """
 import assert from 'node:assert/strict';
-const { modelSelectionAdapter: adapt, readModelCatalog, completedForkCut, matchesForkCut,
+const { modelSelectionAdapter: adapt, readModelCatalog, readSessionPage, completedForkCut, matchesForkCut,
         scheduleSession, manageSchedule, blockingQuestion, requireTopLevelAgent } = await import(process.argv[2]);
 const route = { provider: 'fixture', model: 'selected', reasoningEffort: 'off' };
 const control = () => ({
@@ -31,6 +31,32 @@ const control = () => ({
         result = subprocess.run(['node', '--input-type=module', '-', BRIDGE.as_uri()],
                                 input=script, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_history_reads_one_exact_page_and_propagates_errors(self):
+        self.run_js("""
+const address = { kind: 'session', sessionId: 'private' };
+const signal = new AbortController().signal;
+for (const method of ['page', 'events']) {
+  for (const cursor of [-1, 0, 47]) {
+    const page = { cursor, records: [], hasMore: false };
+    let reads = 0;
+    const api = { async [method](request, cancellation) {
+      assert.equal(this, api);
+      assert.equal(cancellation, signal);
+      assert.deepEqual(request, { address, throughSeq: cursor, maxMessages: 150 });
+      reads++;
+      return page;
+    } };
+    assert.equal(await readSessionPage(api, address, cursor, signal), page);
+    assert.equal(reads, 1);
+  }
+}
+let retries = 0;
+const failure = new Error('native refusal');
+const both = { async page() { throw failure; }, async events() { retries++; } };
+await assert.rejects(readSessionPage(both, address, 1, signal), error => error === failure);
+assert.equal(retries, 0);
+""")
 
     def test_catalog_uses_the_host_controller_without_changing_defaults_or_retrying_errors(self):
         self.run_js("""

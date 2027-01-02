@@ -29,8 +29,8 @@ import helper_custody
 
 REPO = Path(__file__).resolve().parents[1]
 DSH = shutil.which('dsh')
-DEADLINE_QUESTIONS = ('0.3.0-rc.3', '0.3.0-rc.4')
-REVIEWED_03 = ('0.3.0-rc.1', '0.3.0-rc.2', *DEADLINE_QUESTIONS)
+DEADLINE_QUESTIONS = ('0.3.0-rc.3', '0.3.0-rc.4', '0.4.0-rc.2')
+REVIEWED_SINCE_03 = ('0.3.0-rc.1', '0.3.0-rc.2', *DEADLINE_QUESTIONS)
 HGS = Path(os.environ.get('HGS_TEST_BIN', REPO / 'target/debug/hgs'))
 _fixture_spec = importlib.util.spec_from_file_location('ci_dsh_fixture', REPO / 'scripts/ci/dsh_fixture.py')
 fixture = importlib.util.module_from_spec(_fixture_spec)
@@ -846,9 +846,9 @@ class NativeHarness(unittest.TestCase):
             before=self.wait(lambda: r if (self.root/'holds'/(hold+'.waiting')).exists()
                              and (r:=child_row()) and r.get('agentAvailable') and r.get('running') else None)
             child=before['sessionId']
-            # In 0.3 the inherited route is projected before the first step.
+            # Since 0.3 the inherited route is projected before the first step.
             selection=before['projections']['values'].get('modelSelection',{})
-            self.assertEqual(selection.get('next'), chosen if self.harness_version in REVIEWED_03 else None)
+            self.assertEqual(selection.get('next'), chosen if self.harness_version in REVIEWED_SINCE_03 else None)
             with self.assertRaisesRegex(RuntimeError,'^Use the parent to manage a subagent$'):
                 self.rpc('send',{'sessionId':child,'requestId':str(uuid.uuid4()),'mode':'steer',
                                  'content':[{'type':'text','text':'Direct child send'}]})
@@ -2264,7 +2264,7 @@ class NativeInputWitness(unittest.TestCase):
         self.assertEqual([e['reason'] for e in ends], ['error'] * errors, facts)
         self.assertEqual(self.delivered(facts), [], facts)
         self.assertTrue(facts['durable'], facts)
-        returned = self.harness_version in REVIEWED_03
+        returned = self.harness_version in REVIEWED_SINCE_03
         self.assertIs(facts['pending'], returned, facts)
         reinserts = [e for e in facts['events'] if e['type'] == 'agent/inbox/spliced'
                      and e['seq'] > facts['spliceSeq']
