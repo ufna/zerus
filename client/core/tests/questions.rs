@@ -811,10 +811,7 @@ fn shared_codex_shows_the_queue_destination_and_explains_older_hosts() {
     assert_eq!(ready.submit.label.english(), "Submit answer");
     assert_eq!(ready.progress.as_ref().unwrap().english(), "Draft");
     assert!(ready.pending.is_none());
-    assert!(ready
-        .status
-        .english()
-        .contains("this conversation’s queue"));
+    assert!(ready.status.english().contains("this conversation’s queue"));
     raw["answer_transport"] = json!("codex_tui");
     let direct = card(&question(raw.clone()), &draft, &ctx());
     assert_eq!(direct.submit.label.english(), "Submit answer");
