@@ -94,8 +94,18 @@ four keys on the first line.
 # zerus-provider: {"api":"provider.session/1","id":"example.workroom","name":"Workroom","targets":"3"}
 ```
 
+The desktop defaults to 128 session acquisitions and messages combined.
+Set `"operationLimit":"300"` in the same header to request a different
+total at installation. Use a decimal string from `"1"` to `"10000"`
+without leading zeros, signs or spaces. For example, four starts and
+four messages for each of 64 items require 260 operations before corrections.
+The native confirmation shows the requested total. Only approval enables
+the program. The limit covers all computers together. A restart or
+deadline extension never replenishes it. To change it, review a new
+installation. Omit the field for compatibility with older desktops.
+
 By default a single instruction fits 256 UTF-8 bytes. For a longer
-brief, add the optional fifth field `"maxTextBytes":"1024"` to the same
+brief, add the optional field `"maxTextBytes":"1024"` to the same
 object. Use that exact string. The larger limit applies to this reviewed
 program only. Older desktop managers reject the additional field. End
 access on a compatible desktop before downgrading. See the [operator
@@ -160,8 +170,8 @@ prefixes `studio`, `zerus` and `review` are reserved.
    Confirm only if you trust the module to issue
    instructions to agents running with your account and OS permissions.
    The folder sets the working directory. Agents can access other files.
-3. Keep Zerus running. One approval covers up to 128 starts and messages
-   combined. Initial access lasts 24 hours. Use [Extend access…](provider-sessions.md#extend-a-running-session-provider)
+3. Keep Zerus running. One approval covers the reviewed total of starts
+   and messages. Initial access lasts 24 hours. Use [Extend access…](provider-sessions.md#extend-a-running-session-provider)
    before expiry to keep working with the remaining budget. The program,
    existing sessions and result tickets stay in place. An enabled module
    can start work immediately.

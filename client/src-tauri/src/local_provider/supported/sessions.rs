@@ -10,6 +10,23 @@ mod targets;
 
 const MAX_TARGETS: usize = 16;
 const RESULT_TEXT_BYTES: u64 = 384;
+const DEFAULT_OPERATION_LIMIT: u64 = 128;
+
+// Use the pinned inventory for both the dialog and the operator's acknowledgement.
+// The management channel carries numbers as strings. Keep legacy requests exact.
+fn acknowledge_operations(request: &mut Value, session: &Value) -> Result<u64> {
+    let Some(value) = session.get("operationLimit") else {
+        return Ok(DEFAULT_OPERATION_LIMIT);
+    };
+    let limit = value
+        .as_u64()
+        .filter(|n| (1..=10_000).contains(n))
+        .ok_or("invalid")?;
+    if limit != DEFAULT_OPERATION_LIMIT {
+        request["operationLimit"] = json!(limit.to_string());
+    }
+    Ok(limit)
+}
 
 // Only the inventory for the pinned program can request this disclosure.
 // The renderer supplies neither the limit nor its acknowledgement.
@@ -136,13 +153,14 @@ fn renewal(request: &mut Value, session: &Value, now: i64) -> Result<Vec<String>
     let slots = renewal_slots(session)?;
     let current = render(&text!("Current deadline %1", deadline(previous)?));
     let proposed = render(&text!("Proposed deadline %1", deadline(expires)?));
-    let scope = render(&text!("Only the deadline changes. The same sessions, computers and permissions stay in place. The original limit of 128 launches and messages does not reset."));
+    let notice = result_notice(session)?;
+    let limit = acknowledge_operations(request, session)?;
+    let scope = render(&text!("Only the deadline changes. The same sessions, computers and permissions stay in place. The combined limit of %1 for launches and messages does not reset.", limit.to_string()));
     let risk = render(&text!("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders."));
     let servers = render(&text!(
         "If you selected a model server, prompts and project data can still go to that server."
     ));
     let partial = render(&text!("If the extension is interrupted, new work pauses. Some computers may already allow access until the new deadline. Finish the extension or disable access."));
-    let notice = result_notice(session)?;
     let context = with_notice(
         format!("{current}\n{proposed}\n\n{scope}\n\n{risk}\n{servers}\n\n{partial}"),
         notice.as_deref(),
@@ -198,6 +216,20 @@ fn folder(path: PathBuf) -> Result<(Value, fs::File)> {
     ))
 }
 
+fn operation_notice(limit: u64) -> String {
+    render(&text!("The combined limit for launches and messages is %1 over 24 hours. Disable the extension to stop new work. Existing sessions stay open.", limit.to_string()))
+}
+
+fn local_review(count: u64, folder: &str, limit: u64, notice: Option<&str>) -> String {
+    let line = render(&text!("New local Codex sessions"));
+    let risk = render(&text!("This Python extension can start agents and send them instructions without asking again. Agents use your current defaults and normal account permissions. They can act outside this folder."));
+    let limit = operation_notice(limit);
+    with_notice(
+        format!("{line} — {count}\n{folder}\n\n{risk}\n\n{limit}"),
+        notice,
+    )
+}
+
 pub(super) fn review(
     app: &AppHandle,
     mut request: Value,
@@ -238,6 +270,7 @@ pub(super) fn review(
         if session["phase"] != "ready" {
             return Err("stale");
         }
+        let limit = acknowledge_operations(&mut request, session)?;
         let count = session["targets"]
             .as_u64()
             .filter(|n| (1..=MAX_TARGETS as u64).contains(n))
@@ -298,17 +331,12 @@ pub(super) fn review(
             if !targets::pick_individual(plan, pick, &mut held)? {
                 return Ok(None);
             }
-            targets::confirmed_scope(plan, local.as_ref(), notice.as_deref())?
+            targets::confirmed_scope(plan, local.as_ref(), limit, notice.as_deref())?
         } else {
             let scope = local.ok_or("invalid")?;
-            let line = render(&text!("New local Codex sessions"));
-            let risk = render(&text!("This Python extension can start agents and send them instructions without asking again. Agents use your current defaults and normal account permissions. They can act outside this folder."));
-            let limit = render(&text!("Access ends after 24 hours or 128 operations, including launches. End access in Extensions to stop new work. Existing agents keep running."));
-            let message = format!(
-                "{line} — {count}\n{}\n\n{risk}\n\n{limit}",
-                scope["folder"].as_str().ok_or("invalid")?
-            );
-            (scope, vec![with_notice(message, notice.as_deref())])
+            let folder = scope["folder"].as_str().ok_or("invalid")?;
+            let page = local_review(count, folder, limit, notice.as_deref());
+            (scope, vec![page])
         };
         request["scope"] = scope;
         (
@@ -460,6 +488,68 @@ fn renewal_refuses_inactive_invalid_and_nonextending_approvals() {
     let pages = renewal(&mut json!({}), &session, now).unwrap();
     assert_eq!(pages.len(), 16);
     assert!(pages[15].contains(slots[15]["name"].as_str().unwrap()));
+}
+
+#[test]
+fn operation_limits_match_the_inventory_on_enable_and_renewal() {
+    let now = 1_800_000_000;
+    for (limit, value) in [
+        (128, None),
+        (128, Some(128)),
+        (1, Some(1)),
+        (512, Some(512)),
+        (10_000, Some(10_000)),
+    ] {
+        let mut session = json!({"phase":"active","targets":3,"expires":now+30});
+        if let Some(value) = value {
+            session["operationLimit"] = json!(value);
+        }
+        let mut enable = json!({"op":"enable"});
+        let approved = acknowledge_operations(&mut enable, &session).unwrap();
+        assert_eq!(approved, limit);
+        let local = local_review(3, "/example", approved, None);
+        let mut renew = json!({"op":"renew"});
+        let pages = renewal(&mut renew, &session, now).unwrap();
+        for request in [&enable, &renew] {
+            let expected = (limit != 128).then(|| json!(limit.to_string()));
+            assert_eq!(request.get("operationLimit"), expected.as_ref());
+        }
+        for text in pages.iter().chain([&local]) {
+            assert!(text.contains(&limit.to_string()) && !text.contains("%1"));
+            assert_eq!(text.contains("128"), limit == 128);
+        }
+        session["phase"] = json!("renewing");
+        session["renewUntil"] = json!(now + 86400);
+        let mut retry = json!({"op":"renew"});
+        assert_eq!(renewal(&mut retry, &session, now + 1).unwrap(), pages);
+        assert_eq!(retry, renew);
+    }
+}
+
+#[test]
+fn malformed_inventory_limits_cannot_authorize_access() {
+    for bad in [
+        json!(null),
+        json!(false),
+        json!("512"),
+        json!(0),
+        json!(-1),
+        json!(128.0),
+        json!(10_001),
+        json!([]),
+        json!({}),
+    ] {
+        let session = json!({"phase":"active","targets":1,"expires":600,"operationLimit":bad});
+        let mut enable = json!({"op":"enable"});
+        assert_eq!(
+            acknowledge_operations(&mut enable, &session),
+            Err("invalid")
+        );
+        assert_eq!(enable, json!({"op":"enable"}));
+        let mut renew = json!({"op":"renew"});
+        assert_eq!(renewal(&mut renew, &session, 300), Err("invalid"));
+        assert_eq!(renew, json!({"op":"renew"}));
+    }
 }
 
 #[test]

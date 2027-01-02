@@ -50,8 +50,8 @@ verified, inspect the operator journal before continuing.
 Renewing desktop access keeps the batch, its saved evidence and the
 original four-attempt limit. Check **Approval expires** and review a
 pending confirmation or lookup again. Use **Recover confirmation** for
-an interrupted request even if you have since renewed access. The desktop
-limit of 128 session acquisitions and sends covers the entire installation,
+an interrupted request even if you have since renewed access. Foundry uses
+the default of 128 session acquisitions and sends for the entire installation,
 including operations already spent. If you need a compatible kit, connect
 and verify the new version on the same installed batch.
 

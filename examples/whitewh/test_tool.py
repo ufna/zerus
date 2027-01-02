@@ -144,17 +144,53 @@ class Companion(unittest.TestCase):
             request = json.loads(data)
             self.assertEqual(request["grant"], f.case.grant)
             self.assertEqual(request["approval"]["expires"], previous)
+            self.assertEqual(request["approval"]["limit"], f.row["session"].get("operationLimit", 128))
             return dict(status="eligible" if request.get("check") else "renewed", grant=request["grant"],
                         request=request["request"], expires=deadline)
 
         with patch.object(time, "time", return_value=previous - 43200), \
                 patch.object(manager.Host, "_call", side_effect=owner):
+            limits = {k: str(f.row["session"][k]) for k in ("operationLimit",) if k in f.row["session"]}
             renewed, = f.dispatch("renew", id=f.name, generation=f.row["generation"], digest=f.row["digest"],
-                                  previous=str(previous), expires=str(deadline))["providers"]
+                                  previous=str(previous), expires=str(deadline), **limits)["providers"]
         self.assertEqual(renewed["generation"], f.row["generation"])
         self.assertEqual(renewed["session"]["expires"], deadline)
         f.row = renewed
         return deadline
+
+    def test_named_team_keeps_the_reviewed_limit_after_renewal_and_runs_past_128(self):
+        tasks = [test_new_team.task(f"Review document {n}", owner=2 + n % 2) for n in range(64)]
+        plan = dict(test_new_team.plan(), members=["Lead", "Writer", "Editor", "Reviewer"],
+                    phases=[dict(name="Documents", barrier=True, tasks=tasks)])
+        # 64 Work and Review pairs, plus three session acquisitions.
+        with self.team("docs", configure.render(4, plan=plan, operations=131)) as f:
+            self.assertEqual(f.row["session"]["operationLimit"], 131)
+            f.click("approve")
+            for _ in range(8):
+                f.tick()
+
+            def balance():
+                with installed.manager.local_tool(f.registry, f.name, f.row["digest"]) as host:
+                    self.assertEqual(host.control(limit=1)[0]["budget"], 131)
+                    return host.db.execute("SELECT budget FROM installation").fetchone()[0]
+
+            remaining = balance()
+            self.assertTrue(0 < remaining < 131)
+            self.renew()
+            self.assertEqual(balance(), remaining)
+            for _ in range(150):
+                if f.tick()["idle"]:
+                    break
+            else:
+                self.fail("The team did not finish its exact one-pass budget")
+            self.assertEqual(balance(), 0)
+            self.assertEqual(len(f.case.messages), 128)
+            with installed.manager.local_tool(f.registry, f.name, f.row["digest"]) as host:
+                with installed.console_gate.attention.snapshot(host.state_dir / "checkpoint") as db:
+                    team = configure.checkpoint_team(db, f.program.encode())
+                    self.assertEqual((team["operation_limit"], team["effects"]), (131, 131))
+                    rows = db.execute("SELECT data FROM task LIMIT 64")
+                    self.assertEqual([json.loads(r[0])["state"] for r in rows], ["accepted"] * 64)
 
     def check(self, request, status):
         reply = invoke(request)

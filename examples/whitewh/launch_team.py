@@ -83,7 +83,7 @@ def _paths(parent, folder, cli, program):
     return code
 
 
-def _plan(source, findings, *, private=False, operations=configure.DEFAULT_OPERATIONS):
+def _plan(source, findings, *, private=False, operations=configure.DEFAULT_OPERATIONS, prior_sha256=None):
     """Only parse JSON and render the trusted kit. A downloaded plan is never a module."""
     require(type(findings) is bool, "invalid_settings")
     try:
@@ -92,7 +92,7 @@ def _plan(source, findings, *, private=False, operations=configure.DEFAULT_OPERA
     except (OSError, Refused, ValueError):
         raise Refused("unreadable_plan") from None
     try:
-        draft, code = configure.plan_bytes(raw, findings=findings, operations=operations)
+        draft, code = configure.plan_bytes(raw, findings=findings, operations=operations, prior_sha256=prior_sha256)
     except (ValueError, RecursionError) as error:
         field = re.fullmatch(r"Invalid team plan field ([a-z0-9 .+]{1,32})", str(error))
         if field:
@@ -109,8 +109,9 @@ def preview_plan(source: Path, *, findings=False) -> dict:
     return _plan(source, findings)[0]
 
 
-def _empty_program(findings, operations):
-    return configure.render(configure.whitewh.TARGET_COUNT, findings=findings, operations=operations)
+def _empty_program(findings, operations, *, prior_sha256=None):
+    return configure.render(configure.whitewh.TARGET_COUNT, findings=findings, operations=operations,
+                            prior_sha256=prior_sha256)
 
 
 def _owner(cli, count, text_bytes):
@@ -309,15 +310,16 @@ def _check_setup(parent, result):
         data = control.read(parent / "config.json", control.LIMIT)
         plan_sha = None
         operations = max(control.DEFAULT_OPERATIONS, scope["review"]["limit"])
+        pin = scope["review"]["sha256"]
         findings = bool(scope.get("resultTextBytes"))
         if generated and os.path.lexists(parent / "plan.json"):
-            draft, _, _ = _plan(parent / "plan.json", findings, private=True, operations=operations)
-            require(not draft["overBudget"] and draft["sha256"] == scope["review"]["sha256"], "different_proposal")
+            draft, _, _ = _plan(parent / "plan.json", findings, private=True, operations=operations, prior_sha256=pin)
+            require(not draft["overBudget"] and draft["sha256"] == pin, "different_proposal")
             plan_sha = draft["fileSha256"]
             # Keep task text local. Only the original program digest goes into the owner's approval.
             result["draft"] = draft
         elif generated:
-            require(scope["review"]["sha256"] == control.digest(_empty_program(findings, operations)),
+            require(pin == control.digest(_empty_program(findings, operations, prior_sha256=pin)),
                     "different_proposal")
         require(control.read(settings, 512) == _settings(data, result, plan_sha), "different_proposal")
         if not generated:

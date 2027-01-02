@@ -155,6 +155,58 @@ class Renewal(unittest.TestCase):
             self.extend()
         self.assertEqual(len(self.attempts), 3)
 
+    def test_custom_budget_survives_renewal_and_fences_old_history_past_128(self):
+        ended, = self.change(self.row, "disable")
+        self.change(ended, "remove")
+        self.expected_limit = 132
+        source = fixtures.WORKROOM.read_text().replace('"targets"', '"operationLimit":"132","targets"', 1)
+        ready, = self.request("add", source=source)["providers"]
+        self.row = self.configure(ready, self.plan, operationLimit="132")
+        self.now += 3600
+        self.end = self.now + 86400
+        with self.open() as host:
+            port = host.connect(host.generation)
+            targets = port({"op": "targets"})["targets"]
+            for n, target in enumerate(targets):
+                self.assertEqual(port(dict(op="start", id=str(n), target=target)), {"status": "unknown"})
+            with host.db:
+                host.db.execute("UPDATE effects SET state='confirmed'")
+            handle = host.db.execute("SELECT handle FROM effects WHERE seq=1").fetchone()[0]
+            for n in range(3, 131):
+                self.assertEqual(port(dict(op="send", id=str(n), session=handle, text="ok")),
+                                 {"status": "unknown"})
+                with host.db:
+                    host.db.execute("UPDATE effects SET state='confirmed',result=1 WHERE id=?", (str(n),))
+            with manager.desktop._store(self.root, False) as db:
+                row = manager._records(db)[self.row["id"]]
+                self.assertTrue(manager._reservations(db, host, row, advance=True))
+                self.assertEqual(manager._progress(db, row)["spent"], 131)
+        for args in ({}, {"operationLimit": "128"}, {"operationLimit": "133"}):
+            with self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.extend(**args)
+        self.assertFalse(self.preflights)
+        self.mode = "lost"
+        self.assertEqual(self.extend(operationLimit="132")["session"]["phase"], "renewing")
+        pending, = self.request("list")["providers"]
+        self.assertEqual(pending["session"]["phase"], "renewing")
+        self.mode = None
+        renewed = self.extend(pending, operationLimit="132")
+        self.assertTrue(renewed["enabled"])
+        self.assertTrue(all(a["approval"]["limit"] == 132 for a in self.attempts))
+        with self.open() as host:
+            port = host.connect(host.generation)
+            self.assertEqual(port(dict(op="send", id="last", session=handle, text="ok")), {"status": "unknown"})
+            with host.db:
+                host.db.execute("UPDATE effects SET state='confirmed',result=1 WHERE id='last'")
+            self.assertEqual(port(dict(op="send", id="extra", session=handle, text="ok"))["reason"], "limit")
+            self.assertEqual(self.request("list")["providers"], [renewed])
+            with host.db:
+                host.db.execute("UPDATE effects SET body=? WHERE seq=130", (b"{}",))
+        stopped, = self.request("list")["providers"]
+        self.assertEqual(stopped["session"]["phase"], "closing")
+        ended, = self.change(stopped, "disable")
+        self.assertEqual(ended["session"]["phase"], "ended")
+
     def test_renewal_never_replenishes_the_budget_or_changes_workers(self):
         with self.open() as first:
             port = first.connect(first.generation)

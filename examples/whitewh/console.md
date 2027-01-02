@@ -157,9 +157,9 @@ the renewed team, connect and verify a compatible kit version on that
 installation. You can skip **Attach tools** if the original attachment
 already succeeded.
 
-Renewal keeps the original limit of 128 session acquisitions and sends
-combined, including operations already spent. Separate automation policies
-keep their own deadlines.
+Renewal keeps the [original operation limit](quota.md) and the number
+of session acquisitions and sends already spent. The default is 128.
+Separate automation policies keep their own deadlines.
 
 ### Use the terminal
 

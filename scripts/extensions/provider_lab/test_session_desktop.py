@@ -77,7 +77,8 @@ class Installed(unittest.TestCase):
             self.assertEqual(body["owner"], self.peer["machine"] if route else self.machine)
             if route:
                 self.assertIn(body["owner"], argv[-1])
-            self.assertEqual(body["limit"], 128)
+            self.assertEqual(body["limit"], getattr(self, "expected_limit", 128))
+            self.assertEqual(body["per_hour"], body["limit"])
             self.grants[host.generation, route] = body
         elif op in ("revoke", "close"):
             self.assertEqual(host.cli_timeout, 15)
@@ -955,6 +956,78 @@ class Installed(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(self.request("display", request=dict(op="list")), {"providers": []})
 
+    def test_operation_limit_requires_a_canonical_header_and_exact_native_review(self):
+        def program(token):
+            return SOURCE.replace('"targets":"16"', '"targets":"1","operationLimit":' + token, 1)
+
+        for token in ('0', 'true', 'null', '[]', '{}', '512', '""', '"0"', '"01"', '"-1"', '" 9"',
+                      '"10.0"', '"１２"', '"10001"', '"1","operationLimit":"2"'):
+            with self.subTest(token=token), self.assertRaises(manager.Failure):
+                self.request("add", source=program(token))
+        for limit in (128, 1, 10000):
+            self.expected_limit = limit
+            ready, = self.request("add", source=program(json.dumps(str(limit))))["providers"]
+            self.assertEqual(ready["session"].get("operationLimit", 128), limit)
+            self.assertEqual("operationLimit" in ready["session"], limit != 128)
+            before = self.calls.copy()
+            for wrong in (None, limit, "0128", "128", "10001", "2"):
+                with self.assertRaisesRegex(manager.Failure, "invalid"):
+                    self.configure(ready, [self.local], operationLimit=wrong)
+            opts = {}
+            if limit != 128:
+                with self.assertRaisesRegex(manager.Failure, "invalid"):
+                    self.configure(ready, [self.local])
+                opts["operationLimit"] = str(limit)
+            self.assertEqual(self.calls, before)
+            active = self.configure(ready, [self.local], **opts)
+            self.assertTrue(active["enabled"])
+            self.assertEqual(self.request("list"), {"providers": [active]})
+            with manager.local_tool(self.root, active["id"], active["digest"]) as tool:
+                self.assertEqual(tool.control(limit=1)[0]["budget"], limit)
+            ended, = self.change(active, "disable")
+            self.assertEqual(self.change(ended, "remove"), [])
+
+    def test_maximum_limit_keeps_the_original_checkpoint_encoding_and_enforces_the_last_slot(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"1","operationLimit":"10000"')
+        ready, = self.request("add", source=source)["providers"]
+        self.expected_limit = 10000
+        active = self.configure(ready, [self.local], operationLimit="10000")
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            port = host.connect(host.generation)
+            target, = port({"op": "targets"})["targets"]
+            port(dict(op="start", id="s", target=target))
+            handle = host.db.execute("SELECT handle FROM effects").fetchone()[0]
+            with host.db:
+                host.db.execute("UPDATE effects SET state='confirmed'")
+                # Populate past, settled effects without dispatching thousands of messages.
+                host.db.executemany("""INSERT INTO effects(id,op,body,request,target,slot,handle,state,result)
+                                    VALUES(?, 'send', ?, ?, ?, 0, ?, 'confirmed', 1)""",
+                                    ((str(n), b"x"*1024, str(n), target, handle) for n in range(9998)))
+                host.db.execute("UPDATE installation SET budget=1")
+            with manager.desktop._store(self.root, False) as db:
+                row = manager._records(db)[active["id"]]
+                self.assertTrue(manager._reservations(db, host, row, advance=True))
+                saved = manager._progress(db, row)
+                self.assertEqual(saved["spent"], 9999)
+                # The previous desktop encoded the prefix in one JSON array.
+                prefix = [[*r[:-1], manager.sha256(r[-1]).hexdigest()] for r in host.db.execute(
+                    "SELECT seq,id,op,request,target,slot,handle,body FROM effects ORDER BY seq LIMIT 9999")]
+                self.assertEqual(saved["digest"], manager.sha256(manager._bytes(prefix)).digest())
+                last = dict(op="send", id="last", session=handle, text="ok")
+                self.assertEqual(port(last), {"status": "unknown"})
+                self.assertTrue(manager._reservations(db, host, row, advance=True))
+                self.assertEqual(manager._progress(db, row)["spent"], 10000)
+                self.assertTrue(manager._reservations(db, host, row))
+            with host.db:
+                host.db.execute("UPDATE effects SET state='confirmed',result=1 WHERE id='last'")
+            self.assertEqual(port(last)["result"], 1)
+            self.assertEqual(port(dict(last, id="over"))["reason"], "limit")
+            self.assertEqual(self.request("list"), {"providers": [active]})
+            with host.db:
+                host.db.execute("UPDATE installation SET budget=1")
+            damaged, = self.request("list")["providers"]
+            self.assertEqual(damaged["session"]["phase"], "unavailable")
+
     def test_older_operator_cannot_refund_shared_capacity_or_block_disable(self):
         active = self.configure(self.add(), self.plan)
         with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host, \
@@ -963,9 +1036,12 @@ class Installed(unittest.TestCase):
             port = host.connect(host.generation)
             targets = port({"op": "targets"})["targets"]
             port(dict(op="start", id="one", target=targets[0]))
-            with patch.object(manager.Host, "pump", side_effect=RuntimeError("lost response")):
+            with patch.object(manager, "_reservations", wraps=manager._reservations) as verify, \
+                    patch.object(manager.Host, "pump", side_effect=RuntimeError("lost response")):
                 with self.assertRaisesRegex(RuntimeError, "lost response"):
                     self.change_tick(active)
+                verify.assert_called_once()
+                self.assertTrue(verify.call_args.kwargs["advance"])
             self.assertEqual(self.request("list"), {"providers": [active]})
             with host.db:
                 host.db.execute("UPDATE effects SET target=? WHERE id='one'", (targets[1],))

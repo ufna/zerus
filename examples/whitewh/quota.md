@@ -7,11 +7,32 @@ operations. A correction after a failed Review adds two sends. A
 correction after a failed Lead check adds four. Allow for retries,
 consultations and new tasks before approving the limit.
 
-The desktop and the stock program have a ceiling of **128**. The Linux
-[source operator](control.md) can use a larger ceiling for a **new**
-installation. Choose a number from 129 through 1,024 explicitly. The
-plan JSON has no permission fields. A preview, an edited plan and a
-restart cannot change an approved grant.
+The stock program allows **128** starts and sends combined. For a new
+installation, the desktop and the Linux [source operator](control.md)
+both support a larger limit of up to **1,024**. A plan contains no
+permissions. Editing it, restarting the team or renewing desktop access
+keeps the approved limit and everything already spent.
+
+## In the desktop
+
+Open [New team](new-team.md) and choose **Review**. Check the one-pass
+estimate. For the 64-task example, setting **Starts and sends** to 384
+leaves 124 operations for corrections and new work. You can also choose
+a [team key](new-team.md#keep-several-teams-in-the-desktop). If the
+limit is too low, you can still download the JSON to edit later. Each
+new review starts at 128. Check the limit before downloading the program.
+
+Choose **Add provider** and check the package, SHA-256, operation limit
+and slots before enabling the team. The limit covers the entire installation.
+Review the draft before starting work. See the [CLI steps](#generate-a-program)
+to prepare the same program in a terminal.
+
+A limit above 128 adds a decimal string such as `"operationLimit":"384"`
+to the program header. Use a compatible desktop. The default 128 keeps
+the previous program bytes. Older programs with a larger `SOURCE_LIMIT`
+and no header field still work with their original source operator grant.
+The desktop uses 128 when the field is absent. Generate a new program to
+request more for a new desktop installation.
 
 ## In the Linux launcher
 
@@ -23,9 +44,9 @@ slots, expiry and total before choosing **Allow and install**. An
 existing program selected from disk must already match the larger limit.
 Review the draft and approve the work separately after enrollment.
 
-## With a private configuration
+## Generate a program
 
-Use the same trusted kit for generation and control. Set `PLAN` to the
+Use the same trusted kit for generation and installation. Set `PLAN` to the
 JSON file and `PROGRAM` to a new file in a private folder outside any
 checkout. Review the first command's plan, estimate, limit and digest.
 Set `SHA` to its `sha256` before running the second command.
@@ -37,11 +58,17 @@ python3 -IB "$tool" --plan "$PLAN" --operations 384 --expect "$SHA" --output "$P
 ```
 
 For an empty team use `--slots 4` in place of `--plan "$PLAN"`.
+For a named desktop plan, include `--desktop-key docs` on both commands.
+The preview shows `onePass.limit` for plans and `operationLimit` for a
+larger program. A change to the limit requires a fresh review and SHA-256.
 For a [fork continuation](resume.md) use the same `--operations` value
 during review, writing and verification.
 
+## With a private source configuration
+
 In the [operator](control.md) or [checkout batch](checkouts.md)
 configuration set `program` to the generated file and `limit` to 384.
+Use the default package ID. The operator requires a separate owner grant.
 Check the approval against the reviewed program and submit it only if
 the targets, expiry and restrictions are correct. A smaller grant of
 1–128 works with the stock ceiling. A larger grant must match the

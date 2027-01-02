@@ -55,8 +55,12 @@ class Download(unittest.TestCase):
             estimate = whitewh.validate_plan(plan)
             self.assertNotEqual(default, notes)
             named = configure.desktop_variant(notes, "docs-2")
+            large = configure.render(count, plan=plan, operations=129)
+            maximum = configure.desktop_variant(configure.render(count, plan=plan, findings=True, operations=1024),
+                                                "docs-2")
             expected.append([hashlib.sha256(default).hexdigest(), hashlib.sha256(notes).hexdigest(),
-                             hashlib.sha256(named).hexdigest(),
+                             hashlib.sha256(named).hexdigest(), hashlib.sha256(large).hexdigest(),
+                             hashlib.sha256(maximum).hexdigest(),
                              {k: estimate[k] for k in ("starts", "sends", "operations")}])
         # Only the trusted generator runs. The fixtures are JSON data.
         script = Path(__file__).with_name("new_program.js").read_text()
@@ -71,14 +75,26 @@ assert.throws(() => makeTeamProgram(plans[0], "false"));
 for (const key of ["-lead", "docs-", "docs.", "ABC", "docs\n", 1, null, "а", "a".repeat(25)]) {
   assert.throws(() => makeTeamProgram(plans[0], false, key));
 }
+for (const value of ["384", true, null, 127, 1025, 384.5]) {
+  assert.throws(() => makeTeamProgram(plans[0], true, "docs-2", value));
+}
+const big = structuredClone(plans[1]);
+const phase = big.phases[0];
+phase.tasks = Array.from({length:64}, () => phase.tasks.find(task => task.pipeline === "code"));
+assert.equal(onePass(big).operations, 260);
+assert.throws(() => makeTeamProgram(big));
+assert.throws(() => makeTeamProgram(big, false, "docs-2", 259));
+assert.doesNotThrow(() => makeTeamProgram(big, false, "docs-2", 260));
 console.log(JSON.stringify(plans.map(p => {
   const before = JSON.stringify(p);
   const ordinary = digest(makeTeamProgram(p));
   const notes = digest(makeTeamProgram(p, true));
   assert.equal(JSON.stringify(p), before);
   assert.equal(digest(makeTeamProgram(p, false)), ordinary);
+  assert.equal(digest(makeTeamProgram(p, false, "", 128)), ordinary);
   assert.equal(digest(makeTeamProgram(p)), ordinary);
-  return [ordinary, notes, digest(makeTeamProgram(p, true, "docs-2")), onePass(p)];
+  return [ordinary, notes, digest(makeTeamProgram(p, true, "docs-2")),
+    digest(makeTeamProgram(p, false, "", 129)), digest(makeTeamProgram(p, true, "docs-2", 1024)), onePass(p)];
 })));
 """
         answer = subprocess.check_output(["node", "-", json.dumps(plans)], input=script.encode(), timeout=12)

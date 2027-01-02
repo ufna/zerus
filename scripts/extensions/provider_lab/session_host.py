@@ -77,14 +77,27 @@ def _hash(data):
 
 _SESSION_FIELDS = {"launch_id", "session_id", "run_id", "name", "conversation_id"}
 RESULT_TEXT_BYTES = 384
+DEFAULT_OPERATIONS = 128
+MAX_OPERATIONS = 10000
 SESSION_ENVELOPES = ("session.owner/1", "session.owner/1+result-text/1")
+
+
+def operation_limit(record):
+    """A desktop grant request, never a substitute for an operator's approval."""
+    value = record.get("operationLimit", str(DEFAULT_OPERATIONS))
+    desktop._check(isinstance(value, str) and re.fullmatch("[1-9][0-9]{0,4}", value)
+                   and int(value) <= MAX_OPERATIONS)
+    return int(value)
 
 
 def _session_limits(record):
     """Validate the entire session manifest for desktop and source approvals."""
+    record = record.copy()
+    if "operationLimit" in record:
+        operation_limit(record)
+        del record["operationLimit"]
     reply_limit = 0
     if "resultTextBytes" in record:
-        record = record.copy()
         desktop._check(record.pop("resultTextBytes") == str(RESULT_TEXT_BYTES))
         reply_limit = RESULT_TEXT_BYTES
     return desktop.session_text_bytes(record), reply_limit
@@ -215,7 +228,7 @@ def _scope(review):
            and protocol.valid_id(review["package"]) and _id(review["project"])
            and re.fullmatch("[0-9a-f]{64}", review["sha256"])
            and type(review["expires"]) is int and time.time() < review["expires"] <= time.time()+86400
-           and type(review["limit"]) is int and 1 <= review["limit"] <= 10000
+           and type(review["limit"]) is int and 1 <= review["limit"] <= MAX_OPERATIONS
            and ("per_hour" not in review
                 or type(review["per_hour"]) is int and 1 <= review["per_hour"] <= 10000)
            and isinstance(review["targets"], list) and 1 <= len(review["targets"]) <= channel.SESSION_TARGETS,
@@ -451,7 +464,7 @@ class Host(_OwnerCLI):
             return 256, 0
         try:
             record = desktop._header(program.partition(b"\n")[0].decode())
-            if "resultTextBytes" in record or "maxTextBytes" in record:
+            if "resultTextBytes" in record or "maxTextBytes" in record or "operationLimit" in record:
                 return _session_limits(record)
             return 256, 0
         except (desktop.Failure, UnicodeError) as error:

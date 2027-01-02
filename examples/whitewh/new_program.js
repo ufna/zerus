@@ -10,8 +10,13 @@ function validDesktopKey(key) {
   return typeof key === "string" && /^[a-z](?:[a-z0-9-]{0,22}[a-z0-9])?$/.test(key);
 }
 
-function makeTeamProgram(plan, findings = false, desktopKey = "") {
+function validOperationLimit(limit) {
+  return Number.isInteger(limit) && limit >= 128 && limit <= 1024;
+}
+
+function makeTeamProgram(plan, findings = false, desktopKey = "", operations = 128) {
   if (typeof findings !== "boolean") throw new Error("findings");
+  if (!validOperationLimit(operations) || onePass(plan).operations > operations) throw new Error("operations");
   const slots = plan.members.length;
   if (!Number.isInteger(slots) || slots < 3 || slots > 16) throw new Error("slots");
   let source = new TextDecoder("utf-8", {fatal:true}).decode(
@@ -29,6 +34,10 @@ function makeTeamProgram(plan, findings = false, desktopKey = "") {
   if (findings) {
     extra += ',"resultTextBytes":"384"';
     replace("\nRESULT_TEXT_BYTES = 0\n", "\nRESULT_TEXT_BYTES = 384\n");
+  }
+  if (operations > 128) {
+    extra += ',"operationLimit":"' + operations + '"';
+    replace("\nSOURCE_LIMIT = None\n", "\nSOURCE_LIMIT = " + operations + "\n");
   }
   replace('"targets":"4"', '"targets":"' + slots + '"' + extra);
   if (desktopKey !== "") {

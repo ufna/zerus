@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createSignal, createUniqueId, onCleanup } from "solid-js";
 import { extensionsPaused } from "../../../extensions/diagnostics";
 import {
-  canRemoveProvider, canRenewProvider, providerAction, providerLimit, providerRegistry, type InstalledProvider, type ProviderIssue,
+  canRemoveProvider, canRenewProvider, defaultOperationLimit, providerAction, providerLimit, providerRegistry,
+  type InstalledProvider, type ProviderIssue,
 } from "../../../extensions/localProviders";
 import { providerTools, watchToolReceipt } from "../../../extensions/providerTools";
 import { activeProvider, openInstalledProvider, resultNoteNotice } from "../../../extensions/providerWorkspace";
@@ -193,7 +194,8 @@ export function LocalProviders(props: {
             <ul>
               <li>{tr("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders.")}</li>
               <Show when={access().resultTextBytes}>{bytes => <li>{resultNoteNotice(bytes())}</li>}</Show>
-              <li>{tr("Initial access lasts 24 hours. Extending it keeps the same total limit of 128 starts and messages combined.")}</li>
+              <li>{tr("Initial access lasts 24 hours. The combined limit for launches and messages is %1. Extending access does not reset it.",
+                access().operationLimit ?? defaultOperationLimit)}</li>
             </ul>
           </div>
           <Show when={access().phase === "ready"}>

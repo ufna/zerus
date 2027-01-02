@@ -214,7 +214,7 @@ it("keeps installed sessions behind one native approval and lets the user disabl
   expect(card(ready).textContent).toContain("Agent sessions (3)");
   expect(card(ready).textContent).toContain("By default, all sessions use Codex on this computer.");
   expect(card(ready).textContent).toContain("account permissions");
-  expect(card(ready).textContent).toContain("128 starts and messages");
+  expect(card(ready).textContent).toContain("combined limit for launches and messages is 128");
   expect(card(ready).textContent).not.toContain("short note");
   expect(card(ready).textContent).not.toContain("cannot read your conversations");
   expect(action(card(ready), "Remove…")).toBeTruthy();
@@ -1337,8 +1337,27 @@ it.each(["enrolling", "expired"] as const)("lets %s session access close even wi
   expect(requests()).toEqual([{ request: { op: "list" } }, { request: pin("disable", item) }]);
 });
 
+it("displays the provider's limit without sending it for enable or renewal", async () => {
+  const disabled = { ...ready, session: { ...ready.session, operationLimit: 1 } };
+  const enabled = { ...running, session: { ...running.session, operationLimit: 1 } };
+  const partial = { ...renewing, session: { ...renewing.session, operationLimit: 1 } };
+  ipc.registry.mockResolvedValueOnce(inventory(disabled)).mockResolvedValueOnce(inventory(enabled))
+    .mockResolvedValueOnce(inventory(partial));
+  mount(ExtensionsSection);
+  await settle();
+  expand(disabled);
+  expect(card(disabled).textContent).toContain("combined limit for launches and messages is 1.");
+  action(card(disabled), "Enable…").click();
+  await settle();
+  action(card(enabled), "Extend access…").click();
+  await settle();
+  expand(partial);
+  expect(card(partial).textContent).toContain("combined limit for launches and messages is 1.");
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("enable", disabled), pin("renew", enabled)]);
+});
+
 it("extends only the deadline after native review and never submits destinations, approval or time", async () => {
-  const item = { ...running, session: { ...running.session, resultTextBytes: 384, placements: [
+  const item = { ...running, session: { ...running.session, operationLimit: 10_000, resultTextBytes: 384, placements: [
     { agent: "codex", computer: "" }, { agent: "claude", computer: "studio" },
     { agent: "kimi", computer: "studio", name: "kimi/reviewer" },
   ] } } as const;
@@ -1367,9 +1386,28 @@ it("extends only the deadline after native review and never submits destinations
   expect(providerRegistry.change("renew", original)).toBeUndefined();
   document.body.appendChild(button).click();
   expand(extended);
-  expect(card(extended).textContent).toContain("128 starts and messages");
+  expect(card(extended).textContent).toContain("combined limit for launches and messages is 10000");
   expect(card(extended).textContent).toContain("kimi/reviewer");
   expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", item), pin("renew", item)]);
+});
+
+it("retires the old renewal control if only the operation limit changes during a review", async () => {
+  const updated = { ...running, session: { ...running.session, operationLimit: 512 } };
+  ipc.registry.mockResolvedValueOnce(inventory(running)).mockRejectedValueOnce("unavailable")
+    .mockResolvedValueOnce(inventory(updated));
+  mount(ExtensionsSection);
+  await settle();
+  const old = providerRegistry.inventory()!.providers[0];
+  const button = action(card(running), "Extend access…");
+  button.click();
+  await settle();
+  expect(group().textContent).toContain("Check the refreshed access status");
+  expect(group().textContent).not.toContain("The current deadline still applies");
+  expand(updated);
+  expect(card(updated).textContent).toContain("combined limit for launches and messages is 512");
+  expect(providerRegistry.change("renew", old)).toBeUndefined();
+  document.body.appendChild(button).click();
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("renew", running), { op: "list" }]);
 });
 
 it.each([running, renewing])("shows a preflight error only when the old deadline is still active, %j", async next => {
@@ -1544,6 +1582,27 @@ it("validates the session projection and refuses extra fields, contradictory sta
     expect(list({ ...running.session, ...change })).toBeUndefined();
   for (const value of [undefined, null, {}, [], running.session, { ...ready.session, expires: 1 }])
     expect(list(value, false)).toBeUndefined();
+});
+
+it("validates the combined operation limit and retires a changed approval", () => {
+  const list = (operationLimit: unknown) => ({ available: true, providers: [
+    { ...running, session: { ...running.session, operationLimit } },
+  ] });
+  const previous = providerInventory(inventory(running))!;
+  expect(providerInventory(list(128))?.providers[0]).toStrictEqual(running);
+  expect(providerInventory(list(128), previous)?.providers[0]).toBe(previous.providers[0]);
+  for (const limit of [1, 127, 129, 10_000]) {
+    const changed = providerInventory(list(limit), previous)!;
+    expect(changed.providers[0].session?.operationLimit).toBe(limit);
+    expect(sameInstallation(previous.providers[0], changed.providers[0])).toBe(false);
+    expect(providerInventory(list(limit), changed)?.providers[0]).toBe(changed.providers[0]);
+    expect(providerInventory(inventory(running), changed)?.providers[0]).toStrictEqual(running);
+  }
+  for (const value of [undefined, null, false, true, 0, -1, 1.5, 10_001, Infinity, NaN, "128", [10], {}])
+    expect(providerInventory(list(value))).toBeUndefined();
+  const session = { ...running.session, operationLimit: 2, extra: true };
+  expect(providerInventory(inventory({ ...running, session }))).toBeUndefined();
+  expect(providerInventory({ available: true, providers: [{ ...active, operationLimit: 2 }] })).toBeUndefined();
 });
 
 it("accepts only the advertised result note limit and refreshes the installed scope when it changes", () => {

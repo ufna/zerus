@@ -351,7 +351,7 @@ def capture(before, after, team):
     return snapshot["data"], pins, snapshot["owners"], snapshot["order"]
 
 
-def prepare(captured, choices, *, findings=False, operations=whitewh.EFFECTS):
+def prepare(captured, choices, *, findings=False, operations=whitewh.EFFECTS, prior_sha256=None):
     # configure also uses validate() to recognize an installation without
     # access to the backups. Import it only in the program generator.
     if __package__:
@@ -367,10 +367,12 @@ def prepare(captured, choices, *, findings=False, operations=whitewh.EFFECTS):
     c.require(type(operations) is int and whitewh.EFFECTS <= operations <= whitewh.MAX_EFFECTS, "invalid_budget")
     plan = assemble(history, owners, order, choices, operations=operations)
     transfer = dict(history, continuation=dict(owners=owners, order=order, decisions=choices, plan=plan))
-    program = configure.render(len(plan["members"]), transfer, findings=findings, operations=operations)
+    program = configure.render(len(plan["members"]), transfer, findings=findings, operations=operations,
+                               prior_sha256=prior_sha256)
     c.require(configure.recognized(program), "unrecognized_program")
     return dict(sha256=hashlib.sha256(program).hexdigest(), bytes=len(program),
                 slots=len(plan["members"]), onePass=dict(whitewh.validate_plan(plan), limit=operations), history=transfer,
+                **({"operationLimit": operations} if operations > whitewh.EFFECTS else {}),
                 **({"resultTextBytes": 384} if findings else {})), program
 
 
@@ -422,7 +424,7 @@ def main(argv=None):
     parser.add_argument("--findings", action="store_true",
                         help="Review and permit short text on new result tickets")
     parser.add_argument("--operations", type=int, default=whitewh.EFFECTS,
-                        help="Set a source operation limit of 128–1024 for the new installation")
+                        help="Set the installation limit for starts and sends (128–1024). Defaults to 128.")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -435,7 +437,8 @@ def main(argv=None):
             c.require(len(c.encode(result)) <= LIMIT, "template_too_large")
         else:
             choices = source.parse(private(args.decisions).decode("utf-8"))
-            result, program = prepare(captured, choices, findings=args.findings, operations=args.operations)
+            result, program = prepare(captured, choices, findings=args.findings, operations=args.operations,
+                                      prior_sha256=args.expect if args.mode == "verify" else None)
             if final:
                 c.require(args.expect == result["sha256"], "changed_review")
                 if args.mode == "write":
