@@ -1,6 +1,7 @@
 import { accountsPage } from "../store/accounts";
 import { catalog, visitCandidates } from "../store/catalog";
 import { machineCards } from "../store/machines";
+import { modelServers } from "../store/modelServers";
 import type { Session } from "../ui/sessions/types";
 
 export const sessionTargetLimit = 16;
@@ -8,8 +9,10 @@ export const sessionOwnerLimit = 4;
 
 export type Placement = { agent: "codex" | "claude" | "kimi"; computer: string; name?: string };
 export type SelectedSession = { launch_id: string; session_id: string; run_id: string; conversation_id: string };
+export type ProviderServer = { name: string; root: string };
 export type SessionTarget = Placement & {
-  machine?: string; folder?: string; separateFolder?: true; account?: string; model?: string; effort?: string; selected?: SelectedSession;
+  machine?: string; folder?: string; separateFolder?: true; account?: string; model?: string; effort?: string;
+  server?: ProviderServer; selected?: SelectedSession;
 };
 export type ProviderModels = {
   key: string; choices: ReadonlyMap<string, string>; efforts?: ReadonlyMap<string, readonly string[]>;
@@ -17,6 +20,9 @@ export type ProviderModels = {
 // Model IDs must also fit the launcher's 120-byte hook record.
 export const validModelId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id);
+export const validServerModel = (id: unknown): id is string =>
+  typeof id === "string" && /^(?![-/])[A-Za-z0-9._:/@+-]{1,120}$/.test(id) &&
+  !id.split("/").some(part => !part || part === "." || part === "..");
 const commonEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 export const validTargetEffort = (agent: Placement["agent"], value: unknown): value is string =>
   agent !== "kimi" && typeof value === "string" && (commonEfforts.includes(value) || agent === "codex" && value === "persistent");
@@ -80,6 +86,32 @@ export function providerAccounts(computer: string, agent: Placement["agent"]) {
   return choices;
 }
 
+// hgs lists the canonical root. Keep its exact spelling through review.
+function serverRoot(root: string) {
+  if (typeof root !== "string" || root.length > 512 || !/^https?:\/\//.test(root) ||
+      /[^\x21-\x7e]|[@?#\\%<>\x60]/.test(root) || root.endsWith("/") || root.endsWith("/v1")) return false;
+  const parts = root.split("/"), authority = parts[2];
+  if (!authority || authority.endsWith(":") || /["{}|^]/.test(authority) ||
+      parts.some(part => part === "." || part === "..")) return false;
+  try {
+    const url = new URL(root);
+    return !!url.hostname && url.port !== "0";
+  } catch { return false; }
+}
+
+// Only direct servers support an exact model ID without service discovery.
+// The workspace owns list reads. Never subscribe to status or run commands.
+export function providerServers(agent: "codex" | "claude"): ProviderServer[] {
+  const kind = agent === "codex" ? "openai" : "anthropic";
+  const list = modelServers.configured(), counts = new Map<string, number>();
+  for (const { name } of list) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return list.filter(server => server.session_preview === true && server.kind === kind &&
+    (server.protocol === undefined || server.protocol === "") && typeof server.name === "string" &&
+    counts.get(server.name) === 1 && /^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$/.test(server.name) &&
+    serverRoot(server.base_url))
+    .map(({ name, base_url }) => ({ name, root: base_url }));
+}
+
 // Group and profile keys only identify the catalog for this open editor.
 // Refresh on profile changes, independent of other accounts' revisions.
 // A replacement profile or machine under the same alias needs a fresh choice.
@@ -107,20 +139,30 @@ export function checkedTargets(rows: SessionTarget[], count: number,
   const checked: SessionTarget[] = [];
   for (const row of rows) {
     if (!validPlacement(row)) return;
-    const { agent, computer, machine, folder, separateFolder, account, model, effort, selected } = row;
+    const { agent, computer, machine, folder, separateFolder, account, model, effort, server, selected } = row;
     if (computer) {
       if (!machine || peerId(computer) !== machine ||
           checked.some(prev => prev.machine === machine && prev.computer !== computer)) return;
     } else if (machine !== undefined || folder !== undefined) return;
     if (selected !== undefined) {
-      if (account !== undefined || model !== undefined || effort !== undefined || folder !== undefined || separateFolder !== undefined ||
-          !existingRow(computer, agent, selected) ||
+      if (server !== undefined || account !== undefined || model !== undefined || effort !== undefined ||
+          folder !== undefined || separateFolder !== undefined || !existingRow(computer, agent, selected) ||
           Object.keys(row).length !== (computer ? 4 : 3) ||
           checked.some(prev => prev.computer === computer && prev.selected?.session_id === selected.session_id)) return;
       checked.push({ agent, computer, selected: { ...selected }, ...(machine && { machine }) });
       continue;
     }
     if (agent === "kimi" || separateFolder !== undefined && separateFolder !== true) return;
+    if (server !== undefined) {
+      if (computer || account !== undefined || effort !== undefined || !validServerModel(model) ||
+          !server || typeof server !== "object" || Array.isArray(server) || Object.keys(server).length !== 2 ||
+          !Object.hasOwn(server, "name") || !Object.hasOwn(server, "root") ||
+          Object.keys(row).length !== 4 + Number(!!separateFolder)) return;
+      const current = providerServers(agent).find(choice => choice.name === server.name && choice.root === server.root);
+      if (!current) return;
+      checked.push({ agent, computer, server: current, model, ...(separateFolder && { separateFolder }) });
+      continue;
+    }
     if (account !== undefined && !providerAccounts(computer, agent).has(account)) return;
     if (model !== undefined || effort !== undefined) {
       const source = providerModelSource(row), catalog = catalogs?.[checked.length];

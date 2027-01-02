@@ -1581,10 +1581,37 @@ fn codex_model_footer(footer: &str, model: Option<&str>) -> bool {
     let label = footer.trim_start().split(" · ").next().unwrap_or("");
     let mut words = label.split_whitespace();
     words.next().is_some_and(|word| word.eq_ignore_ascii_case(model))
-        && words.next().is_some_and(|effort| {
-            ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"].contains(&effort)
-        })
+        && words.next().is_some_and(codex_level)
         && words.next().is_none()
+}
+
+fn codex_level(level: &str) -> bool {
+    matches!(level, "default" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent")
+}
+
+/// Read the displayed ID, including case, before a first SessionStart. A
+/// server's single configured ID cannot reveal a change made in Terminal.
+pub(super) fn codex_server_model(screen: &str, pinned: &str) -> Option<String> {
+    screen.lines().rev().take(3).find_map(|line| {
+        let (label, path) = line.trim().split_once(" · ")?;
+        if path.split(" · ").next() != Some("~")
+            && !shown_path::status_folder(path, crate::platform::home().as_deref()) {
+            return None;
+        }
+        let label = label.trim();
+        let with_level = label.rsplit_once(' ').filter(|(_, level)| codex_level(level));
+        let model = with_level.map_or(label, |(model, _)| model.trim_end());
+        // Only known native GPT families have a display alias. A different
+        // family overrides stale turn history, just like a different ID.
+        let id = model.replace(' ', "-").to_ascii_lowercase();
+        if let Some(alias) = super::effort::codex_display_alias(&id) {
+            if model.eq_ignore_ascii_case(&id) || model.eq_ignore_ascii_case(&alias) {
+                return Some(if pinned.eq_ignore_ascii_case(&id) { pinned.to_owned() } else { id });
+            }
+        }
+        (with_level.is_some() && crate::providers::safe_scalar(model)
+            && super::model_servers::checked_model(model).is_ok()).then(|| model.to_owned())
+    })
 }
 
 /// Codex's one-line model/folder status: this session's exact model or a GPT
@@ -5144,6 +5171,29 @@ and then stop"));
         assert!(composer_empty("claude", claude, 2, 6));
         assert!(!composer_empty("claude", claude, 118, 8));
     }
+    #[test]
+    fn server_model_evidence_requires_a_native_status_line_and_preserves_case() {
+        let read = |s: &str| codex_server_model(s, "org/edge:q4");
+        let line = "Org/edge:q4 default · /project";
+        assert_eq!(read(line).as_deref(), Some("Org/edge:q4"));
+        assert_eq!(read(&line.replace("default", "high")).as_deref(), Some("Org/edge:q4"));
+        assert_eq!(read(&format!("{line}\n\norg/other low · /other")).as_deref(), Some("org/other"));
+        assert_eq!(read("org/edge:q4 default · ~").as_deref(), Some("org/edge:q4"));
+        for label in ["GPT-6.1 Sol", "GPT-6.1-Sol high", "GPT-6.1 Sol default"] {
+            let screen = format!("{label} · ~ · status");
+            for expected in ["gpt-6.1-sol", "gpt-6.1-astra"] {
+                assert_eq!(codex_server_model(&screen, expected).as_deref(), Some("gpt-6.1-sol"));
+            }
+        }
+        for invalid in [
+            "Org/edge:q4", "Org/edge:q4 high", "Org/edge:q4 default · prose",
+            "Org/edge:q4 unknown · /project", "Org/edge:q4 high more · /project",
+            "answer Org/edge:q4 high · /project", "Org/edge:q4 high · /project\na\nb\nc",
+        ] {
+            assert_eq!(read(invalid), None, "{invalid}");
+        }
+    }
+
     #[test]
     fn codex_footer_model_tracks_native_identity_or_launch_model() {
         assert_eq!(codex_footer_model(&json!({"model":"confirmed", "base":["codex","-m","launch"]})), Some("confirmed"));

@@ -163,7 +163,7 @@ configured defaults for the launch. Prefer explicit IDs. For remote targets
 also specify a trusted SSH `alias` configured on both the operator and Zerus.
 Verify the SSH host key, machine ID and installed CLI before enrollment.
 The operator uses the owner's local CLI via batch SSH. Never let a module
-choose an alias, path, executable, account, model or effort.
+choose an alias, path, executable, account, server, model or effort.
 
 ### Choosing a model
 
@@ -193,6 +193,44 @@ used by `hgs inspect` with the pin and refuses conflicting journal evidence.
 Codex may first show the selected model at its empty prompt before its
 start hook runs. These are point-in-time checks. They do not prove which
 model a remote service actually runs or lock a person's model controls.
+
+### Choosing a model server
+
+For a new session on **This computer**, the owner can select a configured
+direct API in place of an account. Start Zerus with
+`HGS_MODEL_SERVERS_PREVIEW=1`. Under **Choose agents and computers**, select
+Codex for OpenAI Responses or Claude for Anthropic, choose **Model server**
+and enter the exact model ID. Check the server name, URL, model and working
+folder in the native dialog. Prompts and project data can reach this API.
+The session is local even if the API runs on a different computer.
+
+The same private slot in an operator approval looks like this.
+
+```json
+{"agent":"codex","folder":"/workspace/demo","server":{"name":"lab","root":"https://api.example.test/local"},"model":"org/edge:q4"}
+```
+
+Copy the exact `name` and normalized `base_url` from
+`hgs model-server list --json` on this computer. The root is at most 512
+ASCII bytes, without credentials, query, trailing slash or API suffix
+`/v1`. A model ID has 1–120 ASCII letters, digits or `-_.:/@+`. It cannot
+begin with `-` or `/`, or contain an empty, `.` or `..` path component.
+Omit `account`, `effort`, `existing` and the target's SSH alias.
+`model-catalog/2` can remap an ID and is excluded. To reuse a live
+session, use the existing-session picker without a server override.
+
+The operator requires both `sessionAuthority.modelServer` and
+`sessionAuthority.observedModel`. The owner binds the route to the slot,
+checks the configuration again at launch and checks the live binding
+and observed model before each instruction. A changed route cannot
+fall back to an account. If the preview is off, a pending launch or
+send waits for it to return within the original deadline. A lost
+reply remains uncertain. Renewal checks the same route.
+
+The extension receives only its ordinary target handle. It cannot read
+the server configuration or start, stop or switch a service. A direct
+API may still reject an unknown model. The owner resolves credentials
+at native spawn through the [session preview](reference.md#session-preview).
 
 ### Choosing reasoning effort
 

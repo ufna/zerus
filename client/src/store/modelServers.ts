@@ -63,12 +63,14 @@ export function words(error: unknown): string {
 export function createModelServers(port: Port, clock: Clock = realClock) {
   const [servers, setServers] = createSignal<ModelServer[]>([]);
   const [listed, setListed] = createSignal(false);
+  const [listStale, setListStale] = createSignal(false);
   const [statuses, setStatuses] = createSignal<Record<string, StatusEntry>>({});
   const [upping, setUpping] = createSignal<ReadonlySet<string>>(new Set());
   const [notice, setNoticeSignal] = createSignal<Notice>();
   let listing: Promise<void> | undefined;
   let listVersion = 0;
   let requestedVersion = 0;
+  let metadataOnly: number | undefined;
   let readers = 0, stop: (() => void) | undefined, stopCatalog: (() => void) | undefined;
   const queue: string[] = [];
   const reading = new Set<string>();
@@ -87,7 +89,7 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
   };
   const upKey = (s: string, m: string) => `${s}\n${m}`;
 
-  function adopt(list: ModelServer[]) {
+  function adopt(list: ModelServer[], readStatus = true) {
     const previous = new Map(servers().map((s) => [s.name, s]));
     const names = new Set<string>();
     // Solid's list keeps the focused row when an unchanged server is read again.
@@ -97,11 +99,12 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
       names.add(s.name);
       return old;
     }));
+    setListStale(false);
     setListed(true);
     setStatuses(Object.fromEntries(Object.entries(statuses()).filter(([name]) => names.has(name))));
     for (const name of usage.keys()) if (!names.has(name)) usage.delete(name);
     // A page that shows reads a server it has not read yet, once.
-    if (readers) for (const s of list) if (!entry(s.name).known) refreshStatus(s.name);
+    if (readStatus && readers) for (const s of list) if (!entry(s.name).known) refreshStatus(s.name);
   }
 
   function pump() {
@@ -184,19 +187,31 @@ export function createModelServers(port: Port, clock: Clock = realClock) {
         try {
           const list = await port.list();
           // A prior activation cannot restore a disabled or deleted server.
-          if (readingVersion === listVersion) adopt(list);
+          if (readingVersion === listVersion) adopt(list, readingVersion !== metadataOnly);
         } catch (error) {
-          if (readingVersion === listVersion) { setListed(true); say(words(error), true); }
+          if (readingVersion === listVersion) { setListStale(true); setListed(true); say(words(error), true); }
         }
         // A reactivation during an old read requests exactly one fresh list.
       } while (readingVersion !== listVersion && requestedVersion === listVersion);
     } finally {
       listing = undefined;
+      metadataOnly = undefined;
     }
   }
 
   return {
     servers, listed, statuses, notice, server, entry,
+    // Keep old cards visible on read failure, but never offer those rows
+    // for a new approval after a failed read or suspended discovery.
+    configured: () => listed() && !listStale() ? servers() : [],
+    // A native refusal can mean a changed address. Discard older in-flight
+    // lists and read the local configuration without triggering status.
+    recheckConfigured() {
+      if (!listed()) return;
+      metadataOnly = ++listVersion;
+      setListStale(true);
+      return refreshList();
+    },
     available: () => servers().length > 0,
     upRunning: (s: string, m: string) => upping().has(upKey(s, m)),
     clearNotice: () => say(""),

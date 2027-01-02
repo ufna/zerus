@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { batch, createSignal } from "solid-js";
 import { inTauri } from "../bridge";
+import { modelServers } from "../store/modelServers";
 import { validInput } from "../ui/providers/view";
 import { extensionsPaused } from "./diagnostics";
 import { checkedTargets, sessionOwnerLimit, sessionTargetLimit, validPlacement,
@@ -30,7 +31,7 @@ type Inventory = {
 };
 type Change = "enable" | "renew" | "disable" | "remove";
 type Request = { op: "list" | "add" } | { op: Change; id: string; generation: string; targets?: SessionTarget[] };
-export type ProviderIssue = "invalid" | "destination" | "duplicate" | "limit" | "stale" | "busy" | "unavailable" |
+export type ProviderIssue = "invalid" | "destination" | "server_destination" | "duplicate" | "limit" | "stale" | "busy" | "unavailable" |
   "store" | "read" | "unknown" | "enrolling" | "closing" | "recovered" | "settings_unsupported" | "renew_unsupported" | "renew_unavailable";
 export const providerLimit = 4;
 
@@ -177,6 +178,10 @@ async function send(request: Request) {
       else recovered = reason === "invalid" || reason === "unavailable" ? "destination" : reason;
       return fresh;
     });
+    if (recovered === "destination" && request.op === "enable" && request.targets?.some(target => target.server)) {
+      recovered = "server_destination";
+      await modelServers.recheckConfigured();
+    }
     batch(() => {
       setIssue(recovered);
       setInventory(next);

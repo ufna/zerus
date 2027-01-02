@@ -397,7 +397,7 @@ fn agy_footer(screen: &str) -> Option<String> {
 
 // Codex 0.180 renders a space before a GPT family name even for
 // catalogs that retain the hyphen. Only this separator may differ.
-fn codex_display_alias(label: &str) -> Option<String> {
+pub(super) fn codex_display_alias(label: &str) -> Option<String> {
     let (version, family) = label.rsplit_once('-')?;
     let number = version.strip_prefix("GPT-").or_else(|| version.strip_prefix("gpt-"))?;
     if number.is_empty() || !number.bytes().all(|c| c.is_ascii_digit() || c == b'.')
@@ -791,7 +791,13 @@ fn settings(record: &Value, live_pane: bool) -> Settings {
     }
     if live_pane && process_alive(record) {
         if let Ok(screen) = capture(record) {
-            {
+            if string(record, "agent") == "codex" && record["model_server"].is_object() {
+                let binding = &record["model_server"];
+                let pinned = binding["api_model"].as_str().unwrap_or_else(|| string(binding, "model"));
+                if let Some(model) = super::input::codex_server_model(&screen, pinned) {
+                    value.model = model;
+                }
+            } else {
                 // The native status line also reflects changes made in Terminal
                 // before the next turn writes fresh history. The account catalog
                 // resolves its exact displayed name, never supplies a default.

@@ -95,6 +95,27 @@ describe("model servers", () => {
     expect(store.available()).toBe(false);
   });
 
+  it("rechecks a refused configuration after an older list without probing the new endpoint", async () => {
+    const reads: ((list: ModelServer[]) => void)[] = [];
+    const { store, calls, pending } = fixture({ list: () => new Promise(resolve => reads.push(resolve)) });
+    const stop = store.watchStatus();
+    reads.shift()!([server("old")]);
+    await tick();
+    pending.shift()!();
+    await tick();
+    const earlier = store.refreshList();
+    expect(store.recheckConfigured()).toBe(earlier);
+    expect(store.configured()).toEqual([]);
+    reads.shift()!([server("obsolete")]);
+    await tick();
+    expect(store.configured()).toEqual([]);
+    reads.shift()!([server("new")]);
+    await earlier;
+    expect(store.configured().map(row => row.name)).toEqual(["new"]);
+    expect(calls).toEqual(["status old"]);
+    stop();
+  });
+
   it("shares catalog usage only for visible cards and always reads fresh for confirmation", async () => {
     let calls = 0;
     const { store } = fixture({ sessions: async () => { calls++; return {}; } });

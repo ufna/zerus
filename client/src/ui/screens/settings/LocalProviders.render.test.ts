@@ -8,29 +8,32 @@ import { providerInventory, providerRegistry, type InstalledProvider } from "../
 import { providerAdapters } from "../../../extensions/providerAdapters";
 import { checkedTargets, providerModelSource, validRemoteFolder, type SessionTarget } from "../../../extensions/providerTargets";
 import { localProviders, providerWorkspace, publishInstalledProviders, sameInstallation } from "../../../extensions/providerWorkspace";
+import { pageWorkspaces } from "../../../extensions/workspacePages";
 import { setAccountsPage } from "../../../store/accounts";
 import { applyBatch } from "../../../store/catalog";
+import { modelServers } from "../../../store/modelServers";
 import { settingsReady } from "../../../store/settings";
 import { machineMeta, rowOut } from "../../../store/testing";
 import { detailTab, page, setDetailTab, setPage } from "../../../store/ui";
-import { emptyAccounts, emptyBatch, type Account, type MachineMeta } from "../../../types";
+import { emptyAccounts, emptyBatch, emptyUsage, type Account, type MachineMeta } from "../../../types";
 import { ProviderPage } from "../../providers/ProviderScreen";
 import { ExtensionsSection } from "./Extensions";
 import { settingsIndex } from "./search";
 import { SECTIONS } from "./sections";
 
-const ipc = vi.hoisted(() => ({ registry: vi.fn(), views: vi.fn(), tools: vi.fn(), receipts: vi.fn() }));
+const ipc = vi.hoisted(() => ({ registry: vi.fn(), views: vi.fn(), tools: vi.fn(), receipts: vi.fn(), servers: vi.fn() }));
 vi.mock("@tauri-apps/api/event", async original => ({ ...await original<object>(), listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/core", async original => ({
   ...await original<object>(), invoke: (name: string, args: unknown) => {
     if (name === "extension_packages_list") return Promise.resolve({ revision: 1, packages: [] });
-    if (name === "cancel_content_search") return Promise.resolve();
+    if (name === "cancel_content_search" || name === "reset_archive_pages") return Promise.resolve();
     if (name === "local_provider") {
       const { request } = args as { request: { op: string; action?: string } };
       if (request.op === "tool") return request.action === "receipt" ? ipc.receipts(args) : ipc.tools(args);
       return ipc.registry(args);
     }
     if (name === "provider_views") return ipc.views(args);
+    if (name.startsWith("model_server")) return ipc.servers(name);
     throw new Error(name);
   },
 }));
@@ -81,6 +84,7 @@ afterEach(async () => {
   publishInstalledProviders([]);
   setPage("sessions");
   setDetailTab("activity");
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
@@ -390,9 +394,10 @@ function path(value: string, index?: number) {
 async function setup(localOnly = false, targets = 3) {
   const member = (host: string, provider: string, id: string, label = id) =>
     ({ host, provider, id, label, online: true, installed: true, state: "ready" });
-  const account = { members: localOnly ? [member("", "claude", "review", "Ревью")] :
-    [member("mac", "claude", "remote"), member("", "claude", "native-claude", "Local"),
-    member("mac", "codex", "work"), member("mac", "codex", "other/path")] } as Account;
+  const account = { key: "test", provider: "claude", usage: emptyUsage(),
+    members: localOnly ? [member("", "claude", "review", "Ревью")] :
+      [member("mac", "claude", "remote"), member("", "claude", "native-claude", "Local"),
+        member("mac", "codex", "work"), member("mac", "codex", "other/path")] } as Account;
   vi.spyOn(bridge, "accountFiltersView").mockResolvedValue({ ...emptyAccounts(), accounts: [account] });
   cleanup.push(() => setAccountsPage(emptyAccounts()));
   peer("mac");
@@ -491,8 +496,10 @@ function modelProfiles(revision = 1, auth = "same", supported = true, model = ""
     model_supported: supported, auth_revision: auth, home: "/private/profile", model,
   });
   const accounts = [
-    { key: "shared-group", members: [member("mac", "codex", "work", "remote-key"), member("", "codex", "work", "local-key")] },
-    { key: "other-group", members: [member("", "claude", "work", "claude-key"), member("", "codex", "other", "other-key")] },
+    { key: "shared-group", provider: "codex", usage: emptyUsage(),
+      members: [member("mac", "codex", "work", "remote-key"), member("", "codex", "work", "local-key")] },
+    { key: "other-group", provider: "claude", usage: emptyUsage(),
+      members: [member("", "claude", "work", "claude-key"), member("", "codex", "other", "other-key")] },
   ] as Account[];
   // Keep the shared Accounts loader in legacy ordering for the other fixtures.
   const view = { ...emptyAccounts(), accounts };
@@ -548,6 +555,156 @@ const effortCatalog = (levels: string[]): bridge.AccountModelCatalog => ({
     { id: "two", label: "Two", effort_options: ["medium"] },
     { id: "plain", label: "Plain", effort_options: [] },
   ],
+});
+
+const openai = { name: "work", base_url: "https://models.example/api", kind: "openai", session_preview: true,
+  protocol: "", has_key: true, ssh: "gpu", status: ["read"], up: ["start"] };
+const anthropic = { ...openai, name: "lab", kind: "anthropic", base_url: "http://127.0.0.1:8080" };
+function discoverServers(rows: Partial<bridge.ModelServer>[]) {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  ipc.servers.mockResolvedValue(rows);
+  cleanup.push(createRoot(stop => {
+    pageWorkspaces.find(item => item.id === "workspace.model-servers")!.mount();
+    return stop;
+  }));
+}
+const serverPicker = (index: number) => "Account or model server for session " + index;
+const serverModel = (index: number) => card(ready).querySelector<HTMLInputElement>(
+  'input[aria-label="Model for session ' + index + '"]')!;
+function enterModel(index: number, model: string) {
+  const field = serverModel(index);
+  field.value = model;
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+it("offers only compatible direct servers before visiting their page and sends exact local choices without probing", async () => {
+  discoverServers([openai, anthropic, { ...openai, name: "off", session_preview: false },
+    { ...openai, name: "catalog", protocol: "model-catalog/2" }]);
+  const read = vi.spyOn(bridge, "accountProfileModels").mockResolvedValue(effortCatalog(["high"]));
+  await setup();
+  modelProfiles();
+  const first = choices(serverPicker(1));
+  expect(first.map(option => option.textContent)).toEqual([
+    "Automatic at launch", "work", "other", "Model server work (https://models.example/api)",
+  ]);
+  first[1].click();
+  await settle();
+  choose("Model for session 1", "one");
+  choose("Effort for session 1", "high");
+  choices(serverPicker(1)).at(-1)!.click();
+  expect(combo("Effort for session 1")).toBeNull();
+  expect(review().disabled).toBe(true);
+  enterModel(1, "bad/../id");
+  expect(serverModel(1).getAttribute("aria-invalid")).toBe("true");
+  expect(review().disabled).toBe(true);
+  enterModel(1, "vendor/Model-2.0:tag@a+b");
+  separate(1).click();
+  choose("Agent for session 2", "claude");
+  const second = choices(serverPicker(2));
+  expect(second.map(option => option.textContent)).toEqual([
+    "Automatic at launch", "work", "Model server lab (http://127.0.0.1:8080)",
+  ]);
+  second.at(-1)!.click();
+  enterModel(2, "small");
+  expect(review().disabled).toBe(false);
+  expect(read).toHaveBeenCalledOnce();
+  expect(bridge.accountFiltersView).toHaveBeenCalledExactlyOnceWith(true, [""]);
+  ipc.registry.mockResolvedValueOnce(inventory(running));
+  review().click();
+  await settle();
+  expect(ipc.servers).toHaveBeenCalledExactlyOnceWith("model_servers_list");
+  expect(requests()[1].request.targets).toStrictEqual([
+    { agent: "codex", computer: "", server: { name: "work", root: openai.base_url }, model: "vendor/Model-2.0:tag@a+b", separateFolder: true },
+    { agent: "claude", computer: "", server: { name: "lab", root: anthropic.base_url }, model: "small" },
+    { agent: "codex", computer: "" },
+  ]);
+});
+
+it("refreshes local choices after a refused server review, then clears the server on route, reuse or account changes", async () => {
+  discoverServers([openai]);
+  await setup();
+  const pick = () => choices(serverPicker(1)).find(option => option.textContent?.startsWith("Model server ") &&
+    !option.hasAttribute("aria-disabled"))!.click();
+  pick();
+  enterModel(1, "small");
+  const previous = { agent: "codex", computer: "", server: { name: openai.name, root: openai.base_url }, model: "small" } as const;
+  expect(checkedTargets([previous], 1)).toStrictEqual([previous]);
+  let finish!: () => void;
+  ipc.servers.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve([{ ...openai, base_url: "https://new.example" }]);
+  }));
+  ipc.registry.mockRejectedValueOnce("destination").mockResolvedValueOnce(inventory(ready));
+  review().click();
+  await settle();
+  expect(review().disabled).toBe(true);
+  expect(checkedTargets([previous], 1)).toBeUndefined();
+  finish();
+  await settle();
+  expect(ipc.servers.mock.calls).toEqual([["model_servers_list"], ["model_servers_list"]]);
+  expect(group().querySelector("[role=alert]")?.textContent).toContain("Settings > Model servers");
+  expect(checkedTargets([previous], 1)).toBeUndefined();
+  const button = combo(serverPicker(1));
+  button.click();
+  button.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  expect(button.textContent).toContain("https://models.example/api) (unavailable)");
+  expect(serverModel(1).disabled).toBe(true);
+  expect(review().disabled).toBe(true);
+  pick();
+  expect(combo(serverPicker(1)).textContent).toContain("https://new.example");
+  expect(serverModel(1).value).toBe("");
+  enterModel(1, "small");
+  expect(review().disabled).toBe(false);
+  ipc.servers.mockRejectedValueOnce(new Error("read failed"));
+  await modelServers.refreshList();
+  expect(review().disabled).toBe(true);
+  choose("Computer for session 1", "mac/" + mac);
+  await modelServers.refreshList();
+  expect(serverModel(1)).toBeNull();
+  expect(choices("Account for session 1").map(option => option.dataset.value)).toEqual(["", "work"]);
+  choose("Computer for session 1", "");
+  await settle();
+  pick();
+  enterModel(1, "small");
+  const reuse = card(ready).querySelector<HTMLButtonElement>(".provider-reuse")!;
+  reuse.click();
+  expect(serverModel(1)).toBeNull();
+  reuse.click();
+  expect(combo(serverPicker(1)).textContent).toBe("Automatic at launch");
+  pick();
+  enterModel(1, "small");
+  choose(serverPicker(1), "");
+  expect(serverModel(1)).toBeNull();
+  expect(requests().map(call => call.request.op)).toEqual(["list", "enable", "list"]);
+});
+
+it("rechecks the exact launch shape, server configuration and model limits independently of account catalogs", async () => {
+  const name = "_" + "a".repeat(63), root = "https://models.example/".padEnd(512, "x");
+  const server = { name, root }, model = "x".repeat(120);
+  const target = { agent: "codex", computer: "", server, model } as const;
+  const invalid = [
+    { ...openai, session_preview: false }, { ...openai, name: "legacy", session_preview: undefined },
+    { ...openai, name: "other", protocol: "model-catalog/2" }, { ...openai, name: "future", protocol: "unknown" },
+    { ...openai, name: "duplicate" }, { ...anthropic, name: "duplicate" },
+    ...["", ".hidden", "-option", name + "a", "bad/id"].map(name => ({ ...openai, name })),
+    ...["file:///local", "https://u@models.example", "https://models.example?user", "http://host:0", "http://a/../b",
+      "http://a/b/", "https://models.example/v1", root + "x"].map((base_url, i) => ({ ...openai, name: "bad" + i, base_url })),
+  ];
+  discoverServers([{ ...openai, name, base_url: root }, ...invalid]);
+  await settle();
+  expect(checkedTargets([target], 1)).toStrictEqual([target]);
+  for (const row of invalid)
+    expect(checkedTargets([{ ...target, server: { name: row.name, root: row.base_url } }], 1)).toBeUndefined();
+  const remote = { computer: "mac", machine: mac, folder: "/project" };
+  peer("mac");
+  for (const patch of [
+    { server: null }, { server: { ...server, key: "hidden" } }, { server: { name } }, { server: { root } },
+    { agent: "kimi" }, { agent: "claude" }, { account: "work" }, { effort: "high" }, { selected: {} }, remote,
+    { folder: "/project" }, { separateFolder: false }, { unknown: true },
+    ...[undefined, null, "", ".", "..", "-flags", "/model", "a//b", "a/.", "a/../b", "a/", "a b", "a?", "я", model + "x"]
+      .map(model => ({ model })),
+  ]) expect(checkedTargets([{ ...target, ...patch } as SessionTarget], 1)).toBeUndefined();
+  modelServers.suspendDiscovery();
+  expect(checkedTargets([target], 1)).toBeUndefined();
 });
 
 it("offers only adapter levels on the exact model and profile, preserving explicit none and omitted effort", async () => {
@@ -1070,6 +1227,7 @@ it("rechecks custom choices, keeps failed destination reviews editable and never
   review().click();
   await settle();
   expect(group().querySelector("[role=alert]")?.textContent).toContain("selected computers, folders and sessions");
+  expect(ipc.servers).not.toHaveBeenCalled();
   const entry = providerRegistry.inventory()!.providers[0];
   const local = { agent: "codex", computer: "" } as const;
   const remote = { agent: "claude", computer: "mac", machine: mac, folder: "/example" } as const;

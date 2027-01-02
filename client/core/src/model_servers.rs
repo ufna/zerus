@@ -13,6 +13,52 @@ use std::time::Duration;
 pub const REPLY_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_SERVERS: usize = 64;
 
+/// Refusal constraints for a new session on a configured direct API.
+/// Only the owning CLI resolves the server's credentials and launch options.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DirectServer {
+    pub name: String,
+    pub root: String,
+}
+
+impl DirectServer {
+    pub fn valid(&self, model: &str) -> bool {
+        (1..=64).contains(&self.name.len())
+            && !self.name.starts_with(['-', '.'])
+            && self
+                .name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            && self.root.len() <= 512
+            && self.root.bytes().all(|b| b.is_ascii_graphic())
+            && !self.root.contains(['?', '#', '@', '%', '\\'])
+            && !self.root.ends_with('/')
+            && !self.root.ends_with("/v1")
+            && !self.root.split('/').any(|s| matches!(s, "." | ".."))
+            && ["https://", "http://"].iter().any(|scheme| {
+                self.root
+                    .strip_prefix(scheme)
+                    .is_some_and(|s| !s.is_empty() && !s.starts_with('/'))
+            })
+            && (1..=120).contains(&model.len())
+            && !model.starts_with(['-', '/'])
+            && !model.split('/').any(|s| matches!(s, "" | "." | ".."))
+            && model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.:/@+".contains(&b))
+    }
+
+    /// Compare to the validated local list. Catalogs can map the reviewed
+    /// model to a different API name and need their own evidence.
+    pub fn matches(&self, agent: &str, name: &str, root: &str, kind: &str, protocol: &str) -> bool {
+        self.name == name
+            && self.root == root
+            && protocol.is_empty()
+            && matches!((agent, kind), ("codex", "openai") | ("claude", "anthropic"))
+    }
+}
+
 /// One `hgs model-server` operation.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]

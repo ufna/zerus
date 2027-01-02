@@ -92,6 +92,29 @@ class Renewal(unittest.TestCase):
         req.update(previous=str(req["previous"]), expires=str(req["expires"]))
         return self.request("renew", **req)["providers"][0]
 
+    def test_server_renewal_requires_owner_support_and_preserves_the_original_choice(self):
+        ended, = self.change(self.row, "disable")
+        self.assertEqual(self.change(ended, "remove"), [])
+        target = dict(self.scope, computer="", agent="codex", model="org/fixture:7b",
+                      server=dict(name="lab", root="https://models.example/api"))
+        self.row = self.configure(self.add(), [target, self.local, self.local])
+        self.now += 3600
+        self.end = self.now + 86400
+        api = dict(sessionAuthority=dict(api="session.owner/1", renew=True, observedModel=True))
+        with patch.object(manager.Host, "_call", return_value=api), \
+                self.assertRaisesRegex(manager.Failure, "settings_unsupported"):
+            self.extend()
+        self.assertFalse(self.preflights)
+        self.assertFalse(self.attempts)
+        self.assertEqual(self.request("list"), {"providers": [self.row]})
+        active = self.extend()
+        attempt, = self.attempts
+        slot = attempt["approval"]["slots"][0]
+        self.assertEqual((slot["server"], slot["model"]), (target["server"], target["model"]))
+        self.assertEqual(active, dict(self.row, session=dict(self.row["session"], expires=self.end)))
+        self.now = self.end
+        self.assertEqual(self.request("list")["providers"][0]["session"]["phase"], "expired")
+
     def test_closed_owner_before_publication_leaves_the_team_running(self):
         self.mode = "ineligible"
         with self.assertRaisesRegex(manager.Failure, "stale"):

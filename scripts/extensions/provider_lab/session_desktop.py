@@ -24,7 +24,7 @@ if __package__:
     from .desktop import Failure, _check
     from .protocol import opaque
     from .session_host import (Host, UnsupportedSchema, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes,
-                               _existing_slots, _id, _launch_effort, _session_identity, _session_limits)
+                               _existing_slots, _id, _launch_effort, _server_slot, _session_identity, _session_limits)
 else:
     import channel
     import desktop
@@ -34,7 +34,7 @@ else:
     from desktop import Failure, _check
     from protocol import opaque
     from session_host import (Host, UnsupportedSchema, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes,
-                              _existing_slots, _id, _launch_effort, _session_identity, _session_limits)
+                              _existing_slots, _id, _launch_effort, _server_slot, _session_identity, _session_limits)
 
 
 MAX_OWNERS = 4
@@ -122,7 +122,10 @@ def _targets(scope, machine, count):
         if "account" in item:
             _check(type(item["account"]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", item["account"]))
             spec["account"] = item["account"]
-        if "model" in item:
+        if "server" in item:
+            _check(not alias and _server_slot(item))
+            spec.update(server=item["server"], model=item["model"])
+        elif "model" in item:
             _check("account" in spec and "selected" not in item and type(item["model"]) is str
                    and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}", item["model"]))
             spec["model"] = item["model"]
@@ -135,7 +138,8 @@ def _targets(scope, machine, count):
                    and _session_identity(selected, spec["agent"]), "destination")
             spec["selected"] = selected
         if not alias:
-            local = {k: v for k, v in item.items() if k not in ("computer", "agent", "account", "model", "effort", "selected")}
+            local = {k: v for k, v in item.items()
+                     if k not in ("computer", "agent", "account", "model", "effort", "selected", "server")}
             spec["expected_directory"] = _folder(local)
             target = dict(machine=machine, slots=[spec])
         else:

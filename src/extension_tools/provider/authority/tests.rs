@@ -55,6 +55,42 @@ impl Fixture {
 }
 
 #[test]
+fn a_server_choice_is_explicit_and_never_part_of_legacy_slot_bytes() {
+    let f = Fixture::new();
+    let mut slot = f.approval["slots"][0].clone();
+    let old: Slot = serde_json::from_value(slot.clone()).unwrap();
+    assert!(serde_json::to_value(old).unwrap().get("server").is_none());
+    for bad in [
+        Value::Null,
+        json!(true),
+        json!({}),
+        json!({"name":"lab"}),
+        json!(["lab", "https://example.test"]),
+        json!({"name":"lab","root":"https://example.test","token":true}),
+    ] {
+        slot["server"] = bad;
+        assert!(serde_json::from_value::<Slot>(slot.clone()).is_err());
+    }
+    slot["server"] = json!({"name":"lab","root":"https://example.test"});
+    let pin: Slot = serde_json::from_value(slot.clone()).unwrap();
+    assert_eq!(pin.directory(), Err("slot"));
+    slot["model"] = json!("org/edge:q4");
+    for field in ["account", "effort"] {
+        let mut bad = slot.clone();
+        bad[field] = json!("high");
+        assert_eq!(
+            serde_json::from_value::<Slot>(bad).unwrap().directory(),
+            Err("slot")
+        );
+    }
+    let parsed: Slot = serde_json::from_value(slot.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed).unwrap()["server"],
+        slot["server"]
+    );
+}
+
+#[test]
 fn a_model_guard_cannot_be_added_to_a_default_slot_or_rewritten_on_retry() {
     for pinned in [false, true] {
         let mut f = Fixture::new();

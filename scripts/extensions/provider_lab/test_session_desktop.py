@@ -61,7 +61,8 @@ class Installed(unittest.TestCase):
             return b'{"status":"verified"}'
         if argv[-1].endswith("--describe"):
             return manager._bytes(dict(sessionAuthority=dict(api="session.owner/1", existingSession=True,
-                existingAgents=["codex", "claude", "kimi"], maxTargets=16, observedModel=True, observedEffort=True)))
+                existingAgents=["codex", "claude", "kimi"], maxTargets=16, observedModel=True, observedEffort=True,
+                modelServer=True)))
         if argv[0] == "/usr/bin/ssh":
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             route, op = argv[-2], argv[-1].split()[-2]
@@ -1063,6 +1064,79 @@ class Installed(unittest.TestCase):
                 self.assertNotIn("model", slots[1])
         self.assertEqual(len(self.grants), 2)
         self.assertEqual(self.change(active, "disable")[0]["session"]["phase"], "ended")
+
+    def test_only_the_local_owner_receives_the_reviewed_server_and_model(self):
+        codex = dict(self.scope, agent="codex", computer="", model="org/fixture:7b@main+Q4",
+                     server=dict(name="_Lab-1.test", root="http://[::1]:11434"))
+        claude = dict(self.scope, agent="claude", computer="", separateFolder=True, model="m" * 120,
+                      server=dict(name="x" * 64, root="https://models.example/api".ljust(512, "a")))
+        targets = [codex, self.peer, claude]
+        active = self.configure(self.add(), targets)
+        local, peer = self.grants.values()
+        self.assertEqual(active["session"]["placements"],
+                         [dict(agent=p["agent"], computer=p["computer"]) for p in targets])
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        with closing(manager.Host(self.path(active["id"]), cli="/unused")) as host:
+            port = host.connect(host.generation)
+            keys = port({"op": "targets"})["targets"]
+            start = dict(op="start", id="worker", target=keys[0])
+            self.assertEqual(port(start), {"status": "unknown"})
+            row = host.db.execute("SELECT * FROM effects").fetchone()
+            origin = dict(machine_id=self.machine, launch_id=row["request"], run_id=str(uuid.uuid4()),
+                          conversation_id=str(uuid.uuid4()))
+            host._record(row, "confirmed", origin=manager._bytes(origin))
+            member = dict(handle=port(start)["session"], label="Worker", primary=True)
+            report = dict(groups=[dict(id="team", label="Team", members=[member])])
+            groups, _ = manager.session_views._project_groups(host, report)
+            self.assertEqual(set(groups["groups"][0]["members"][0]),
+                             {"label", "primary", "machine", "launch", "run", "conversation"})
+            for idx, spec, slot in ((0, codex, local["slots"][0]), (2, claude, local["slots"][1])):
+                self.assertEqual(slot, dict(agent=spec["agent"], target=keys[idx], slot=0, folder=self.scope["folder"],
+                                            expected_directory=[int(self.scope["device"]), int(self.scope["inode"])],
+                                            model=spec["model"], server=spec["server"]))
+                self.assertEqual(host.targets[keys[idx]]["slots"][0]["server"], spec["server"])
+                for private in (spec["model"], spec["server"]["name"], spec["server"]["root"]):
+                    self.assertNotIn(private, json.dumps([active, peer, keys, groups]))
+        ended, = self.change(active, "disable")
+        self.assertEqual(self.change(ended, "remove"), [])
+
+    def test_server_requests_require_a_new_local_slot_and_a_canonical_root(self):
+        server = dict(name="fixture", root="https://models.example/api")
+        valid = dict(self.scope, agent="codex", computer="", model="model", server=server)
+        selected, origin = self.selected(valid)
+        bad = [dict(self.peer, model="model", server=server), dict(valid, account="account"), dict(valid, effort="low"),
+               dict(valid, agent="kimi"), selected, dict(valid, existing=origin), dict(valid, inode="0"),
+               {k: v for k, v in valid.items() if k != "model"}]
+        bad.extend(dict(valid, server=value) for value in (None, "fixture", [], {}, dict(name="fixture"),
+                   dict(server, key="unexpected"), dict(server, kind="openai"), dict(server, model="model")))
+        bad.extend(dict(valid, server=dict(server, name=value)) for value in
+                   (None, "", "-name", ".name", "a" * 65, "bad/name", "a b", "a:b", "ü"))
+        bad.extend(dict(valid, server=dict(server, root=value)) for value in
+                   (None, "", "ftp://models.example", "https:///api", "http://:80/api", "https://[bad", "https://a:0",
+                    "https://a:65536", "https://a:", "https://a|b", "https://<host>", "https://ü", "https://a b",
+                    "https://a\tb", "https://a/.",
+                    "https://a/../b", "https://a/%3F", "https://a?query", "https://a#fragment", "https://u:p@a",
+                    "http://a\\b", "https://a/", "https://a/v1", "https://a/api/v1", "https://a/".ljust(513, "a")))
+        bad.extend(dict(valid, model=value) for value in
+                   (None, "", "-flag", "/id", ".", "..", "a//b", "a/../b", "a/./b", "a/", "a b", "ü", "a" * 121))
+        ready = self.add()
+        for item in bad:
+            with self.subTest(item=item), self.assertRaises(manager.Failure):
+                self.configure(ready, [self.local, self.peer, item])
+        self.assertFalse(self.calls)
+        self.assertEqual(self.request("list"), {"providers": [ready]})
+
+    def test_server_unsupported_does_not_authorize_an_account_fallback(self):
+        target = dict(self.scope, agent="codex", computer="", model="fixture",
+                      server=dict(name="lab", root="http://127.0.0.1:8000"))
+        with patch.object(manager.Host, "_call", return_value=dict(
+                sessionAuthority=dict(api="session.owner/1", observedModel=True))), \
+                self.assertRaisesRegex(manager.Failure, "settings_unsupported"):
+            self.configure(self.add(), [target, self.local, self.peer])
+        pending, = self.request("list")["providers"]
+        self.assertEqual(pending["session"]["phase"], "enrolling")
+        self.assertEqual(self.change(pending, "disable")[0]["session"]["phase"], "ended")
+        self.assertFalse(self.calls)
 
     def test_effort_stays_private_and_pinned_to_the_requested_new_slot(self):
         targets = [dict(self.peer, account="remote", model="test", effort="persistent"),

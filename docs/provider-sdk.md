@@ -132,6 +132,11 @@ prefixes `studio`, `zerus` and `review` are reserved.
    The [owner's model check](provider-sessions.md#choosing-a-model)
    can refuse a launch or a later message.
 
+   For a new local session, you can also select a
+   [configured model server](provider-sessions.md#choosing-a-model-server)
+   and enter its exact model ID. This requires the model server preview.
+   The native review shows which endpoint can receive your project data.
+
    By default new sessions share one folder per computer. Turn on **Separate folder**
    for each new session that needs a different working directory. For
    remote sessions enter the absolute paths of existing folders.
