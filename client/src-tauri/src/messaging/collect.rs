@@ -143,7 +143,7 @@ impl Batch {
             }
         })
     }
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn expire(&mut self) {
         self.phase = Phase::Timed(0);
     }
