@@ -98,6 +98,11 @@ def frame_times(event, wall):
     if batch := event.get("batch"):
         for key in ("received", "decoded", "applying"):
             result[key] = round(batch[key] - wall, 1)
+        if "rows" in batch or "ms" in batch:
+            rows, ms = batch.get("rows"), batch.get("ms")
+            if type(rows) is not int or rows < 1 or type(ms) is not int or ms < 0:
+                raise RuntimeError("Invalid launch batch measurement")
+            result.update(batch_rows=rows, batch_ms=ms)
     if "totals" in event:
         result["to_frame"] = event["totals"]
     if "arrival" in event:

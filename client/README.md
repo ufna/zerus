@@ -1672,6 +1672,11 @@ unchanged rows keep their identity and DOM. Only the selected session's Activity
 is followed (newest 100 events); scrolling to the top reads earlier events with
 `after`.
 
+Activity resolves file links and media previews by the source's full row
+ID. Loading another catalog page leaves mounted preview subscriptions
+alone. Changing the source or its working directory updates the preview
+scope. Removing the row drops the previews until that identity returns.
+
 The session list anchors the first surviving visible row when entries change
 above it. It commits the new range and row keys together. A selected launch
 can arrive in the default project before the creation worker places it.

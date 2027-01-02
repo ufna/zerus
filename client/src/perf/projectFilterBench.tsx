@@ -54,6 +54,10 @@ async function run() {
 
   render(() => <><SessionList /><MenuLayer /></>, document.getElementById("root")!);
   await settle();
+  if (import.meta.env.VITE_BENCH_PREVIEWS === "1") {
+    const { previewBench } = await import("./previewBench");
+    return previewBench(apply);
+  }
   if (import.meta.env.VITE_BENCH_REVEAL === "1") return revealBench(apply);
   const mixed = import.meta.env.VITE_BENCH_MIXED === "1";
   const paged = Number(import.meta.env.VITE_BENCH_PAGES);

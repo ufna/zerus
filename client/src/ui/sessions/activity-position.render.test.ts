@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { batch, createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
-import type { ActivityEvent, CardView, ComposerView, QuestionView } from "../../types";
+import { emptyBatch, type ActivityEvent, type CardView, type ComposerView, type QuestionView } from "../../types";
+import { rowOut } from "../../store/testing";
 import questionCards from "../../../fixtures/question-card-v1.json";
 import * as ui from "../../store/ui";
 import { setLinkedPosition } from "../../store/linkedPosition";
@@ -634,6 +635,44 @@ it("honors an enabled navigation click once the existing scroll gesture settles"
   expect(view.host.querySelector("#item-s1")!.getBoundingClientRect().top).toBe(0);
 });
 
+function previewRow(computer: string) {
+  const row = rowOut(computer, 1, { cwd: "/work" });
+  catalog.applyBatch({ ...emptyBatch(), upserts: [row] });
+  onTestFinished(() => catalog.applyBatch({ ...emptyBatch(), replaces: [{ computer, rows: [] }] }));
+  return catalog.rowId(computer, row.key);
+}
+
+it("keeps visible previews subscribed while unrelated catalog pages arrive", async () => {
+  vi.stubGlobal("IntersectionObserver", undefined);
+  const cancel = vi.fn();
+  const preview = vi.spyOn(mediaStore, "previewMedia").mockImplementation(() => cancel);
+  const view = mount();
+  const computer = "preview-peer";
+  previewRow("other-peer");
+  const key = previewRow(computer);
+  view.setTarget(key);
+  view.setRows(events(1, 4).map(e => ({ ...e, detail: `[preview](file${e.seq}.png)` })));
+  await settle();
+  expect(preview).toHaveBeenCalledTimes(4);
+  expect(preview).toHaveBeenCalledWith(expect.objectContaining({ sessionKey: key, computer, cwd: "/work" }), "file1.png");
+  for (let page = 0; page < 8; page++) {
+    const upserts = Array.from({ length: 16 }, (_, i) => rowOut(computer, 2 + page * 16 + i));
+    catalog.applyBatch({ ...emptyBatch(), upserts });
+  }
+  expect(cancel).not.toHaveBeenCalled();
+  expect(preview).toHaveBeenCalledTimes(4);
+
+  const changed = rowOut(computer, 1, { cwd: "/other" });
+  catalog.applyBatch({ ...emptyBatch(), upserts: [changed] });
+  expect(cancel).toHaveBeenCalledTimes(4);
+  expect(preview).toHaveBeenCalledWith(expect.objectContaining({ sessionKey: key, cwd: "/other" }), "file1.png");
+  catalog.applyBatch({ ...emptyBatch(), removes: [changed] });
+  expect(cancel).toHaveBeenCalledTimes(8);
+  expect(view.scroller.querySelector(".media-strip")).toBeNull();
+  catalog.applyBatch({ ...emptyBatch(), upserts: [changed] });
+  expect(preview).toHaveBeenCalledTimes(12);
+});
+
 it("removes reply previews on revision and disable without changing the message", async ({ onTestFinished }) => {
   const id = "activity.reply-media";
   onTestFinished(async () => { await setExtensionEnabled(id, true); });
@@ -641,7 +680,7 @@ it("removes reply previews on revision and disable without changing the message"
   const cancel = vi.fn();
   const preview = vi.spyOn(mediaStore, "previewMedia").mockImplementation(() => cancel);
   const view = mount();
-  vi.spyOn(catalog, "orderedRows").mockReturnValue([{ key: view.target(), computer: "", machine: "local", cwdPath: "/work" } as Session]);
+  view.setTarget(previewRow(""));
   const detect = vi.spyOn(media, "mediaReferences");
   const revise = async (file: string) => {
     view.setRows([
@@ -680,7 +719,8 @@ it("replays only the active group's finished results and retires old previews wi
   const preview = vi.spyOn(mediaStore, "previewMedia").mockImplementation(() => cancel);
   const detect = vi.spyOn(media, "toolMedia");
   const view = mount();
-  vi.spyOn(catalog, "orderedRows").mockImplementation(() => [{ key: view.target(), computer: "", machine: "local", cwdPath: "/work" } as Session]);
+  view.setTarget(previewRow(""));
+  const other = previewRow("other");
   const result = (file: string): ActivityEvent => ({ seq: 4, type: "PostToolUse", tool: "Bash", detail: "Saved /" + file + ".png" });
   const revise = (file: string) => view.setRows([
     { ...result("parent"), seq: 1, inherited_from: "parent" },
@@ -699,10 +739,10 @@ it("replays only the active group's finished results and retires old previews wi
   expect(detect).toHaveBeenCalledTimes(1);
   revise("queued");
   await setExtensionEnabled(id, true);
-  batch(() => { view.setTarget("other"); revise("final"); });
+  batch(() => { view.setTarget(other); revise("final"); });
   await settle();
   expect(preview).toHaveBeenCalledTimes(2);
-  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: "other" }), "/final.png");
+  expect(preview).toHaveBeenLastCalledWith(expect.objectContaining({ sessionKey: other }), "/final.png");
   expect(view.scroller.querySelector(".media-name")?.textContent).toBe("final.png");
   revise("fixed"); await settle();
   expect(view.scroller.querySelector(".media-name")?.textContent).toBe("fixed.png");
