@@ -970,12 +970,19 @@ it.each(["en", "ru"] as const)("keeps a synthetic manager's native queue and ref
   expect(host.querySelector(".act-queue-source")?.textContent).toBe(labels.origin);
   expect(host.querySelector(".act-queue-text")?.textContent).toContain(helperBody);
   expect(host.querySelector(".act-queue-text")?.textContent).not.toContain("zerus://");
+  expect(host.querySelector("[data-agent-queue]")?.textContent).toContain(helperBody);
+  expect(host.querySelector("[data-agent-queue]")?.textContent).not.toContain("zerus://");
+  expect(host.querySelector("[data-agent-queue] strong")?.textContent).toBe("1");
+  host.querySelector<HTMLButtonElement>("[data-agent-queue] .queue-index-row")!.click();
+  expect(host.querySelector(".agent-queue-body")?.textContent).toContain(helperBody);
   const unavailable = lang === "ru" ? "Время постановки в очередь неизвестно" : "Queue time unavailable";
   expect(host.querySelector(".act-queue-time")?.textContent).toBe(unavailable);
   const legacyQueue = { ...queue,
     text: '❯ <zerus-message from="kimi/example/helper" host="fixture" reference="zerus://session?…\n❯ Another item',
     entry_times: [{ row: 0, queued_at: 1792271374 }] };
   publish({ ...refusal, previous_message_pending: true, queue: legacyQueue });
+  expect(host.querySelector("[data-agent-queue] strong")?.textContent).toBe("2");
+  expect(host.querySelector(".agent-queue-body")).toBeNull();
   expect([...host.querySelectorAll(".act-queue-time")].map(node => node.textContent)).toEqual([unavailable, unavailable]);
   expect(host.querySelector(".act-queue-source")?.textContent).toBe(labels.origin);
   publish({ ...refusal, previous_message_pending: true });
@@ -1668,6 +1675,8 @@ it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past s
   const timer = () => card()?.querySelector('[role="timer"]')?.textContent;
   const queued = { native_queue_state: "queued" };
   publish(2, queued);
+  expect(host.querySelector("[data-agent-queue] .icard-title")?.textContent)
+    .toBe(lang === "ru" ? "В очереди Codex" : "Queued in Codex");
   expect(card()?.textContent).toContain(lang === "ru" ? "В очереди Codex" : "Queued in Codex");
   expect(card()?.textContent).toContain(lang === "ru" ? "нескольких диалогов" : "Several conversations");
   expect(card()?.textContent).toContain(lang === "ru" ? "на следующем ходу" : "on its next turn");
@@ -1684,6 +1693,7 @@ it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past s
   expect(card()?.querySelector('[role="link"]')?.textContent).toBe(receipt.sender);
   expect(card()?.querySelector('button:not([role="link"])')).toBeNull();
   publish(4, { ...queued, native_queued_message_id: "malformed" });
+  expect(host.querySelector("[data-agent-queue]")).toBeNull();
   expect(card()?.querySelector('[role="status"]')).toBeNull();
   publish(5, { ...queued, conversation_id: "another-conversation" });
   expect(card()).toBeNull();
@@ -1706,11 +1716,13 @@ it("keeps queued peer messages visible when a later answer replaces the pending 
   ] });
   const card = () => host.querySelector(".act-zerus-submission");
   publish(2, [peer(1), peer(2)], true);
+  expect(host.querySelector("[data-agent-queue] strong")?.textContent).toBe("2");
   expect(card()?.textContent).toContain("1 of 2");
   expect(card()?.textContent).toContain("Peer message 2");
   card()!.querySelector<HTMLButtonElement>('[aria-label="Older queued message"]')!.click();
   expect(card()?.textContent).toContain("Peer message 1");
   publish(3, [peer(1), peer(2), { ...peer(3), run_id: "stale" }, { ...peer(4), native_queue_state: "consumed" }]);
+  expect(host.querySelector("[data-agent-queue] strong")?.textContent).toBe("2");
   expect(card()?.textContent).toContain("2 of 2");
   expect(card()?.textContent).toContain("Peer message 1");
   publish(4, [peer(2)]);
@@ -1718,6 +1730,52 @@ it("keeps queued peer messages visible when a later answer replaces the pending 
   expect(card()?.querySelector('[aria-label="Older queued message"]')).toBeNull();
   publish(5, []);
   expect(card()).toBeNull();
+  expect(host.querySelector("[data-agent-queue]")).toBeNull();
+});
+
+it("shows four live peer submissions beside an empty Zerus queue and keeps the selected message across refreshes", async () => {
+  const row = fixtureRow("Queue while compacting");
+  vi.mocked(bridge.composerOpen).mockResolvedValue(sessionComposer(row));
+  const key = (await open(row)).slice(1);
+  const scope = { run_id: row.run_id, conversation_id: row.conversation_id };
+  const peer = (id: number) => ({
+    ...scope, request_id: uuid(id), submitted_at: now() - 4700 + id, sender: "codex/example/helper-" + id,
+    preview: (id === 2 ? "From codex/example/helper-2 zerus://session?machine=11111111-1111-4111-8111-111111111111&host=fixture&name=codex%2Fexample%2Fhelper-2&run=fixture-run\n" : "")
+      + "Please review " + id + "\n" + "more ".repeat(100) + "last line", transport: "codex_queue",
+    native_queue_state: "queued", native_queued_message_id: uuid(id + 10), shared_terminal: true,
+  });
+  const publish = (rev: number, ids: number[]) => receive({ ...emptyBatch(), activity: [
+    { computer: "", key, kind: "state", payload: { rev, value: { ...scope, phase: "compacting",
+      previous_message_pending: true, pending_zerus_submission: peer(4), queued_zerus_submissions: ids.map(peer) } } },
+  ] });
+  const panel = () => host.querySelector<HTMLElement>("[data-agent-queue]")!;
+  const buttons = () => [...panel().querySelectorAll<HTMLButtonElement>(".queue-index-row")];
+  publish(2, [4, 3, 2, 1]);
+  expect(host.querySelector("[data-queue-index] strong")?.textContent).toBe("0");
+  expect(panel().querySelector("strong")?.textContent).toBe("4");
+  expect(panel().querySelector(".queue-since")?.textContent).toContain("since");
+  expect(buttons().map(b => b.querySelector(".queue-index-state")?.textContent)).toEqual(["helper-1", "helper-2", "helper-3", "helper-4"]);
+  expect(panel().textContent).not.toContain("last line");
+  const chosen = buttons()[1];
+  expect(chosen.querySelector(".irow-val")?.textContent).toMatch(/^Please review 2/);
+  chosen.click();
+  expect(chosen.getAttribute("aria-expanded")).toBe("true");
+  expect(panel().querySelector(".agent-queue-body")?.textContent).toContain("zerus://session?");
+  expect(panel().querySelector(".agent-queue-body")?.textContent).toContain("codex/example/helper-2");
+  expect(panel().querySelector(".agent-queue-body")?.textContent).toContain("last line");
+  publish(3, [4, 3, 2]);
+  expect(buttons()[0]).toBe(chosen);
+  expect(chosen.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector(".cmp-queue b")?.textContent).toBe("3");
+  host.querySelector<HTMLButtonElement>(".cmp-queue")!.click();
+  expect(host.querySelectorAll(".queue-pop .act-queue-message")).toHaveLength(3);
+  expect(host.querySelector(".queue-pop .act-queue-head button")).toBeNull();
+  host.querySelector<HTMLButtonElement>(".queue-close")!.click();
+  panel().querySelector<HTMLButtonElement>(".icard-toggle")!.click();
+  expect(buttons()).toHaveLength(0);
+  expect(panel().querySelector("strong")?.textContent).toBe("3");
+  activity.applyActivity([{ computer: "", key, kind: "connection", payload: { ready: false } }]);
+  expect(host.querySelector("[data-agent-queue]")).toBeNull();
 });
 
 it.each(["en", "ru"] as const)("keeps a submitted optional answer visible through Codex compaction in %s", async lang => {
@@ -1962,15 +2020,19 @@ it("counts only the current OpenCode inbox and offers its existing removal capab
   replace("queued");
   expect(count()).toBe("1");
   expect(pop().textContent).toContain("Keep this");
+  expect(host.querySelector("[data-agent-queue]")?.textContent).toContain("Keep this");
+  expect(host.querySelector("[data-agent-queue]")?.textContent).not.toContain("Other turn");
   expect(pop().textContent).not.toContain("Other turn");
   expect(pop().querySelector(".act-local-actions")).toBeNull();
   state(2);
   replace("not_delivered");
   expect(pop().textContent).toContain("Not delivered");
+  expect(host.querySelector("[data-agent-queue]")?.textContent).toContain("Not delivered");
   expect(pop().querySelector(".act-local-actions button")?.textContent).toBe("Remove");
   activity.applyActivity([false, true].map(ready => ({ computer: "", key, kind: "connection" as const, payload: { ready } })));
   state(1);
   expect(count()).toBe("0");
+  expect(host.querySelector("[data-agent-queue]")).toBeNull();
   replace("queued");
   expect(count()).toBe("1");
   replace();
@@ -3769,9 +3831,11 @@ it("refreshes the green Codex task message in place while the next message stays
   const stamp = () => card()?.querySelector("[data-delivery]");
   publish(2, "queued");
   await vi.waitFor(() => expect(stamp()?.textContent).toBe("Queued in Codex"));
+  expect(host.querySelector("[data-agent-queue] strong")?.textContent).toBe("2");
   const original = card();
   publish(3, "consumed");
   await vi.waitFor(() => expect(stamp()?.textContent).toBe("Received by Codex"));
+  expect(host.querySelector("[data-agent-queue] strong")?.textContent).toBe("1");
   expect(stamp()?.getAttribute("data-delivery")).toBe("sent");
   publish(4);
   await vi.waitFor(() => expect(stamp()?.textContent).toBe("Sent"));

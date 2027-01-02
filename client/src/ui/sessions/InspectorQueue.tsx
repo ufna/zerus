@@ -1,4 +1,4 @@
-import { For, Show, batch, createComputed, createContext, createEffect, createMemo, createSignal, on, onCleanup, onMount, useContext } from "solid-js";
+import { For, Show, batch, createComputed, createEffect, createMemo, createSignal, on, onCleanup, onMount, useContext } from "solid-js";
 import type { ComposerView, WaitingMessage } from "../../types";
 import { composer } from "../../store/composer";
 import { draftKey } from "../../store/draftKeys";
@@ -6,15 +6,16 @@ import { now, selected, subagentOpen, setSubagentOpen, setDetailTab } from "../.
 import { pageHidden } from "../../store/visibility";
 import { motionReduced } from "../motion";
 import { tr } from "../../i18n";
-import { Icon } from "../lib/icons";
+import { AGENT_LABEL, AgentGlyph, Icon } from "../lib/icons";
+import { createAgentQueue, partitionQueue } from "./agent-queue";
+import { QueueIndex, queuedDate } from "./queue-index-context";
+import { submissionExcerpt } from "./peer-submissions";
+import type { AgentMessage } from "./queue-message";
 import { clockOf, dayMonth, zonedTimeOf } from "../lib/dates";
 import { terminalWait, type Session } from "./types";
 import { QUEUED_ORIGINAL_LIMIT, requestQueuedOriginalJump, sameQueueSelection, type QueuedOriginal, type QueuedOriginalJump, type QueueSelection } from "./queued-original-navigation";
 
 type IndexRow = { original: QueuedOriginal; text: string; at?: Date; state: WaitingMessage["state"] | "terminal" | "earlier" | "new-turn" };
-
-export const queuedDate = (at?: number) =>
-  at !== undefined && at > 0 && at < 253_402_300_800 ? new Date(at * 1000) : undefined;
 
 function queueSelection(session: Session | undefined, view: ComposerView | null | undefined,
   opening: boolean, child: string | undefined): QueueSelection | undefined {
@@ -46,13 +47,15 @@ const stateLabel = (state: IndexRow["state"]) => state === "terminal" ? tr("Wait
 
 /** One selection and navigation guard for the Activity and inspector shortcuts. */
 export function createQueueIndex(previewing: () => boolean) {
+  const agent = createAgentQueue();
   const selection = createMemo(() => queueSelection(selected(), composer.view(), composer.opening(), subagentOpen()),
     undefined, { equals: (a, b) => b ? sameQueueSelection(a, b) : !a });
+  const pending = createMemo(() => partitionQueue(selection() ? composer.waitingMessages() : [], agent.provider()?.items ?? []));
   // Keep the focused row mounted through draft edits and unrelated view refreshes.
   const rows = createMemo<IndexRow[]>((previous) => {
     const scope = selection(), session = selected();
     if (!scope || !session) return [];
-    const next = inspectorQueueRows(session, scope, composer.waitingMessages());
+    const next = inspectorQueueRows(session, scope, pending().local);
     return next.map(row => previous.find(old => old.original.requestId === row.original.requestId
       && sameQueueSelection(old.original, row.original) && old.state === row.state
       && old.text === row.text && old.at?.getTime() === row.at?.getTime()) ?? row);
@@ -91,10 +94,9 @@ export function createQueueIndex(previewing: () => boolean) {
   const since = () => { const stamp = oldestTime(); return stamp && tr("since %1", stamp); };
   const paused = () => rows()[0]?.state === "failed" || rows()[0]?.state === "unknown";
   const attention = () => paused() || rows()[0]?.state === "terminal";
-  return { rows, selection, open, previewing, oldestTime, since, time, paused, attention };
+  return { rows, selection, open, previewing, oldestTime, since, time, paused, attention,
+    agent, native: () => pending().native };
 }
-
-export const QueueIndex = createContext<ReturnType<typeof createQueueIndex>>();
 
 export function ActivityQueueSummary() {
   const queue = useContext(QueueIndex)!;
@@ -159,8 +161,12 @@ export function InspectorQueue() {
   const queue = useContext(QueueIndex)!;
   const rows = queue.rows;
   const motion = queueMotion(queue);
+  const agentScope = createMemo(() => {
+    const s = selected();
+    if (s && !queue.previewing() && queue.native().length) return JSON.stringify([s.key, s.runId, s.conversationId, s.agent]);
+  });
   const empty = () => queue.selection() ? tr("Empty") : composer.opening() ? tr("Loading…") : tr("Unavailable");
-  return (
+  return <>
     <section class="icard queue-index" data-queue-index aria-label={tr("Zerus queue")}>
       <header class="icard-head">
         <span class="icard-title">{tr("Zerus queue")}</span>
@@ -201,5 +207,72 @@ export function InspectorQueue() {
         }}</For>
       </ol>
     </section>
-  );
+    <Show keyed when={agentScope()}>{_scope =>
+      <InspectorAgentQueue agent={selected()!.agent} />
+    }</Show>
+  </>;
+}
+
+/** Reading a native message must never offer, edit or interrupt it. */
+function InspectorAgentQueue(props: { agent: Session["agent"] }) {
+  const queue = useContext(QueueIndex)!;
+  const rows = queue.native;
+  const title = () => tr("Queued in %1", AGENT_LABEL[props.agent]);
+  const [collapsed, setCollapsed] = createSignal(false);
+  const oldest = createMemo(() => queuedDate(rows()[0]?.queuedAt));
+  const byId = createMemo(() => {
+    // Anonymous terminal rows have only a position. A replacement at that
+    // position must not inherit expansion, even when the screen ID is reused.
+    const screen = queue.agent.provider()?.screen;
+    return new Map(rows().map(row => [screen ? JSON.stringify([row.id, row.sender, row.body]) : row.id, row]));
+  });
+  return <section class="icard queue-index agent-queue" classList={{ closed: collapsed() }}
+    data-agent-queue aria-label={title()}>
+    <header class="icard-head">
+      <button type="button" class="icard-toggle" aria-expanded={!collapsed()} onClick={() => setCollapsed(v => !v)}>
+        <AgentGlyph agent={props.agent} size={16} />
+        <span class="icard-title">{title()}</span>
+        <strong>{rows().length}</strong>
+        <Icon name="chevron-down" size={14} class="icard-chev" />
+        <Show when={oldest()}>{at => <span class="queue-since" title={zonedTimeOf(at())}>{tr("since %1", queue.time(at()))}</span>}</Show>
+      </button>
+    </header>
+    <Show when={!collapsed()}>
+      <ol class="agent-queue-list">
+        <For each={[...byId().keys()]}>{(id, index) =>
+          <AgentQueueRow item={byId().get(id)!} number={index() + 1} />
+        }</For>
+      </ol>
+    </Show>
+  </section>;
+}
+
+function AgentQueueRow(props: { item: AgentMessage; number: number }) {
+  const [expanded, setExpanded] = createSignal(false);
+  const sender = () => props.item.sender;
+  const failed = () => props.item.inbox?.state === "not_delivered";
+  const text = () => props.item.body || (props.item.attachments?.length ? tr("Message with files") : tr("Preview unavailable"));
+  const excerpt = createMemo(() => submissionExcerpt(text(), sender()));
+  return <li><div class="queue-index-clip">
+    <button type="button" class="queue-index-row" classList={{ attention: failed() }}
+      aria-expanded={expanded()} onClick={() => setExpanded(v => !v)}>
+      <span class="queue-index-number">{props.number}</span>
+      <span class="queue-index-meta">
+        <span class="queue-index-state ell" title={sender() && tr("Sender declared as %1", sender()!)}>
+          {failed() ? tr("Not delivered") : sender()?.split("/").pop() || tr("Queued")}
+        </span>
+        <Show when={props.item.attachments?.length}><Icon name="paperclip" size={13} /></Show>
+        <Show when={props.item.at}>{at => <time>{at()}</time>}</Show>
+      </span>
+      <span class="queue-index-link"><Icon name={expanded() ? "chevron-down" : "chevron-right"} size={14} /></span>
+      <Show when={!expanded()}><span class="irow-val">{excerpt()}</span></Show>
+    </button>
+    <Show when={expanded()}>
+      <div class="agent-queue-body" tabindex="0">
+        <Show when={sender()}>{name => <div class="dim">{tr("Sender declared as %1", name())}</div>}</Show>
+        {text()}
+        <For each={props.item.attachments}>{file => <div class="dim"><Icon name="paperclip" size={13} /> {file.caption}</div>}</For>
+      </div>
+    </Show>
+  </div></li>;
 }

@@ -3328,6 +3328,7 @@
   "Preview images and videos linked in agent replies. Attachments and tool results stay available.": "Показывать изображения и видео по ссылкам в ответах агента. Вложения и результаты работы инструментов остаются доступны.",
   "Preview of the first %1 characters": "Первые %1 символов текста",
   "Preview on computer": "Предпросмотр на компьютере",
+  "Preview unavailable": "Предпросмотр недоступен",
   "Preview warnings close with this file. A signed update can save a warning for its rollback copy.": "Предупреждения в предпросмотре видны, пока открыт файл. При подписанном обновлении предупреждение для резервной копии может сохраниться.",
   "Previous answer": "Предыдущий ответ",
   "Previous image": "Предыдущее изображение",

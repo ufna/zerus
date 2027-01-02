@@ -3790,6 +3790,14 @@ or select a row in **Plan & agents** to see that original in Activity.
 When the agent is **Ready** but the queue is paused, **Review first message**
 on a later card takes you to the blocker without retrying or removing it.
 
+When the agent reports pending messages, **Plan & agents** shows a separate
+card below **Zerus queue**, for example **Queued in Codex**. Expand a row
+to read the available text and file names without sending or editing it.
+The card shows the sender and queue time when available. It includes live
+Codex messages from other sessions, the OpenCode inbox and supported terminal
+queue previews. A terminal preview can be incomplete. The card disappears
+when the current session no longer reports queued messages or disconnects.
+
 When Claude is idle and the first queued message is ready but the prompt
 cache has expired, open that session to choose how to proceed. **Send with full
 context** applies only to that message. **Compact and continue** waits for

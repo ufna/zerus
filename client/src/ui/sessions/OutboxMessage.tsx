@@ -6,7 +6,7 @@ import { composer } from "../../store/composer";
 import { setDetailTab } from "../../store/ui";
 import { askedTimeOf, zonedTimeOf } from "../lib/dates";
 import { Icon } from "../lib/icons";
-import { QueueIndex, queuedDate } from "./InspectorQueue";
+import { QueueIndex, queuedDate } from "./queue-index-context";
 import { statusMotion } from "./row-motion";
 import type { ActivityItem, OutboxItem } from "./types";
 
