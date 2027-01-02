@@ -62,7 +62,7 @@ class Findings(unittest.TestCase):
         self.assertEqual((self.w.MESSAGE_BYTES, self.w.RESULT_TEXT_BYTES), (1024, 384))
         # Keep the public scripted owner and its exact, one-use request journal.
         port = types.SimpleNamespace(valid_request=session_host._session_request)
-        for item in (patch.object(base, "w", self.w), patch.object(base, "lab", port)):
+        for item in (patch.object(base, "w", self.w), patch.object(base, "protocol", port)):
             item.start()
             self.addCleanup(item.stop)
         self.fresh()

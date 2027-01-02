@@ -11,8 +11,9 @@ from unittest.mock import patch
 import uuid
 
 if __package__:
-    from . import session_host as host
+    from . import protocol, session_host as host
 else:
+    import protocol
     import session_host as host
 
 
@@ -237,7 +238,7 @@ class Operator(unittest.TestCase):
                 expected = type(value) is int and value == 384 and item["op"] == "send"
                 for request in (item, dict(op="receipt", request=item)):
                     self.assertEqual(host._session_request(request), expected)
-                    self.assertEqual(self.port(request), host.lab.refused("invalid"))
+                    self.assertEqual(self.port(request), protocol.refused("invalid"))
         self.assertEqual(h.audit(), [])
 
     def test_result_text_is_one_printable_line_no_longer_than_384_utf8_bytes(self):
@@ -349,7 +350,7 @@ class Operator(unittest.TestCase):
         h = self.install()
         request = dict(op="start", id="0", target=self.targets[0])
         for key in ("existing", "origin", "name"):
-            self.assertEqual(self.port(dict(request, **{key: origin})), host.lab.refused("invalid"))
+            self.assertEqual(self.port(dict(request, **{key: origin})), protocol.refused("invalid"))
         self.assertEqual(self.start(0), {"status": "unknown"})
         entry, = h.audit()
         lookup = dict(h._owner(self.machine), request=entry["request"], input_sha256=entry["digest"])
@@ -375,7 +376,7 @@ class Operator(unittest.TestCase):
                 owner.assert_called_once_with(self.machine, "action", lookup)
             handle = port(dict(op="receipt", request=request))["session"]
             self.assertEqual(port(request), dict(status="confirmed", session=handle))
-            self.assertEqual(port(dict(request, id="another")), host.lab.refused("limit"))
+            self.assertEqual(port(dict(request, id="another")), protocol.refused("limit"))
             self.assertEqual(json.loads(resumed.db.execute("SELECT origin FROM effects").fetchone()[0]), origin)
             job = dict(op="send", id="job", session=handle, text="approved")
             self.assertEqual(port(job), {"status": "unknown"})
@@ -385,7 +386,7 @@ class Operator(unittest.TestCase):
                 resumed.pump()
                 owner.assert_called_once()
                 self.assertEqual(owner.call_args.args[1], "receipt")
-            self.assertEqual(port(job), host.lab.refused("stale"))
+            self.assertEqual(port(job), protocol.refused("stale"))
 
     def test_manual_attachment_recovery_cannot_substitute_a_name_or_live_run(self):
         origin = self.existing()
@@ -417,7 +418,7 @@ class Operator(unittest.TestCase):
         self.program.write_text(self.program.read_text() + "\n# compatible update")
         with self.assertRaisesRegex(ValueError, "unsupported existing session"):
             host.session_update.upgrade(h, self.program, host._hash(self.program.read_bytes()))
-        self.assertEqual(self.port(body), host.lab.refused("inactive"))
+        self.assertEqual(self.port(body), protocol.refused("inactive"))
         self.assertEqual(h._status(), "enrolling")
         self.transport.side_effect = supported
         with closing(host.Host(self.root, cli=self.cli)) as reopened:
@@ -428,7 +429,7 @@ class Operator(unittest.TestCase):
             self.assertEqual(grant["limit"], self.review["limit"] - 1)
             port = reopened.connect(reopened.generation)
             self.assertEqual(port(body), confirmed)
-            self.assertEqual(port(dict(body, id="replacement")), host.lab.refused("limit"))
+            self.assertEqual(port(dict(body, id="replacement")), protocol.refused("limit"))
             self.assertEqual(reopened.audit(), h.audit())
 
     def test_noncanonical_slot_is_rejected_before_contacting_any_owner(self):
@@ -623,7 +624,7 @@ class Operator(unittest.TestCase):
         self.calls.clear()
         with closing(host.Host(self.root, cli=self.cli)) as old:
             self.assertIsNone(old.active(old.generation))
-            self.assertEqual(old.connect(old.generation)({"op": "targets"}), host.lab.refused("inactive"))
+            self.assertEqual(old.connect(old.generation)({"op": "targets"}), protocol.refused("inactive"))
             with self.assertRaisesRegex(ValueError, "inactive"):
                 old.pump()
             old.remove()
@@ -764,7 +765,7 @@ class Operator(unittest.TestCase):
         h = self.install()
         start = dict(op="start", id="0", target=self.targets[0])
         for key in ("server", "model"):
-            self.assertEqual(self.port(dict(start, **{key: slot[key]})), host.lab.refused("invalid"))
+            self.assertEqual(self.port(dict(start, **{key: slot[key]})), protocol.refused("invalid"))
         snap, api, before = self.fresh(h)
         launch = h.db.execute("SELECT * FROM effects").fetchone()
         self.assertEqual(json.loads(launch["body"]), start)
@@ -809,7 +810,7 @@ class Operator(unittest.TestCase):
             h.pump()
         inspect.assert_called_once_with(self.machine, ["inspect", after["name"], "--summary"])
         self.assertEqual([call.args[1] for call in owner.call_args_list], ["receipt"])
-        self.assertEqual(self.port(later), host.lab.refused("stale"))
+        self.assertEqual(self.port(later), protocol.refused("stale"))
 
     def test_late_footer_can_bind_the_same_launch_with_no_extra_effect(self):
         self.review["targets"][0]["slots"][0]["model"] = "chosen"
@@ -1057,7 +1058,7 @@ class Operator(unittest.TestCase):
 
     def test_order_and_conflicts_survive_restart(self):
         ids = ["f"*32, "1"*32]
-        with patch.object(host.lab, "opaque", side_effect=ids):
+        with patch.object(protocol, "opaque", side_effect=ids):
             h = self.install()
         # A previous operator with raw launch commands cannot open this state.
         with self.assertRaises(ValueError):
@@ -1106,14 +1107,14 @@ class Operator(unittest.TestCase):
         query = dict(op="receipt", request=send, activity=1)
         for invalid in [dict(query, activity=True), dict(query, activity=2),
                         dict(query, request=json.loads(row["body"])), dict(send, activity=1)]:
-            self.assertEqual(self.port(invalid), host.lab.refused("invalid"))
+            self.assertEqual(self.port(invalid), protocol.refused("invalid"))
         self.assertEqual(self.port(query), {"status": "absent"})
         self.assertEqual(self.port(send), {"status": "unknown"})
         self.assertEqual(self.port(query), {"status": "unknown"})
         h._record(h.db.execute("SELECT * FROM effects WHERE id='job'").fetchone(),
                   "confirmed", delivery="submitted", origin=host._bytes(origin))
         self.assertEqual(self.port(dict(query, request=dict(send, text="changed"))),
-                         host.lab.refused("conflict"))
+                         protocol.refused("conflict"))
         bare = {"status": "confirmed"}
         self.assertFalse(h._has("observation"))
         now = int(time.time())
@@ -1167,7 +1168,7 @@ class Operator(unittest.TestCase):
             h.pump()
             self.assertEqual(self.port(query), dict(bare, result=9))
         h.revoke()
-        self.assertEqual(self.port(query), host.lab.refused("inactive"))
+        self.assertEqual(self.port(query), protocol.refused("inactive"))
 
     def watching(self, count=1):
         self.review["targets"] = [dict(machine=self.machine, slots=[dict(agent="codex", folder="/tmp")])
@@ -1341,9 +1342,9 @@ class Operator(unittest.TestCase):
         h._refuse_request(row, problem="private_check")
         with closing(host.Host(self.root, cli=self.cli)) as reopened:
             port = reopened.connect(reopened.generation)
-            self.assertEqual(port(request), host.lab.refused("precondition"))
-            self.assertEqual(port(dict(op="receipt", request=request)), host.lab.refused("precondition"))
-            self.assertEqual(port(dict(request, text="changed")), host.lab.refused("conflict"))
+            self.assertEqual(port(request), protocol.refused("precondition"))
+            self.assertEqual(port(dict(op="receipt", request=request)), protocol.refused("precondition"))
+            self.assertEqual(port(dict(request, text="changed")), protocol.refused("conflict"))
             self.assertEqual(reopened.audit()[-1]["problem"], "private_check")
 
         # A run mismatch also has no wire. It must still be a stale receipt.
@@ -1351,7 +1352,7 @@ class Operator(unittest.TestCase):
         with patch.object(h, "_call", return_value=dict(origin, run_id=host._uuid(), activity="idle")), \
                 patch.object(h, "_provider", return_value=dict(status="absent", active=True)):
             h.pump()
-        self.assertEqual(self.port(dict(op="receipt", request=request)), host.lab.refused("stale"))
+        self.assertEqual(self.port(dict(op="receipt", request=request)), protocol.refused("stale"))
         with self.assertRaisesRegex(ValueError, "changed reservation"):
             h._refuse_request(row, problem="private_check")
 
@@ -1372,7 +1373,7 @@ class Operator(unittest.TestCase):
         h._record(row, "confirmed")
         for text in ("   /x", "!echo", "a\x1b[0m", " \t", "\r", "\rhello", "\x85hello"):
             response = self.port(dict(op="send", id="input", session=row["handle"], text=text))
-            self.assertEqual(response, host.lab.refused("text"))
+            self.assertEqual(response, protocol.refused("text"))
         self.assertEqual(len(h.audit()), 1)
 
     def test_absent_or_malformed_result_cannot_stall_another_worker(self):

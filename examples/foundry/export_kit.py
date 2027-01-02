@@ -9,7 +9,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SDK = HERE.parents[1] / "scripts/extensions/provider_lab"
 HEADER = b'# zerus-provider: {"id":"example.foundry","name":"Foundry","api":"provider.session/1","targets":"5"}\n'
-MODULES = ("channel", "desktop", "gateway", "lab", "lifecycle", "mac_worker", "protocol",
+MODULES = ("channel", "checkpoint", "desktop", "mac_worker", "protocol",
            "session_desktop", "session_host", "session_renewal", "session_update", "session_views", "views")
 
 

@@ -58,7 +58,8 @@ class Installation(unittest.TestCase):
             if args[-1] == "version":
                 return b"hgs"
             if args[-1] == "--describe":
-                return b'{"sessionAuthority":{"api":"session.owner/1","existingSession":true}}'
+                return session_host._bytes(dict(sessionAuthority=dict(
+                    api="session.owner/1", existingSession=True, existingAgents=["codex", "claude", "kimi"])))
             if args[-2] == "authorize":
                 grant = dict(owner=self.machine, key=json.loads(data)["key"], grant=str(uuid.uuid4()))
                 return session_host._bytes(grant)
@@ -396,12 +397,12 @@ def groups(path, event):
             with self.assertRaises(channel.ProtocolError):
                 self.project(report, notices=True)
 
-    def test_attachment_projects_the_original_launch_only_with_the_full_approved_origin(self):
+    def attached_pair(self, agent, conversation):
         chosen = dict(machine_id=self.machine, launch_id=str(uuid.uuid4()), session_id=str(uuid.uuid4()),
-                      run_id=str(uuid.uuid4()), conversation_id=str(uuid.uuid4()), fingerprint="f"*64,
-                      name="claude/project/chosen")
+                      run_id=str(uuid.uuid4()), conversation_id=conversation, fingerprint="f"*64,
+                      name=f"{agent}/project/chosen")
         target = dict(machine=self.machine, slots=[dict(agent="codex", folder="/tmp"),
-                                                  dict(agent="claude", folder="/tmp", existing=chosen)])
+                                                  dict(agent=agent, folder="/tmp", existing=chosen)])
         self.host = session_host.Host.install(self.root / "attached", self.program,
                                               dict(self.review, targets=[target]), cli=self.host.cli)
         self.addCleanup(self.host.close)
@@ -417,6 +418,10 @@ def groups(path, event):
         handle = port(effect)["session"]
         member = dict(handle=handle, label="Existing", primary=True)
         report = dict(groups=[dict(id="pair", label="Pair", members=[first, member])], memberTabs=1)
+        return chosen, admission, handle, report
+
+    def test_attachment_projects_the_original_launch_only_with_the_full_approved_origin(self):
+        chosen, admission, handle, report = self.attached_pair("claude", str(uuid.uuid4()))
         projected = self.project(report)["groups"][0]["members"][1]
         self.assertEqual(projected["launch"], chosen["launch_id"])
         self.assertNotEqual(projected["launch"], admission)
@@ -429,6 +434,27 @@ def groups(path, event):
                 self.host.db.execute("UPDATE effects SET origin=? WHERE handle=?", (session_host._bytes(changed), handle))
             with self.subTest(key=key), self.assertRaises(channel.ProtocolError):
                 self.project(report)
+
+    def test_mixed_group_preserves_kimi_id_and_retires_stale_tab(self):
+        chosen, _, handle, report = self.attached_pair("kimi", "session_" + str(uuid.uuid4()))
+        snapshot = self.project(dict(report, notices=["Ready"]), notices=True)
+        self.assertEqual(snapshot["notices"], ["Ready"])
+        first, attached = snapshot["groups"][0]["members"]
+        self.assertEqual(attached["conversation"], chosen["conversation_id"])
+        self.assertNotEqual(first["selection"], attached["selection"])
+        tab = dict(self.tab, selection=attached["selection"])
+        view = dict(revision=1, title="Example", rows=[], actions=[dict(id="edit", label="Edit")])
+        group, = report["groups"]
+        changed = dict(report, groups=[dict(group, members=group["members"][:1])])
+        with patch.object(session_views._Display, "invoke", side_effect=[report, view, changed]) as invoke:
+            offer = self.service.request(dict(tab, op="view"))
+            self.assertEqual(invoke.call_args.args[2]["member"], handle)
+            command = dict(tab, op="command", id="edit", token=offer["token"])
+            self.assertEqual(self.service.request(command), {"status": "stale"})
+            self.assertEqual([call.args[1] for call in invoke.call_args_list], ["groups", "view", "groups"])
+        slot = next(iter(self.host.targets.values()))["slots"][1]
+        with patch.dict(slot, agent="claude"), self.assertRaises(channel.ProtocolError):
+            session_views._member_origin(self.host, handle)
 
     def test_selections_bind_the_start_and_group_but_not_its_presentation(self):
         a, origin = self.start()
@@ -635,7 +661,8 @@ def groups(path, event):
             damaged.append(session_host._bytes(dict(origin, **{key: str(uuid.UUID(int=0))})))
         damaged.extend(session_host._bytes(dict(origin, **change)) for change in (
             dict(machine_id=str(uuid.uuid4())), dict(launch_id=str(uuid.uuid4())),
-            dict(run_id=uuid.uuid4().hex), dict(conversation_id=42)))
+            dict(run_id=uuid.uuid4().hex), dict(conversation_id=42),
+            dict(conversation_id="session_" + origin["conversation_id"])))
         for raw in damaged:
             with self.host.db:
                 self.host.db.execute("UPDATE effects SET origin=?", (raw,))

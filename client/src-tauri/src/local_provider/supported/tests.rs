@@ -2,6 +2,35 @@ use super::*;
 use std::os::unix::fs::symlink;
 
 #[test]
+fn staged_operator_contains_only_the_installed_runtime() {
+    let home = tempfile::tempdir().unwrap();
+    stage_operator(home.path()).unwrap();
+    let mut files: Vec<_> = fs::read_dir(home.path().join("provider_lab"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "__init__.py",
+            "channel.py",
+            "checkpoint.py",
+            "desktop.py",
+            #[cfg(target_os = "macos")]
+            "mac_worker.py",
+            "protocol.py",
+            "session_desktop.py",
+            "session_host.py",
+            "session_renewal.py",
+            "session_update.py",
+            "session_views.py",
+            "views.py",
+        ]
+    );
+}
+
+#[test]
 fn loss_of_a_management_reply_requires_reloading_the_registry() {
     let response = |bytes: &[u8]| {
         Some(Exit::Code {

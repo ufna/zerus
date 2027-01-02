@@ -8,7 +8,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from scripts.extensions.provider_lab import desktop, lab, session_desktop, views
+from scripts.extensions.provider_lab import desktop, protocol, session_desktop, views
 import whitewh as w
 
 
@@ -44,7 +44,7 @@ class Operator:
         self.effects = 0
 
     def __call__(self, request):
-        assert lab.valid_request(request), request
+        assert protocol.valid_request(request), request
         self.calls.append(request)
         assert len(self.calls) <= 4
         if request["op"] == "targets":

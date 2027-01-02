@@ -26,6 +26,11 @@ function uuid(value: unknown): value is string {
     /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 }
 
+// Joined against the complete native ID. Only a conversation may carry a prefix.
+function conversationId(value: unknown): value is string {
+  return typeof value === "string" && uuid(value.replace(/^session_/, ""));
+}
+
 function label(value: unknown): value is string {
   return validInput(value) && [...value].length <= 64;
 }
@@ -62,7 +67,7 @@ export function parseProviderGroups(value: unknown): ProviderGroups | undefined 
       if (!exact(member, "machine", "launch", "run", "conversation", "label", "primary",
           ...(selected ? ["selection"] : []))) return;
       const { machine, launch, run, conversation, label: name, primary } = member;
-      if (!uuid(machine) || !uuid(launch) || !uuid(run) || !uuid(conversation) || !label(name) ||
+      if (!uuid(machine) || !uuid(launch) || !uuid(run) || !conversationId(conversation) || !label(name) ||
           typeof primary !== "boolean" || (primary && hasPrimary)) return;
       const binding = machine + launch;
       if (bindings.has(binding)) return;

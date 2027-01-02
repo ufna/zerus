@@ -10,15 +10,14 @@ import json
 import re
 
 if __package__:
-    from . import channel, gateway, lab, session_update, views
-    from .session_host import Host, _id as _valid_uuid
+    from . import channel, protocol, session_update, views
+    from .session_host import Host, _id as _valid_uuid, _native_origin
 else:
     import channel
-    import gateway
-    import lab
+    import protocol
     import session_update
     import views
-    from session_host import Host, _id as _valid_uuid
+    from session_host import Host, _id as _valid_uuid, _native_origin
 
 
 class _Display:
@@ -79,10 +78,13 @@ def _member_origin(host, handle):
     slot = slots[row["slot"]]
     views._check(type(slot) is dict and _valid_uuid(row["request"]))
     identity = {key: origin.get(key + "_id") for key in ("machine", "launch", "run", "conversation")}
-    views._check(all(map(_valid_uuid, identity.values())) and identity["machine"] == target.get("machine"))
-    # An attachment has a fresh admission request and retains its earlier
-    # launch. Compare every approved field before projecting that identity.
-    views._check(origin == slot["existing"] if "existing" in slot else identity["launch"] == row["request"])
+    views._check(identity["machine"] == target.get("machine"))
+    if "existing" in slot:
+        # An attachment retains its earlier launch and native conversation ID.
+        # Recheck the approved agent's exact format without changing the pin.
+        views._check(origin == slot["existing"] and _native_origin(origin, slot.get("agent")))
+    else:
+        views._check(all(map(_valid_uuid, identity.values())) and identity["launch"] == row["request"])
     return identity
 
 
@@ -108,7 +110,7 @@ def _project_groups(host, report, *, notices=False):
     bindings, ids, handles = {}, set(), set()
     for group in report["groups"]:
         views._check(type(group) is dict and set(group) == {"id", "label", "members"}
-                     and lab.valid_id(group["id"]) and group["id"] not in ids)
+                     and protocol.valid_id(group["id"]) and group["id"] not in ids)
         ids.add(group["id"])
         label = _group_label(group["label"])
         views._check(type(group["members"]) is list and 1 <= len(group["members"]) <= 64 - len(handles))
@@ -150,7 +152,6 @@ class SessionViews:
     def __init__(self, hosts):
         self.registry = {}
         self._installed = False
-        self._unsupported_groups = set()
         for host in hosts:
             with host._lock(seconds=self.access_timeout):
                 name, project = _identity(host)
@@ -167,16 +168,22 @@ class SessionViews:
         registry.registry[name] = (host.root, host.cli, project, host.generation)
         return registry
 
-    def _projection(self, host, name, generation, *, notices=False):
+    def _projection(self, host, generation, *, notices=False):
         views._check(_valid_uuid(generation))
         display = _Display(host)
-        key = (name, generation)
         projection = ({"groups": []}, {})
-        if key not in self._unsupported_groups:
+        # The installed desktop starts a fresh operator per request. Keep
+        # just the explicit negative capability in the operator journal,
+        # never a projection, a transient error or any guest state.
+        if not (host._has("unsupported_groups") and host.db.execute(
+                "SELECT 1 FROM unsupported_groups WHERE generation=?", (generation,)).fetchone()):
             try:
                 report = display.invoke(generation, "groups", {"notices": "1"} if notices else {})
             except channel.UnsupportedMethod:
-                self._unsupported_groups.add(key)
+                with host.db:
+                    host.db.execute("""CREATE TABLE IF NOT EXISTS unsupported_groups(
+                        singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL)""")
+                    host.db.execute("INSERT OR REPLACE INTO unsupported_groups VALUES(1, ?)", (generation,))
             else:
                 projection = _project_groups(host, report, notices=notices)
         if not display.active(generation):
@@ -225,7 +232,7 @@ class SessionViews:
                         # Only an active, matching registration can report contention.
                         views._check(_valid_uuid(generation))
                         return {"status": "busy", "generation": generation}
-                    projection = self._projection(host, name, generation, notices="notices" in req)
+                    projection = self._projection(host, generation, notices="notices" in req)
                     if projection is None:
                         return {"status": "unavailable"}
                     return {"generation": generation, **projection[0]}
@@ -238,7 +245,7 @@ class SessionViews:
 
                 def resolve_member(selection):
                     # The handle map is private and lasts only for this check.
-                    projection = self._projection(host, name, generation)
+                    projection = self._projection(host, generation)
                     return projection[1].get(selection) if projection is not None else None
 
                 return views.Views(self.display_type(host), project, [name], resolve_member=resolve_member).request(req)
@@ -257,10 +264,16 @@ class SessionViews:
             yield True
 
     def serve(self, path):
-        with gateway.serve_at(path) as server:
+        # The socket bridge belongs to source operators only. Installed
+        # requests enter through session_desktop and never open a listener.
+        if __package__:
+            from . import display_socket
+        else:
+            import display_socket
+        with display_socket.serve_at(path) as server:
             while True:
                 connection, _ = server.accept()
-                gateway.respond(connection, self)
+                display_socket.respond(connection, self)
 
 
 

@@ -51,6 +51,19 @@ choices out of the renderer. Exercise stale commands, revocation and
 the absence of either module. A second example that requires another
 special case in the host means the boundary still needs work.
 
+Check the delivered files as well as the protocol. The
+[desktop operator](../client/src-tauri/src/local_provider.rs) stages the
+installed runtime in a private directory. It shares request validation and
+checkpoint handling with the offline simulator. The simulator, preview
+listener and example programs stay outside that directory. The webview
+[build test](../client/src/extensions/workflows.build.test.ts) checks both
+desktop variants, including lazy chunks. Data catalog examples stay available.
+
+The [WhiteWh kit](../tests/test_whitewh_kit.py) includes the private display
+socket for its source console. The [Foundry companion](../examples/foundry/export_kit.py)
+uses the local journal directly. Both kits run without the simulator.
+Review the new kit digest before connecting a changed companion.
+
 [Session widgets](extensions.md#session-widgets) exercise this rule.
 [Tool outcomes](../client/src/extensions/examples/tool-outcomes-widget.json)
 defines its own failure rate. [Message mix](../client/src/extensions/examples/message-mix-widget.json)

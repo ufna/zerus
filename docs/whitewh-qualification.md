@@ -290,7 +290,10 @@ decisions and failure handling with a simulated operator. The
 configuration, project folders and tmux sockets under `/tmp`. It runs the
 actual owner CLI, guarded terminal delivery, result inbox and sandboxed
 Python provider. The agents are scripts. The desktop manager test starts
-immediately below the native picker. This command requires no real account,
+immediately below the native picker. One case attaches Kimi and Claude,
+checks the original conversation IDs in a mixed group, then adds a task
+from the Kimi tab. Both work and verification must reach that session.
+This command requires no real account,
 desktop installation, remote computer or user session. A skip leaves that
 case open.
 

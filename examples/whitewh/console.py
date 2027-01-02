@@ -18,7 +18,7 @@ try:
     import control
     import usage
     from control import require
-    from scripts.extensions.provider_lab import gateway, views
+    from scripts.extensions.provider_lab import display_socket as gateway, views
 finally:
     del sys.path[0]
 

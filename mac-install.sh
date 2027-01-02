@@ -238,7 +238,6 @@ tar czf - -C "$here" --exclude='tray/build' --exclude='tray/.cache' \
   --exclude='client/node_modules' --exclude='client/dist' --exclude='client/*/target' \
   --exclude='client/src-tauri/gen' --exclude='client/src/.mac-publishers' \
   tray client crates/watch-protocol/Cargo.toml crates/watch-protocol/src \
-  examples/extensions/focus-queue.py \
   crates/desktop-read-policy/Cargo.toml crates/desktop-read-policy/src \
   crates/desktop-migration/Cargo.toml crates/desktop-migration/src \
   crates/extension-contract/Cargo.toml crates/extension-contract/src \

@@ -211,8 +211,8 @@ class CommitEvidence(unittest.TestCase):
         row = test_brief.brief()
         module = source.provider(source.prepare(test_brief.plan(row)))
         self.assertEqual(module.MESSAGE_BYTES, 1024)
-        validate = partial(base.lab.valid_request, text_bytes=module.MESSAGE_BYTES)
-        with patch.object(base, "w", module), patch.object(base.lab, "valid_request", validate):
+        validate = partial(base.protocol.valid_request, text_bytes=module.MESSAGE_BYTES)
+        with patch.object(base, "w", module), patch.object(base.protocol, "valid_request", validate):
             self.click("approve")
             self.submitted()
             oversized = dict(request=base.token(), value=f"commit {WORK} {'a'*64} {'b'*64}")

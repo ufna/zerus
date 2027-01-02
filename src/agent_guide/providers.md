@@ -1,12 +1,12 @@
 Session and process providers (hgs guide providers)
 
-Local tabs and pages (see examples/extensions/focus-queue.py).
+Local tabs and pages (see docs/provider-sdk.md).
 Keep the first JSON line with your id and name. Implement view,
 command and outcome in one Python file. provider.view/1 grants no
 session control. Install in Settings > Extensions > Local providers.
 Only the person may approve in the native dialog. Never fake consent.
 
-Sessions (examples/workroom/workroom.py or examples/whitewh/whitewh.py).
+Session providers
 Use provider.session/1 with targets "1" to "16" in order. Enable defaults to
 local Codex. In Choose agents and computers, the person picks Codex or Claude,
 host and optional account per session. Kimi requires an existing Kimi Code
@@ -30,8 +30,8 @@ echo '{}' | hgs extension provider access --json
 With sessionAuthority.firstMessage the operator sends a fresh Codex its
 first job. Wait for a verified result before using the conversation.
 Never send a separate greeting or auto-answer native prompts.
-Keep workflow rules in the module. For stateful modules and reversible migration
-see examples/foundry/README.md.
+Keep workflow rules in the module. For stateful modules, examples and
+reversible migration see docs/provider-sdk.md.
 
 Linux/macOS process providers need no waiting session. Check
 hgs extension provider --describe per owner. On the original worker
