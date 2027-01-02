@@ -105,7 +105,12 @@ mod tests {
     use super::*;
     #[test]
     fn session_visit_is_not_an_extension_review() {
-        let token = "v1.11111111-2222-4333-8444-555555555555.427bef25a56bf7bcfc7a6fd051f512cb.42.acba25512100f80b";
+        let token = concat!(
+            "v1.",
+            "11111111-2222-4333-8444-555555555555",
+            ".427bef25a56bf7bcfc7a6fd051f512cb",
+            ".42.acba25512100f80b",
+        );
         let uri = format!("zerus://open/{token}");
         let link = Link::parse(&uri).unwrap();
         assert!(

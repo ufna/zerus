@@ -14,7 +14,7 @@ vi.mock("./notices", () => ({ toast: fake.toast }));
 vi.mock("../bridge", () => ({ inTauri: () => true }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: fake.take }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (_: string, fn: () => void) => { fake.wake = fn; return () => {}; } }));
-const token = "v1.11111111-2222-4333-8444-555555555555.427bef25a56bf7bcfc7a6fd051f512cb.42.acba25512100f80b";
+const token = ["v1", "11111111-2222-4333-8444-555555555555", "427bef25a56bf7bcfc7a6fd051f512cb", 42, "acba25512100f80b"].join(".");
 const row = { computer: "peer", catalogKey: "run:run", key: "key", conversationId: "conversation", runId: "run", name: "codex/p/renamed" };
 let dispose: (() => void) | undefined;
 

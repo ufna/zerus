@@ -1653,7 +1653,7 @@ class WorkflowSecurityTests(unittest.TestCase):
 
         # Pin the complete, ordered set of immutable synthetic quota fixtures
         # reviewed in 7781463b4. Even a change to one line number must fail.
-        quota_fixtures = fingerprints[3:-1]
+        quota_fixtures = fingerprints[3:-3]
         self.assertEqual(len(quota_fixtures), 58)
         self.assertEqual(
             hashlib.sha256("\n".join(quota_fixtures).encode()).hexdigest(),
@@ -1661,9 +1661,15 @@ class WorkflowSecurityTests(unittest.TestCase):
         )
         # The extension descriptor uses a public publisher key (b4ddb7dec).
         self.assertEqual(
-            fingerprints[-1],
+            fingerprints[-3],
             "6b7a409bd3d29f74a18883a9fb0b2434b396a4d3:crates/extension-repository/src/storage/tests.rs:generic-api-key:28",
         )
+
+        # Exact historical Rust and TypeScript session-link test vectors.
+        self.assertEqual(fingerprints[-2:], [
+            "bc8a668b12f1a2414fe554a8a3674464f30c8130:client/src-tauri/src/extension_link.rs:generic-api-key:108",
+            "bc8a668b12f1a2414fe554a8a3674464f30c8130:client/src/store/sessionLinks.test.ts:generic-api-key:17",
+        ])
 
     def test_cache_directories_stay_outside_uploaded_paths(self):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
