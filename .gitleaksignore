@@ -74,3 +74,9 @@ ed60964ec1217e053f23ffa5c49ce76a254187e6:client/core/tests/support/fake_hgs_acco
 # The local extension descriptor test uses a public Ed25519 publisher key
 # (docs/extensions.md, publisherKey). Scope this to the original fixture.
 6b7a409bd3d29f74a18883a9fb0b2434b396a4d3:crates/extension-repository/src/storage/tests.rs:generic-api-key:28
+
+# The session-link tests encode a mock machine, session and the literal
+# conversation and run fixtures. Only the original two assignments match.
+# Keep both working-tree paths and the generic rule fully scanned.
+bc8a668b12f1a2414fe554a8a3674464f30c8130:client/src-tauri/src/extension_link.rs:generic-api-key:108
+bc8a668b12f1a2414fe554a8a3674464f30c8130:client/src/store/sessionLinks.test.ts:generic-api-key:17
