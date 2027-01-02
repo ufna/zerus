@@ -10,7 +10,8 @@ or writes the built-in Tasks or Teams stores.
 ## Start a team
 
 1. [Choose a template](new-team.md) or open a Lead's JSON. Review the
-   tasks and choose whether to include short review notes. Save the program.
+   tasks, choose the [operation limit](quota.md) and decide whether to
+   include short review notes. Save the program.
 2. [Install the team](#choose-a-project-and-sessions) in Zerus on Linux or
    macOS. Check the accounts, folders and limits. Open the plan.
 3. For measured builds, command checks or a local branch update, open
@@ -37,7 +38,7 @@ provides a separate offline graph editor and a session provider in the kit.
 | --- | --- |
 | Share accepted results with one dependent task | [Predecessors](predecessors.md) |
 | Release reviewed drafts automatically | [Standard mode](standard-auto.md) |
-| Choose a larger source operation limit | [Operation limits](quota.md) |
+| Set the total number of starts and sends for a new team | [Operation limits](quota.md) |
 | Approve 2–4 Builds on one commit | [Run a build series](console.md#approve-a-build-series) |
 | Review and recover installed checks | [Installed tools](console.md#use-tools-with-an-installed-team) |
 | Set up a local team and operate it graphically on Linux | [Open the desktop launcher](launcher.md) |
@@ -524,12 +525,12 @@ and edit **Task details** in place. Save one line of up to 480 UTF-8 bytes
 within the assignment budget, or enter `-` to clear it. Inspect the new
 message before approval. Task text and acceptance share
 108 UTF-8 bytes by default. [New team](new-team.md) can generate a plan with
-up to 768 bytes per assignment including its details. The desktop approval
-allows 128 session acquisitions and sends combined. Renewing desktop access
-extends the deadline and keeps the original operation count. A first-pass estimate
-includes unfinished releases. Leave room for corrections. The Linux
-[source operator](quota.md) supports a separate grant from 1 to 1,024
-operations. Grants above 128 require a matching generated program.
+up to 768 bytes per assignment including its details. Desktop teams default
+to 128 session acquisitions and sends combined. A [new team](quota.md)
+can request up to 1,024. Renewing access keeps the original limit and the
+operations already spent. A first-pass estimate includes unfinished releases.
+Leave room for corrections. The Linux source operator uses a separate grant
+of 1–1,024 operations. Grants above 128 require a matching generated program.
 Removal and a new installation
 start a separate team.
 

@@ -11,7 +11,8 @@ Use provider.session/1 with targets "1" to "16" in order. Enable defaults to
 local Codex. In Choose agents and computers, the person picks Codex or Claude,
 host and optional account per session. Kimi requires an existing Kimi Code
 session with a conversation and kimi in sessionAuthority.existingAgents.
-One approval allows up to 128 starts and sends combined across hosts in 24h.
+One approval covers starts and sends across hosts for 24h. Default 128.
+Request a total of 1–10000 with e.g. "operationLimit":"300".
 OS permissions apply. Share files separately. Keep the desktop running.
 Disable leaves sessions open. Reconnect offline hosts to finish disabling.
 See docs/provider-sdk.md.

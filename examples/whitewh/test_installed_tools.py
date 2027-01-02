@@ -58,8 +58,10 @@ class InstalledWorkflow:
                    for origin in self.case.origins.values()]
         with patch.object(manager, "_local", return_value=self.case.machine), \
                 patch.object(manager._OwnerCLI, "_run", self.case.owner):
+            limits = {k: str(item["session"][k]) for k in ("operationLimit", "resultTextBytes")
+                      if k in item["session"]}
             providers = self.dispatch("enable", id=self.name, digest=item["digest"],
-                                      generation=item["generation"], scope=dict(targets=targets))["providers"]
+                                      generation=item["generation"], scope=dict(targets=targets), **limits)["providers"]
         self.row = next(row for row in providers if row["id"] == self.name)
         self.assertEqual(self.row["session"]["phase"], "active")
         self.inputs = ["--registry", str(self.registry), "--program", self.row["digest"]]

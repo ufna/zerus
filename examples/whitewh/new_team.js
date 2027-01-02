@@ -13,7 +13,7 @@
     code: t("Review → Test → Lead. Test records a session’s report.", "Рецензия → Тест → Руководитель. Тест фиксирует ответ участника."),
     docs: t("Review. A passing review accepts the work.", "Рецензия. Положительная оценка означает приёмку."),
     check: t("Lead. The lead makes the final decision.", "Руководитель. Решение принимает руководитель."),
-    release: t("Review → Build → Lead. Requires a separate source operator.", "Рецензия → Сборка → Руководитель. Нужен отдельный оператор из исходного комплекта."),
+    release: t("Review → Build → Lead. Requires the kit’s build tools.", "Рецензия → Сборка → Руководитель. Нужны инструменты сборки из комплекта."),
     none: t("No checks. The worker’s pass accepts the task immediately.", "Без проверок. Задача принимается сразу после положительного ответа исполнителя."),
     solo: t("Self-check → Your decision. One session completes both steps.", "Самопроверка → Ваше решение. Исполнитель сам проверяет работу."),
     desktop: t("Review → Manual build evidence → Lead. You record the result.", "Рецензия → Ручное подтверждение сборки → Руководитель. Вы вносите результат.")
@@ -86,7 +86,7 @@
 
   let selected = "feature", data = template(selected);
   let step = 0, group = 0, current = 0, dirty = false, pristine = true, reviewed = null;
-  let findings = true, desktopKey = "";
+  let findings = true, desktopKey = "", operationLimit = "128";
   const tasks = plan => plan.phases.flatMap(p => p.tasks);
   const all = () => tasks(data);
   const names = () => t(["Team", "Members", "Tasks", "Review"], ["Команда", "Участники", "Задачи", "Проверка"]);
@@ -626,43 +626,29 @@
     reviewed = JSON.stringify(data);
     const side = el(area, "aside", undefined, "panel side");
     const measured = jobs.some(job => job.pipeline === "release");
-    el(side, "h2", measured ? t("Use a Linux operator", "Нужен оператор на Linux")
-      : t("Install in Zerus", "Установка в Zerus"));
+    el(side, "h2", t("Install in Zerus", "Установка в Zerus"));
     if (extendedMessages(data)) {
       el(side, "p", t("This team uses longer instructions. Before installation, update Zerus or your source operator to a version that supports them.",
         "В этой команде есть длинные задания. Перед установкой обновите Zerus или оператор из комплекта до версии с поддержкой длинных сообщений."), "callout");
     }
-    const cost = onePass(data);
-    el(side, "p", t("One pass takes ", "На один проход нужно ") + cost.operations +
-      t(" operations out of 128. Reserve extra for retries.", " из 128 операций. Оставьте запас на повторные попытки."));
-    if (cost.operations > 128) {
-      el(side, "p", t("For a larger limit, save the JSON and open it in the Linux launcher. For desktop installation, split the plan into smaller teams.",
-        "Чтобы увеличить лимит, сохраните JSON и откройте его в программе запуска для Linux. Для установки в приложении разделите план между несколькими командами."), "warn");
-    } else {
-      programOptions(side, reviewed);
-      const list = el(side, "ol", undefined, "instructions");
-      if (measured) {
-        el(list, "li", t("The release pipeline requires a measured Build. Run this whole plan with the private source operator in the kit. See examples/whitewh/control.md.",
-          "Для release требуется проверенная сборка. Запустите весь план через оператора из комплекта. Инструкция в examples/whitewh/control.md."), "warn");
-        el(list, "li", t("Verify the Python file. Keep it in a private folder with file permissions 0600. Review the operator scope before approving it.",
-          "Сверьте файл Python и сохраните его в закрытой папке с правами 0600 на файл. Проверьте и одобрите доступ оператора."));
-        el(list, "li", t("To run from the desktop instead, change each release task to desktop and review its build manually. Install only once.",
-          "Для запуска из приложения замените release на desktop в каждой такой задаче и проверьте сборку вручную. Установите план только один раз."));
-      } else {
-        el(list, "li", t("Open Settings → Extensions → My extensions → Local providers. Choose Add provider and select the downloaded Python file.",
-          "Откройте Настройки → Расширения → Мои расширения → Локальные модули. Нажмите «Добавить модуль» и выберите скачанный файл Python."));
-        el(list, "li", t("Verify the file, permissions, accounts and folders. Enable only if you trust this kit.",
-          "Сверьте файл, права, аккаунты и папки участников. Включайте расширение, только если доверяете комплекту."));
-      }
-      el(list, "li", data.intake === "free"
-        ? t("Review each phase separately. Choose Approve and open for the final phase. Automatic intake stays off until you enable it in WhiteWh.",
-          "Проверьте этапы по отдельности. Для последнего выберите Approve and open. Автоприём включается отдельно в WhiteWh.")
-        : data.phases.length > 1
-        ? t("In WhiteWh, approve one phase at a time or choose Review whole plan to check and approve all initial phases together.",
-          "В WhiteWh одобряйте этапы по одному или выберите Review whole plan, чтобы проверить и одобрить весь исходный план.")
-        : t("Open WhiteWh, check the draft and choose Approve and run when ready.",
-          "Откройте WhiteWh, проверьте черновик и нажмите Approve and run, когда будете готовы."));
+    programOptions(side, reviewed);
+    const list = el(side, "ol", undefined, "instructions");
+    el(list, "li", t("Open Settings → Extensions → My extensions → Local providers. Choose Add provider and select the downloaded Python file.",
+      "Откройте Настройки → Расширения → Мои расширения → Локальные модули. Нажмите «Добавить модуль» и выберите скачанный файл Python."));
+    el(list, "li", t("Verify the file, operation limit, accounts and folders. Enable only if you trust this kit.",
+      "Сверьте файл, лимит операций, аккаунты и папки участников. Включайте расширение, только если доверяете комплекту."));
+    if (measured) {
+      el(list, "li", t("For release tasks, connect the kit under Companion tools and choose Attach tools before approving the phase. See examples/whitewh/console.md.",
+        "Для задач release перед одобрением этапа подключите комплект в Companion tools и выберите Attach tools. Инструкция в examples/whitewh/console.md."), "warn");
     }
+    el(list, "li", data.intake === "free"
+      ? t("Review each phase separately. Choose Approve and open for the final phase. Automatic intake stays off until you enable it in WhiteWh.",
+        "Проверьте этапы по отдельности. Для последнего выберите Approve and open. Автоприём включается отдельно в WhiteWh.")
+      : data.phases.length > 1
+      ? t("In WhiteWh, approve one phase at a time or choose Review whole plan to check and approve all initial phases together.",
+        "В WhiteWh одобряйте этапы по одному или выберите Review whole plan, чтобы проверить и одобрить весь исходный план.")
+      : t("Open WhiteWh, check the draft and choose Approve and run when ready.",
+        "Откройте WhiteWh, проверьте черновик и нажмите Approve and run, когда будете готовы."));
     el(side, "p", t("Downloading starts no sessions. Save the JSON privately to edit the plan later.",
       "Скачивание не запускает сессии. Сохраните JSON в закрытой папке, чтобы позже изменить план."), "callout");
     const details = el(panel, "details");
@@ -708,6 +694,8 @@
       $("meaning").classList.toggle("warn", job.pipeline === "none" || job.pipeline === "release");
     }
     for (const field of $("stage").querySelectorAll(".field input, .field select, .field textarea")) {
+      // Program options validate the budget independently of the plan.
+      if (field.id === "operationLimit") continue;
       const error = errors.find(e => e.section === step && e.field === field.id &&
         (step !== 2 || (e.p === group && (field.id === "phaseName" || e.k === current))));
       field.setAttribute("aria-invalid", String(!!error));
@@ -773,9 +761,9 @@
     }
   }
   function go(target) {
-    // Keep an explicit opt-out across back/next, edits and imported plans.
-    // Only the person can change it, never the contents of a proposal.
+    // Keep the findings opt-out. Reconsider package and budget on every new review.
     desktopKey = "";
+    operationLimit = "128";
     const issue = issues(data).find(item => item.section < target);
     if (issue) {
       step = issue.section;
@@ -977,6 +965,17 @@
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
   function programOptions(side, snapshot) {
+    const cost = onePass(data).operations;
+    const quota = el(label(side, t("Starts and sends (128–1024)", "Запуски и отправки (128–1024)"),
+                           "operationLimit"), "input");
+    quota.id = "operationLimit";
+    quota.inputMode = "numeric";
+    quota.autocomplete = "off";
+    quota.value = operationLimit;
+    quota.setAttribute("aria-describedby", "cost");
+    const estimate = el(side, "p");
+    estimate.id = "cost";
+    estimate.setAttribute("aria-live", "polite");
     const separate = el(side, "details", undefined, "parallel");
     separate.open = desktopKey !== "";
     el(separate, "summary", t("Keep another team in Zerus", "Добавить ещё одну команду в Zerus"));
@@ -1000,13 +999,13 @@
     identity.id = "identity";
     identity.setAttribute("aria-live", "polite");
     const box = el(side, "div", undefined, "findings");
-    const label = el(box, "label");
-    const check = el(label, "input");
+    const notesLabel = el(box, "label");
+    const check = el(notesLabel, "input");
     check.id = "findings";
     check.type = "checkbox";
     check.autocomplete = "off";
     check.checked = findings;
-    label.append(t("Allow review notes", "Разрешить замечания"));
+    notesLabel.append(t("Allow review notes", "Разрешить замечания"));
     el(box, "p", t(
       "Reviewers can explain what to fix in up to 384 UTF-8 bytes. The extension can save these notes and share them with other agents. On individual tasks you can also share the worker’s answer with a checker or allow a question. Your reply returns to the same member. Leave out secrets. Copies may remain after removal.",
       "Проверяющий сможет пояснить, что исправить. На заметку отводится до 384 байт в UTF-8. Расширение может сохранить её и передать другим агентам. Для отдельной задачи можно передать ответ исполнителя на проверку или разрешить вопрос. Ваш ответ получит тот же участник. Не сообщайте секреты. Копии могут остаться после удаления модуля."
@@ -1016,11 +1015,22 @@
       "На каждом компьютере нужна совместимая версия Zerus. В JSON сохраняется только план."), "compatibility");
     const output = el(side, "div");
     const refresh = () => {
-      tip.hidden = !findings;
       box.classList.toggle("enabled", findings);
       // Remove the previous download and pin synchronously. Each digest
       // owns a fresh container, so an older completion cannot replace it.
       output.replaceChildren();
+      operationLimit = quota.value;
+      const operations = Number(operationLimit);
+      const valid = validOperationLimit(operations) && String(operations) === operationLimit;
+      const fits = valid && cost <= operations;
+      tip.hidden = !findings && !(valid && operations > 128);
+      quota.setAttribute("aria-invalid", String(!fits));
+      estimate.classList.toggle("warn", !fits);
+      estimate.textContent = t("One pass needs " + cost + " operations. ", "Операций за один проход — " + cost + ". ") +
+        (!valid ? t("Enter a whole number from 128 to 1024.", "Введите целое число от 128 до 1024.")
+        : !fits ? t("Choose a larger limit or split the plan.", "Увеличьте лимит или разделите план.")
+        : t("This leaves " + (operations - cost) + " for retries and new work.",
+            "На повторы и новые задачи останется " + (operations - cost) + "."));
       desktopKey = key.value;
       const bad = desktopKey !== "" && !validDesktopKey(desktopKey);
       key.setAttribute("aria-invalid", String(bad));
@@ -1031,8 +1041,9 @@
       ) : desktopKey ? "WhiteWh Teams / " + desktopKey : "";
       if (!bad && desktopKey) el(identity, "code", "whitewh.teams-" + desktopKey);
       identity.hidden = desktopKey === "";
-      if (!bad) offerProgram(el(output, "div"), snapshot, findings, desktopKey);
+      if (!bad && fits) offerProgram(el(output, "div"), snapshot, findings, desktopKey, operations);
     };
+    quota.oninput = refresh;
     key.oninput = refresh;
     check.onchange = () => {
       findings = check.checked;
@@ -1040,15 +1051,16 @@
     };
     refresh();
   }
-  async function offerProgram(side, snapshot, withNotes, tag) {
+  async function offerProgram(side, snapshot, withNotes, tag, operations) {
     try {
-      const program = makeTeamProgram(data, withNotes, tag);
+      const program = makeTeamProgram(data, withNotes, tag, operations);
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", program));
       if (!side.isConnected || snapshot !== reviewed) return;
       const pin = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
       const action = button(side, t("Download provider ↓", "Скачать расширение ↓"), () => {
         if (!side.isConnected || $("findings").checked !== withNotes || $("desktopKey").value !== tag || step !== 3 ||
-            reviewed !== snapshot || snapshot !== JSON.stringify(data) || issues(data).length) return;
+            $("operationLimit").value !== String(operations) || reviewed !== snapshot ||
+            snapshot !== JSON.stringify(data) || issues(data).length) return;
         const file = (withNotes ? "whitewh-team-findings" : "whitewh-team") + (tag ? "_" + tag : "");
         saveFile(program, "application/octet-stream", file + ".py");
         $("notice").textContent = t("Provider download requested. Save the JSON too.", "Расширение подготовлено. Сохраните и JSON.");
@@ -1059,7 +1071,7 @@
       el(detail, "code", pin).id = "fingerprint";
     } catch {
       const command = "configure.py --plan FILE" + (withNotes ? " --findings" : "") +
-        (tag ? " --desktop-key " + tag : "");
+        (tag ? " --desktop-key " + tag : "") + (operations > 128 ? " --operations " + operations : "");
       el(side, "p", t("Save JSON and prepare the program with ", "Сохраните JSON и подготовьте расширение командой ") +
         command + ".", "warn");
     }

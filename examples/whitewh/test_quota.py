@@ -1,10 +1,11 @@
-"""Exercise larger source grants using the real guest and a scripted owner."""
+"""Exercise larger desktop and source grants using the real guest and a scripted owner."""
 
 from contextlib import closing
 import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -31,6 +32,63 @@ def code_plan(count=64):
 
 
 class Quota(unittest.TestCase):
+    def test_manifest_and_guest_agree_for_default_named_and_legacy_programs(self):
+        self.assertEqual(configure.render(4, operations=128), configure.BASE.read_bytes())
+        stock = configure.render(16, findings=True)
+        self.assertNotIn(b'"operationLimit"', stock.splitlines()[0])
+        for limit in (129, 384, 1024):
+            part = f',"operationLimit":"{limit}"'.encode()
+            old = stock.replace(b"SOURCE_LIMIT = None", f"SOURCE_LIMIT = {limit}".encode())
+            self.assertTrue(configure.recognized(old))
+            self.assertTrue(configure.recognized(old, installed=True))
+            team.control.check_budget(dict(limit=limit), old)
+            self.assertRaises(ValueError, configure.desktop_variant, old, "large")
+            current = configure.render(16, findings=True, operations=limit)
+            self.assertEqual(current.replace(part, b"", 1), old)
+            with patch.object(configure, "MAX_SIZE", len(old)):
+                self.assertTrue(configure.recognized(old))
+                self.assertFalse(configure.recognized(current))
+            for key in (None, "d"*24):
+                program = configure.desktop_variant(current, key) if key else current
+                with self.subTest(key=key, limit=limit):
+                    header = json.loads(program.partition(b"\n")[0].removeprefix(b"# zerus-provider: "))
+                    self.assertEqual(header["operationLimit"], str(limit))
+                    self.assertEqual(configure.operation_limit(program), limit)
+                    self.assertTrue(configure.recognized(program, desktop_key=key, installed=True))
+                    for invalid in (part * 2, b',"operationLimit":"128"', b',"operationLimit":384',
+                                    b',"operationLimit":"0384"', b',"operationLimit":"1025"',
+                                    b',"operationLimit":"383"'):
+                        changed = program.replace(part, invalid, 1)
+                        self.assertFalse(configure.recognized(changed, desktop_key=key, installed=True))
+                    if key:
+                        self.assertFalse(configure.recognized(program.replace(part, b"", 1),
+                                                              desktop_key=key, installed=True))
+
+    def test_cli_reviews_exact_limit_and_team_before_writing_a_large_plan(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "plan.json"
+            path.write_bytes(code_plan())
+            output = path.with_suffix(".py")
+            command = [sys.executable, "-IB", configure.__file__, "--plan", path, "--findings"]
+            options = ["--desktop-key", "docs", "--operations"]
+            review = json.loads(subprocess.check_output([*command, *options, "260"], timeout=10))
+            self.assertEqual((review["onePass"]["operations"], review["onePass"]["limit"],
+                              review["operationLimit"]), (260, 260, 260))
+            self.assertFalse(review["overBudget"])
+            self.assertEqual(review["desktopPackage"], "whitewh.teams-docs")
+            pin = review["sha256"]
+            write = [*command, "--output", output, "--expect"]
+            short = json.loads(subprocess.check_output([*command, *options, "259"], timeout=10))
+            self.assertTrue(short["overBudget"])
+            for args in ([short["sha256"], *options, "259"], [pin, *options, "261"],
+                         [pin, "--operations", "260"], [pin, "--desktop-key", "docs"]):
+                self.assertNotEqual(subprocess.run([*write, *args], capture_output=True, timeout=10).returncode, 0)
+                self.assertFalse(output.exists())
+            written = json.loads(subprocess.check_output([*write, pin, *options, "260"], timeout=10))
+            self.assertEqual(written["sha256"], pin)
+            self.assertEqual(team.control.digest(output.read_bytes()), pin)
+            self.assertTrue(configure.recognized(output.read_bytes(), desktop_key="docs", installed=True))
+
     def test_one_checkpoint_for_64_code_tasks_and_a_correction(self):
         raw = code_plan()
         default, small = configure.plan_bytes(raw)
@@ -76,9 +134,9 @@ class Quota(unittest.TestCase):
             self.assertRaises(ValueError, configure.render, 4, operations=value)
             changed = larger.replace(b"SOURCE_LIMIT = 384", f"SOURCE_LIMIT = {value}".encode())
             self.assertFalse(configure.recognized(changed))
-        self.assertRaises(ValueError, configure.desktop_variant, larger, "large")
-        document = dict(json.loads(code_plan()), operations=1024)
-        self.assertRaises(ValueError, configure.plan_bytes, json.dumps(document).encode())
+        for key in ("operations", "operationLimit", "operation_limit"):
+            document = dict(json.loads(code_plan()), **{key: "1024"})
+            self.assertRaises(ValueError, configure.plan_bytes, json.dumps(document).encode())
 
     def test_no_action_past_a_larger_ceiling_when_rework_is_required(self):
         review, program = configure.plan_bytes(code_plan(32), operations=132)
@@ -112,6 +170,10 @@ class Quota(unittest.TestCase):
             self.assertEqual(review["onePass"]["limit"], 384)
             self.assertTrue(configure.recognized(program))
             self.assertFalse(configure.recognized(program.replace(b"SOURCE_LIMIT = 384", b"SOURCE_LIMIT = None")))
+            old = program.replace(b',"operationLimit":"384"', b"", 1)
+            self.assertTrue(configure.recognized(old))
+            restored = resume.prepare(captured, choices, operations=384, prior_sha256=team.control.digest(old))[1]
+            self.assertEqual(restored, old)
 
     def test_branch_status_pages_both_journals_and_reports_pending_on_later_pages(self):
         db = sqlite3.connect(":memory:")
@@ -138,6 +200,31 @@ class Quota(unittest.TestCase):
         self.assertEqual(last["switches"], [])
         self.assertNotIn("nextAfter", last)
         self.assertRaises(team.Refused, branches.history, host, after=-1)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux source operator")
+    def test_launcher_reopens_a_larger_pre_manifest_program_with_the_original_digest(self):
+        render = configure.render
+
+        def earlier(*args, **kwargs):
+            return render(*args, **kwargs).replace(b',"operationLimit":"384"', b"", 1)
+
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                case = test_launch_team.LocalTeam()
+                case.setUp()
+                try:
+                    source = case.root / "plan.json"
+                    source.write_bytes(code_plan())
+                    draft = None if empty else team.preview_plan(source, findings=True)
+                    with patch.object(configure, "render", side_effect=earlier):
+                        proposal = case.prepare(draft=draft, limit=384)
+                    original = (case.home / "team.py").read_bytes()
+                    self.assertNotIn(b'"operationLimit"', original.partition(b"\n")[0])
+                    self.assertEqual(team.review(case.home), proposal)
+                    self.assertEqual((case.home / "team.py").read_bytes(), original)
+                    self.assertFalse(case.approvals)
+                finally:
+                    case.doCleanups()
 
     @unittest.skipUnless(sys.platform == "linux", "Linux source operator")
     def test_launcher_reviews_and_enrolls_exact_larger_program(self):

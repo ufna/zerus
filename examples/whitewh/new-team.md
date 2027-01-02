@@ -13,6 +13,11 @@ leaves your draft unchanged.
 On the review page, **Download provider** saves the same Python program
 as the CLI below. Check the SHA-256 against the file you install. This
 needs a browser that supports local file downloads and Web Crypto.
+Check **Starts and sends** against the one-pass estimate. The default
+is 128. For a larger plan or more room for retries, choose a
+[limit of up to 1,024](quota.md) before downloading. The limit resets to
+128 when you reopen Review or import another plan. The JSON saves only
+the draft.
 Save the JSON separately if you want to edit it again. The extension
 starts with a draft when enabled. Opening the page grants no access.
 
@@ -41,9 +46,10 @@ work you want to run.
 This action needs `input.document/1` and an empty, unmodified team.
 The module accepts one UTF-8 JSON document up to 64 KiB. It refuses
 duplicate keys, invalid dependencies, first-pass costs above the
-installation limit or a different number of slots. The desktop limit
-is 128. For a [larger plan](quota.md), save the JSON and open it in
-the Linux launcher. For Build, Command or Land in Zerus,
+installation limit or a different number of slots. The empty stock
+program allows 128 operations. For a [larger plan](quota.md), prepare
+a new program with enough starts and sends before installing it.
+For Build, Command or Land in Zerus,
 [attach the kit](console.md#use-tools-with-an-installed-team) before approval. For manual
 build review use the `desktop` pipeline.
 
@@ -87,9 +93,10 @@ python3 -IB examples/whitewh/configure.py --plan team.json --desktop-key docs --
   --output docs.py --expect "$REVIEWED_SHA256"
 ```
 
-For numeric results only, omit `--findings` from both commands. Changing
-either setting requires a fresh preview. Use **Add provider** and check
-the same ID and digest. Repeat with a different name for the
+For numeric results only, omit `--findings` from both commands. For a
+higher limit, add e.g. `--operations 384` to both. Changing the team
+key, review notes or the limit requires a fresh preview. Use **Add provider**
+and check the same ID, digest and limit. Repeat with a different name for the
 second team. Choose the active team on the providers page.
 For [installed tools](console.md#use-tools-with-an-installed-team), connect
 the kit to this team under **Companion tools**. In a terminal, pass
@@ -162,8 +169,8 @@ the original details. To change the details, revise the plan before installation
 If any task has `details` or more than 108 bytes across `text` and
 `criteria`, both generators request the [longer message limit](../../docs/provider-sdk.md#install-a-session-provider).
 Use a compatible desktop or the operator from this kit. Older desktop
-managers reject that header. Compact plans keep the original header
-unless you enable review notes.
+managers reject that header. Compact plans keep the original message
+limits unless you enable review notes.
 Review the whole message in **Preview workflow** before release.
 
 ## Optional review notes
@@ -206,7 +213,8 @@ python3 -IB examples/whitewh/configure.py --plan "$PLAN" \
    and check `onePass`. Its estimate counts one start per distinct assigned
    session and every planned send across all phases. It excludes retries
    and optional later changes. A smaller installation budget applies first.
-   If `overBudget` is true the command allows review only. Split the work.
+   If `overBudget` is true the command allows review only. Split the work
+   or choose a [larger limit](quota.md) with `--operations` on both commands.
 2. Set `REVIEWED_SHA256` to the reviewed program's `sha256` and use the
    second command to write it. Equivalent JSON formatting gives the same
    program. A changed assignment requires a fresh review. Keep the plan and

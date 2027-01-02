@@ -73,7 +73,7 @@ const setGuideLanguage = (() => {
           "Use *Add and approve* for one task. It may start immediately. Auto-accept is a separate opt-in. Urgent work goes ahead of ready routine work and still waits for required checks.",
           "Choose *Phases → Close intake* to stop additions. Approved work can finish. With the Linux source operator, *Workflow → Tests and builds* can request a fresh build and close on success. A new task or pause cancels automatic closing."
         ],
-        "One installation allows up to eight phases, 64 tasks and 128 starts and sends combined. A slot’s own approval may end sooner."],
+        "One installation allows up to eight phases and 64 tasks. The default limit is 128 starts and sends combined. In *Review*, choose up to 1,024 for a new team. Leave room for retries and future work."],
       ["release", 1, "Release and Land", "When is the local release complete?",
         "The built-in *release* ends at Lead. To require a local Git update, select the publication workflow before approval.",
         [
@@ -198,7 +198,7 @@ const setGuideLanguage = (() => {
           "Через *Add and approve* добавьте задачу. Она может начаться сразу. Автоматическое одобрение включается отдельно. Срочные задачи идут перед обычными готовыми задачами и проходят обязательные проверки.",
           "Команда *Phases → Close intake* завершает приём. Одобренные задачи продолжат выполняться. С оператором из комплекта для Linux в *Workflow → Tests and builds* можно запросить сборку и закрыть приём после успеха. Новая задача или пауза отменяет автоматическое закрытие."
         ],
-        "На одну установку приходится до восьми этапов, 64 задач и 128 операций запуска и отправки в сумме. Разрешение для отдельного слота может закончиться раньше."],
+        "В одной установке до восьми этапов и 64 задач. По умолчанию доступно 128 запусков и отправок в сумме. На шаге *Проверка* для новой команды можно выбрать до 1024 операций. Оставьте запас на повторы и новые задачи."],
       ["release", 1, "Релиз и стадия Land", "Когда локальный релиз завершён?",
         "Встроенный процесс *release* заканчивается решением руководителя. Если требуется обновить локальную ветку Git, выберите процесс публикации до одобрения задачи.",
         [

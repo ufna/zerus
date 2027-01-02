@@ -112,14 +112,14 @@ def validate_transfer(data, *, operations=DEFAULT_OPERATIONS):
             remap[key] = len(remap) + 1
 
 
-def render(count, transfer=None, *, plan=None, findings=False, operations=DEFAULT_OPERATIONS):
-    return _render(BASE.read_bytes(), count, transfer, plan, findings, operations)
+def render(count, transfer=None, *, plan=None, findings=False, operations=DEFAULT_OPERATIONS, prior_sha256=None):
+    return _render(BASE.read_bytes(), count, transfer, plan, findings, operations, prior_sha256=prior_sha256)
 
 
-def _render(source, count, transfer, plan, findings, operations):
+def _render(source, count, transfer, plan, findings, operations, *, prior_sha256=None):
     check(type(count) is int and 3 <= count <= 16)
     check(type(operations) is int and DEFAULT_OPERATIONS <= operations <= MAX_OPERATIONS,
-          "Use a source operation limit from 128 to 1024")
+          "Use an operation limit from 128 to 1024")
     if plan is not None:
         whitewh.validate_plan(plan)
         check(transfer is None and len(plan["members"]) == count)
@@ -151,6 +151,12 @@ def _render(source, count, transfer, plan, findings, operations):
         inner = json.dumps(data, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False)
         literal = json.dumps(inner, ensure_ascii=True).encode("ascii")
         source = source.replace(marker, b"\n" + label + b" = json.loads(" + literal + b")\n")
+    # Earlier source programs recorded the larger ceiling only in SOURCE_LIMIT.
+    # Keep those exact bytes when checking an existing program or approval.
+    if operations > DEFAULT_OPERATIONS and (prior_sha256 is None or hashlib.sha256(source).hexdigest() != prior_sha256):
+        header, separator, body = source.partition(b"\n")
+        check(separator and header.endswith(b"}"), "Unknown desktop header")
+        source = header[:-1] + f',"operationLimit":"{operations}"}}'.encode() + separator + body
     check(len(source) <= MAX_SIZE, "Program exceeds the reviewed size limit")
     return source
 
@@ -205,11 +211,13 @@ def recognized(source, *, desktop_key=None, installed=False):
             validate_transfer(transfer, operations=operations)
         findings = b'"resultTextBytes":"384"' in source.partition(b"\n")[0]
         stock = BASE.read_bytes()
-        if installed and operations == DEFAULT_OPERATIONS:
+        legacy = operations > DEFAULT_OPERATIONS and b'"operationLimit"' not in source.partition(b"\n")[0]
+        if installed and (operations == DEFAULT_OPERATIONS or legacy):
             # Render against the verified original so growth of the current
             # kit cannot push a valid older installation over the size limit.
             stock = _desktop_template(stock, source)
-        expected = _render(stock, int(count[1]), transfer, _literal(source, b"PLAN"), findings, operations)
+        expected = _render(stock, int(count[1]), transfer, _literal(source, b"PLAN"), findings, operations,
+                           prior_sha256=hashlib.sha256(source).hexdigest() if legacy else None)
         if desktop_key is not None:
             expected = desktop_variant(expected, desktop_key)
         return source == expected
@@ -244,9 +252,12 @@ def desktop_package(key):
 
 def desktop_variant(program, key):
     """Give one generated desktop package its own registry entry. Never accept a key from the plan."""
-    check(operation_limit(program) == DEFAULT_OPERATIONS, "Larger grants require a source operator")
     package = desktop_package(key)
     header, separator, body = program.partition(b"\n")
+    operations = operation_limit(program)
+    if operations > DEFAULT_OPERATIONS:
+        check(header.endswith(f',"operationLimit":"{operations}"}}'.encode()),
+              "Regenerate the program with its operation limit before naming the team")
     marker = b'"id":"whitewh.teams","name":"WhiteWh Teams"'
     check(separator and header.count(marker) == 1, "Unknown desktop header")
     variant = f'"id":"{package}","name":"WhiteWh Teams / {key}"'.encode("ascii")
@@ -274,14 +285,17 @@ def prepare_plan(path, *, findings=False, desktop_key=None, operations=DEFAULT_O
     return review, program
 
 
-def plan_bytes(raw, *, findings=False, operations=DEFAULT_OPERATIONS):
+def plan_bytes(raw, *, findings=False, operations=DEFAULT_OPERATIONS, prior_sha256=None):
     """Validate the exact bytes captured by either the CLI or planning operator."""
     plan, estimate = whitewh.parse_plan(raw)
     count = len(plan["members"])
-    program = render(count, plan=plan, findings=findings, operations=operations)
+    program = render(count, plan=plan, findings=findings, operations=operations, prior_sha256=prior_sha256)
     estimate["limit"] = operations
-    return dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),
-                plan=plan, onePass=estimate, overBudget=estimate["operations"] > estimate["limit"]), program
+    review = dict(slots=count, bytes=len(program), sha256=hashlib.sha256(program).hexdigest(),
+                  plan=plan, onePass=estimate, overBudget=estimate["operations"] > estimate["limit"])
+    if operations > DEFAULT_OPERATIONS:
+        review["operationLimit"] = operations
+    return review, program
 
 
 def main():
@@ -298,7 +312,7 @@ def main():
                         help="Accept up to 384 bytes of check feedback per reply.")
     parser.add_argument("--desktop-key", help="Create a separately installed desktop team from --plan.")
     parser.add_argument("--operations", type=int, default=DEFAULT_OPERATIONS,
-                        help="Set a source operator ceiling of 128–1024. The owner must grant it separately.")
+                        help="Set the installation limit for starts and sends (128–1024). Defaults to 128.")
     parser.add_argument("--expect", help="Reviewed sha256, required when writing a new file")
     args = parser.parse_args()
     try:
@@ -318,7 +332,7 @@ def main():
             print(json.dumps(review, ensure_ascii=True, indent=2))
             return
         check(review["sha256"] == args.expect, "Review this exact program before writing")
-        check(not review.get("overBudget"), "Split the plan to fit the installation operation limit")
+        check(not review.get("overBudget"), "Review a larger --operations limit or split the plan")
         with os.fdopen(os.open(args.output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
             stream.write(program)
             stream.flush()

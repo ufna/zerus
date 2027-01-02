@@ -279,7 +279,12 @@ Installation is the opt-in. The total effect budget is 1–10,000 and the
 deadline is within 24 hours. The source operator accepts 1–16 ordered
 targets across at most eight computers. Each target has 1–8 single-use
 slots, with at most 64 total across the installation. The desktop uses
-one slot per target and at most four computers. The reviewed package
+one slot per target and at most four computers. The desktop reads the
+requested total from the program's [session header](provider-sdk.md)
+(`operationLimit`, default 128). It checks the native acknowledgement
+against the reviewed program when enabling or extending access. The
+source operator always uses the explicit `limit` in its approval.
+The reviewed package
 bytes and approval are saved privately.
 No further approval is needed per operation within that scope. Agent sign-in,
 startup trust, hook and tool permissions keep their own policies.
@@ -364,8 +369,8 @@ the transfer before approving a different program.
 In **Local providers**, choose **Extend access…** before the deadline.
 Review the program, ordered targets and both deadlines. The new deadline is 24 hours from the start of this review.
 The same installation keeps its agents, results, in-flight work, pending
-recovery requests and remaining budget. The total stays at 128 starts
-and messages combined. Hourly limits and separate automation approvals
+recovery requests and remaining budget. The original limit on starts
+and messages stays in place. Hourly limits and separate automation approvals
 keep their original terms. There is no automatic renewal.
 
 Let running companion tools finish first, including any terminal Build.

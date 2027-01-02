@@ -6,7 +6,7 @@ import { validInput } from "../ui/providers/view";
 import { extensionsPaused } from "./diagnostics";
 import { checkedTargets, sessionOwnerLimit, sessionTargetLimit, validPlacement,
   type Placement, type ProviderModels, type SessionTarget } from "./providerTargets";
-import { publishInstalledProviders, validProviderId } from "./providerWorkspace";
+import { publishInstalledProviders, sameInstallation, validProviderId } from "./providerWorkspace";
 
 type SessionAccess = {
   targets: number;
@@ -15,6 +15,7 @@ type SessionAccess = {
   renewUntil?: number;
   placements?: readonly Placement[];
   resultTextBytes?: 384;
+  operationLimit?: number;
 };
 export type InstalledProvider = {
   id: string;
@@ -34,6 +35,7 @@ type Request = { op: "list" | "add" } | { op: Change; id: string; generation: st
 export type ProviderIssue = "invalid" | "destination" | "server_destination" | "duplicate" | "limit" | "stale" | "busy" | "unavailable" |
   "store" | "read" | "unknown" | "enrolling" | "closing" | "recovered" | "settings_unsupported" | "renew_unsupported" | "renew_unavailable";
 export const providerLimit = 4;
+export const defaultOperationLimit = 128;
 
 // Disable remains available during a partial extension. Only a fresh
 // installation can start a new session approval.
@@ -59,10 +61,11 @@ export function canRenewProvider(item: InstalledProvider) {
 
 function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const { targets, phase, expires, renewUntil, placements, resultTextBytes } = value as SessionAccess;
+  const { targets, phase, expires, renewUntil, placements, resultTextBytes, operationLimit } = value as SessionAccess;
   if (resultTextBytes !== undefined && resultTextBytes !== 384) return;
+  if (operationLimit !== undefined && (!Number.isInteger(operationLimit) || operationLimit < 1 || operationLimit > 10_000)) return;
   if (Object.keys(value).length !== 3 + Number(placements !== undefined) + Number(resultTextBytes !== undefined) +
-      Number(phase === "renewing")) return;
+      Number(operationLimit !== undefined) + Number(phase === "renewing")) return;
   if (!Number.isInteger(targets) || targets < 1 || targets > sessionTargetLimit ||
       !["ready", "enrolling", "active", "renewing", "closing", "expired", "ended", "unavailable"].includes(phase) ||
       enabled !== (phase === "active") ||
@@ -70,7 +73,8 @@ function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefi
       (expires !== null && (!Number.isSafeInteger(expires) || expires <= 0 || expires > 253402300799))) return;
   if (phase === "renewing" && (!expires || !renewUntil || !Number.isSafeInteger(renewUntil) ||
       renewUntil <= expires || renewUntil > Math.min(253402300799, expires + 86400))) return;
-  const access = { targets, phase, expires, ...(renewUntil && { renewUntil }), ...(resultTextBytes && { resultTextBytes }) };
+  const access = { targets, phase, expires, ...(renewUntil && { renewUntil }), ...(resultTextBytes && { resultTextBytes }),
+    ...(operationLimit !== undefined && operationLimit !== defaultOperationLimit && { operationLimit }) };
   if (placements === undefined) return access;
   if (expires === null || !Array.isArray(placements) || placements.length !== targets) return;
   const checked: Placement[] = [];
@@ -103,15 +107,14 @@ export function providerInventory(value: unknown, previous?: Inventory): Invento
     const session = sessions ? sessionAccess(row.session, enabled) : undefined;
     if (sessions && !session) return;
     // Keep an unchanged card, form and operation intact on unrelated changes.
-    const same = previous?.providers.find(p => p.id === id && p.generation === generation &&
-      p.digest === digest && p.name === name && p.enabled === enabled &&
+    const item = { id, name, generation, digest, enabled, ...(session && { session }) };
+    const same = previous?.providers.find(p => sameInstallation(p, item) && p.name === name && p.enabled === enabled &&
       p.session?.phase === session?.phase && p.session?.targets === session?.targets &&
       p.session?.expires === session?.expires && p.session?.renewUntil === session?.renewUntil &&
-      p.session?.resultTextBytes === session?.resultTextBytes &&
       p.session?.placements?.length === session?.placements?.length &&
       !session?.placements?.some((row, i) => row.agent !== p.session?.placements?.[i].agent ||
         row.computer !== p.session?.placements?.[i].computer || row.name !== p.session?.placements?.[i].name));
-    checked.push(same ?? { id, name, generation, digest, enabled, ...(session && { session }) });
+    checked.push(same ?? item);
   }
   return { available, reason, providers: checked };
 }
@@ -166,8 +169,8 @@ async function send(request: Request) {
       const reason = problemFor(error, request.op);
       if (request.op === "renew") {
         const before = previous.providers.find(item => item.id === request.id);
-        if (reason === "unavailable") recovered = phase === "active" && refreshed?.generation === request.generation &&
-          refreshed.session!.expires === before?.session?.expires ? "renew_unavailable" : "recovered";
+        if (reason === "unavailable") recovered = refreshed?.session?.phase === "active" && sameInstallation(before, refreshed) &&
+          refreshed.session.expires === before?.session?.expires ? "renew_unavailable" : "recovered";
         else if (reason === "settings_unsupported") recovered = "renew_unsupported";
         else if (reason === "unknown") recovered = "recovered";
         else recovered = reason === "invalid" ? "stale" : reason;

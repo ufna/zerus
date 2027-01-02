@@ -43,7 +43,8 @@ export function resultNoteNotice(bytes: number) {
 
 export function sameInstallation(a?: InstalledProvider, b?: InstalledProvider) {
   return a?.id === b?.id && a?.generation === b?.generation && a?.digest === b?.digest &&
-    a?.session?.resultTextBytes === b?.session?.resultTextBytes;
+    a?.session?.resultTextBytes === b?.session?.resultTextBytes &&
+    a?.session?.operationLimit === b?.session?.operationLimit;
 }
 
 // The native registry supersedes even a late startup response. An external

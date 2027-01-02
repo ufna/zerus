@@ -38,7 +38,7 @@ reviewer account if needed. Enter the absolute path on the Mac and select
 **Review and enable…**. Choose the local folder in the native picker.
 For this example both paths must already expose the same files.
 
-The desktop allows up to 128 operations in 24 hours. Three launches leave
+This example uses the desktop default of 128 operations. Three launches leave
 enough room for 62 tasks without corrections, or 31 if each needs one
 correction. With one final check of the whole batch, plan for at most 41
 tasks without corrections or 25 with one correction each. Allow extra

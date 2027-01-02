@@ -23,7 +23,8 @@ if __package__:
     from . import channel, desktop, session_renewal, session_views, views
     from .desktop import Failure, _check
     from .protocol import opaque
-    from .session_host import (Host, UnsupportedSchema, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes,
+    from .session_host import (DEFAULT_OPERATIONS, Host, UnsupportedSchema, UnsupportedSettings, operation_limit,
+                               _OwnerCLI, _SESSION_FIELDS, _bytes,
                                _existing_slots, _id, _launch_effort, _server_slot, _session_identity, _session_limits)
 else:
     import channel
@@ -33,7 +34,8 @@ else:
     import views
     from desktop import Failure, _check
     from protocol import opaque
-    from session_host import (Host, UnsupportedSchema, UnsupportedSettings, _OwnerCLI, _SESSION_FIELDS, _bytes,
+    from session_host import (DEFAULT_OPERATIONS, Host, UnsupportedSchema, UnsupportedSettings, operation_limit,
+                              _OwnerCLI, _SESSION_FIELDS, _bytes,
                               _existing_slots, _id, _launch_effort, _server_slot, _session_identity, _session_limits)
 
 
@@ -85,6 +87,10 @@ def _manifest(source):
     record = desktop._header(source)
     _session_limits(record)
     return record["id"], record["name"]
+
+
+def _limit(row):
+    return operation_limit(desktop._header(row["program"].partition(b"\n")[0].decode()))
 
 
 def _folder(scope):
@@ -210,21 +216,22 @@ def _registration(host, owners):
 
 
 def _verified(host, row):
-    info, = host.db.execute("""SELECT *, (SELECT count(*) FROM (SELECT 1 FROM effects LIMIT 129)) AS spent
-                                FROM installation LIMIT 2""")
+    limit = _limit(row)
+    info, = host.db.execute("""SELECT *, (SELECT count(*) FROM (SELECT 1 FROM effects LIMIT ?)) AS spent
+                                FROM installation LIMIT 2""", (limit + 1,))
     state = info["state"]
     _check(_id(host.generation) and host.generation == info["generation"] and info["digest"] == row["digest"]
            and state in PHASES and len(host.targets) == row["targets"]
            and info["targets"] == _bytes([Host.session_envelope(row["program"]), list(host.targets.items())])
            and info["program"] == (None if state == "removed" else row["program"])
-           and 0 <= info["budget"] == 128 - info["spent"], "store")
+           and 0 <= info["budget"] == limit - info["spent"], "store")
     project = str(uuid.UUID(hex=row["installation"]))
     original, = host.control(limit=1)
     _check(original["action"] == "install" and original["outcome"] == "approved" and original["version"] == 1
            and original["generation"] == host.generation and original["program_digest"] == row["digest"]
            and original["package"] == row["id"] and original["project"] == project
            and original["scope_digest"] == sha256(info["targets"]).hexdigest()
-           and original["budget"] == 128, "store")
+           and original["budget"] == limit, "store")
     owners = _owners(host)
     custom = row["owner_generation"] != host.generation
     if state == "removed":
@@ -258,7 +265,7 @@ def _verified(host, row):
         machine = owner["machine"]
         key = json.loads(owner["approval"])["key"]
         grant = dict(package=row["id"], project=project, sha256=row["digest"], generation=host.generation,
-                     owner=machine, slots=slots[machine], expires=original["expires"], limit=128, per_hour=128, key=key)
+                     owner=machine, slots=slots[machine], expires=original["expires"], limit=limit, per_hour=limit, key=key)
         _check(_id(key) and owner["approval"] == _bytes(grant)
                and (owner["grant_id"] is None or _id(owner["grant_id"]) and owner["attempted"])
                and 0 <= owner["closed"] <= owner["attempted"] <= 1
@@ -310,35 +317,58 @@ def _reservations(db, host, row, *, advance=False):
     saved = _progress(db, row)
     if not saved or saved["closing"]:
         return False
-    spent = saved["spent"]
-    requests = [[*r[:-1], sha256(r[-1]).hexdigest()] for r in host.db.execute(
-        "SELECT seq,id,op,request,target,slot,handle,body FROM effects ORDER BY seq LIMIT 129")]
-    if not 0 <= spent <= len(requests) <= 128:
+    spent, limit = saved["spent"], _limit(row)
+    if not 0 <= spent <= limit:
         return False
-    if sha256(_bytes(requests[:spent])).digest() != saved["digest"]:
+    # Keep the canonical JSON array used by old checkpoints. Bound memory
+    # independently of the approved budget, including at the prefix boundary.
+    cursor = host.db.execute("""SELECT seq,id,op,request,target,slot,handle,body
+                                FROM effects ORDER BY seq LIMIT ?""", (limit + 1,))
+    digest = sha256(b"[")
+    count = 0
+    for stop in (spent, limit + 1):
+        while count < stop:
+            batch = cursor.fetchmany(min(64, stop - count))
+            if not batch:
+                break
+            if count:
+                digest.update(b",")
+            digest.update(_bytes([[*r[:-1], sha256(r[-1]).hexdigest()] for r in batch])[1:-1])
+            count += len(batch)
+        if stop == spent:
+            prefix = digest.copy()
+            prefix.update(b"]")
+            if count != spent or prefix.digest() != saved["digest"]:
+                return False
+    if count > limit:
         return False
-    if advance and len(requests) != spent:
+    if advance and count != spent:
+        digest.update(b"]")
         with db:
             db.execute("UPDATE session_reservations SET spent=?,digest=? WHERE installation=?",
-                       (len(requests), sha256(_bytes(requests)).digest(), row["installation"]))
+                       (count, digest.digest(), row["installation"]))
     return True
 
 
-def _entry(root, cli, row, db, *, inventory=False):
+def _entry(root, cli, row, db, *, inventory=False, ticking=False):
     phase, expires, placements = "ready", None, None
     result_limit = 0
+    limit = DEFAULT_OPERATIONS
     try:
         header = desktop._header(row["program"].decode())
         _check(sha256(row["program"]).hexdigest() == row["digest"] and
                (header["id"], header["name"]) == (row["id"], row["name"]) and
                header["targets"] == str(row["targets"]), "store")
         _, result_limit = _session_limits(header)
+        limit = operation_limit(header)
         if row["owner_generation"] is not None:
             with closing(Host(_root(root, row), cli=cli)) as host:
                 phase, expires, placements = _verify(host, row)
                 if phase == "renewing":
                     pending = session_renewal.latest(host)["expires"]
-                if phase in ("active", "renewing") and placements and not _reservations(db, host, row):
+                # A tick must check and advance the same prefix under tick.lock
+                # immediately before pumping. Avoid reading it twice per tick.
+                if not ticking and phase in ("active", "renewing") and placements and not _reservations(db, host, row):
                     # Preserve the route to revoke, never restore spent authority.
                     phase = "closing"
     except (Failure, OSError, sqlite3.Error, ValueError, KeyError, TypeError, IndexError, RecursionError):
@@ -350,6 +380,8 @@ def _entry(root, cli, row, db, *, inventory=False):
     # separate UUID, which is not an identifier chosen by the renderer.
     pin = _display_generation(row, phase)
     session = dict(targets=row["targets"], phase=phase, expires=expires)
+    if limit != DEFAULT_OPERATIONS:
+        session["operationLimit"] = limit
     if phase == "renewing":
         session["renewUntil"] = pending
     if result_limit:
@@ -365,7 +397,7 @@ def _enroll(root, db, cli, row, scope, targets):
     # the registry commit can leave an inert file, never a live grant.
     installation = opaque()
     review = dict(package=row["id"], project=str(uuid.UUID(hex=installation)),
-                  sha256=row["digest"], limit=128, expires=int(time.time()) + 86400,
+                  sha256=row["digest"], limit=_limit(row), expires=int(time.time()) + 86400,
                   targets=targets)
     # Preview checks run only after user approval. They have no live port
     # and cannot publish a checkpoint or command.
@@ -687,7 +719,7 @@ def dispatch(root, req, *, cli):
             base.change(req)
             return {"providers": sorted(base.catalog()["providers"] +
                     [_entry(root, cli, r, db, inventory=True) for r in sessions.values()], key=lambda x: x["id"])}
-        entry = _entry(root, cli, row, db)
+        entry = _entry(root, cli, row, db, ticking=op == "tick")
         phase = entry["session"]["phase"]
         if display:
             _check(phase == "active", "unavailable")
@@ -707,6 +739,9 @@ def dispatch(root, req, *, cli):
                 if "resultTextBytes" in entry["session"]:
                     fields.add("resultTextBytes")
                     _check(req.get("resultTextBytes") == str(entry["session"]["resultTextBytes"]))
+            if op in ("enable", "renew") and "operationLimit" in entry["session"]:
+                fields.add("operationLimit")
+                _check(req.get("operationLimit") == str(entry["session"]["operationLimit"]))
             _check(set(req) == fields)
             _check(entry["generation"] == req["generation"], "stale")
             if op == "enable":

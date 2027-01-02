@@ -77,6 +77,12 @@ fn no_paths_programs_or_approval_bits_from_the_renderer() {
     assert_eq!(validate(&valid), Ok("enable"));
     let renew = json!({"op":"renew","id":"example.focus-queue","generation":generation});
     assert_eq!(validate(&renew), Ok("renew"));
+    for mut request in [valid.clone(), renew.clone()] {
+        for value in [json!("512"), json!(512)] {
+            request["operationLimit"] = value;
+            assert_eq!(validate(&request), Err("invalid"));
+        }
+    }
     for (field, value) in [
         ("targets", json!([{"agent":"codex","computer":""}])),
         ("scope", json!({})),
@@ -249,11 +255,12 @@ def outcome(path, event):
 
 #[test]
 fn session_installation_uses_native_scope_and_the_same_private_registry() {
-    session_installation(false);
-    session_installation(true);
+    session_installation(false, 128);
+    session_installation(true, 128);
+    session_installation(true, 512);
 }
 
-fn session_installation(notes: bool) {
+fn session_installation(notes: bool, limit: u64) {
     if !program_available() {
         return;
     }
@@ -262,15 +269,14 @@ fn session_installation(notes: bool) {
     let owner = dir.path().join("fixture");
     let invoke = |req: Value| exchange_with(&root, &req, &owner);
     let source = include_str!("../../../../../examples/workroom/workroom.py");
-    let program = if notes {
-        source.replacen(
-            "\"targets\":\"3\"",
-            "\"targets\":\"3\",\"resultTextBytes\":\"384\"",
-            1,
-        )
-    } else {
-        source.to_owned()
-    };
+    let mut header = String::from(r#""targets":"3""#);
+    if notes {
+        header.push_str(r#","resultTextBytes":"384""#);
+    }
+    if limit != 128 {
+        header.push_str(&format!(r#","operationLimit":"{limit}""#));
+    }
+    let program = source.replacen(r#""targets":"3""#, &header, 1);
     let installed = invoke(json!({"op":"add","source":program})).unwrap();
     let row = &installed["providers"][0];
     assert_eq!(row["session"]["phase"], "ready");
@@ -290,6 +296,15 @@ fn session_installation(notes: bool) {
         approve["resultTextBytes"] = json!("384");
     } else {
         assert!(row["session"].get("resultTextBytes").is_none());
+    }
+    if limit != 128 {
+        assert_eq!(row["session"]["operationLimit"], limit);
+        assert_eq!(invoke(approve.clone()), Err("invalid"));
+        approve["operationLimit"] = json!("128");
+        assert_eq!(invoke(approve.clone()), Err("invalid"));
+        approve["operationLimit"] = json!(limit.to_string());
+    } else {
+        assert!(row["session"].get("operationLimit").is_none());
     }
     assert_eq!(validate(&approve), Err("invalid"));
     assert_eq!(
@@ -316,19 +331,23 @@ elif op == '--describe':
     print(json.dumps(dict(sessionAuthority=dict(api='session.owner/1',resultTextBytes=384))))
 elif op == 'authorize':
     grant = json.load(sys.stdin)
-    assert len(grant['slots']) == 3 and grant['limit'] == 128
+    assert len(grant['slots']) == 3 and grant['limit'] == EXPECTED_LIMIT
     assert all(len(s['expected_directory']) == 2 for s in grant['slots'])
     print(json.dumps(dict(owner=machine, grant='11111111-1111-4111-8111-111111111111', key=grant['key'])))
 elif op == 'revoke':
     print(json.dumps(dict(status='revoked')))
 else:
     sys.exit(1)
-"#).unwrap();
+"#.replace("EXPECTED_LIMIT", &limit.to_string())).unwrap();
     fs::set_permissions(&owner, fs::Permissions::from_mode(0o700)).unwrap();
     let enabled = invoke(approve).unwrap();
     assert_eq!(
         enabled["providers"][0]["session"].get("resultTextBytes"),
         row["session"].get("resultTextBytes")
+    );
+    assert_eq!(
+        enabled["providers"][0]["session"].get("operationLimit"),
+        row["session"].get("operationLimit")
     );
     let generation = &enabled["providers"][0]["generation"];
     let tick = json!({"op":"tick","id":id,"generation":generation});

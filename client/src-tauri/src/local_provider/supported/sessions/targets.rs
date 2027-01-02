@@ -366,6 +366,7 @@ pub(super) fn verify(plan: &[Target], live: impl Fn(&str) -> Option<MachineMeta>
 pub(super) fn confirmed_scope(
     plan: &[Target],
     local: Option<&Value>,
+    limit: u64,
     notice: Option<&str>,
 ) -> Result<(Value, Vec<String>)> {
     if !(1..=MAX_TARGETS).contains(&plan.len()) {
@@ -379,7 +380,10 @@ pub(super) fn confirmed_scope(
         let start = targets.len();
         let mut end = plan.len().min(start + REVIEW_ROWS);
         loop {
-            let page = with_notice(review_page(&plan[start..end], local, &mut targets)?, notice);
+            let page = with_notice(
+                review_page(&plan[start..end], local, &mut targets, limit)?,
+                notice,
+            );
             if end == start + 1 || page.chars().count() <= REVIEW_CHARS {
                 pages.push(page);
                 break;
@@ -391,7 +395,12 @@ pub(super) fn confirmed_scope(
     Ok((json!({"targets":targets}), pages))
 }
 
-fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>) -> Result<String> {
+fn review_page(
+    plan: &[Target],
+    local: Option<&Value>,
+    targets: &mut Vec<Value>,
+    limit: u64,
+) -> Result<String> {
     let reuse = plan.iter().any(Target::reusing);
     let mut message = if reuse {
         render(&text!("Sessions this extension can use"))
@@ -485,7 +494,7 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
     } else {
         render(&text!("The extension can start agents and send instructions on these computers without asking again. Agents use the accounts shown above and their normal permissions. They can act outside the selected folders."))
     };
-    let limit = render(&text!("Access is limited to 128 launches and messages in total over 24 hours. Disable the extension to stop new work. Existing sessions stay open."));
+    let limit = operation_notice(limit);
     message.push_str(&format!("\n\n{risk}\n\n{limit}"));
     if reuse {
         message.push_str(&format!("\n\n{}",render(&text!("New instructions enter the selected conversations with their existing history and permissions. Disabling access leaves these sessions running."))));
@@ -537,7 +546,7 @@ mod tests {
             ..Default::default()
         };
         bind(&mut plan, |_, _| Some(row.clone()), &mut Vec::new()).unwrap();
-        let (scope, _) = confirmed_scope(&plan, None, None).unwrap();
+        let (scope, _) = confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None).unwrap();
         assert_eq!(scope["targets"][0]["selected"]["conversation_id"], id);
         row.conversation_id = Some(format!("session_{OTHER}"));
         assert!(bind(&mut plan, |_, _| Some(row.clone()), &mut Vec::new()).is_err());
@@ -563,7 +572,7 @@ mod tests {
         let target = json!({"agent":"codex","computer":"","selected":selected});
         let mut plan = parse(&json!([target])).unwrap();
         assert!(!plan[0].local());
-        assert!(confirmed_scope(&plan, None, None).is_err());
+        assert!(confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None).is_err());
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().canonicalize().unwrap();
         let row = zerus_client_core::ViewRow {
@@ -590,7 +599,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(held.len(), 1);
-        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None).unwrap();
         assert_eq!(pages.len(), 1);
         let message = &pages[0];
         assert_eq!(scope["targets"][0]["selected"]["name"], row.name);
@@ -629,7 +638,9 @@ mod tests {
             json!({"agent":"codex","computer":"studio","machine":OTHER,"selected":selected});
         let mut plan = parse(&json!([remote])).unwrap();
         bind(&mut plan, |_, _| Some(row.clone()), &mut Vec::new()).unwrap();
-        let entry = &confirmed_scope(&plan, None, None).unwrap().0["targets"][0];
+        let entry = &confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None)
+            .unwrap()
+            .0["targets"][0];
         assert_eq!(entry["machine"], OTHER);
         assert_eq!(entry["folder"], row.cwd);
         assert!(entry.get("inode").is_none() && entry.get("model").is_none());
@@ -667,7 +678,7 @@ mod tests {
         let mut first = remote();
         first["account"] = json!("reviewer-1");
         let plan = parse(&json!([first, remote()])).unwrap();
-        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None).unwrap();
         let message = &pages[0];
         assert_eq!(scope["targets"][0], first);
         assert_eq!(scope["targets"][1], remote());
@@ -805,7 +816,8 @@ mod tests {
             assert!(check_servers(&plan, &[stale]).is_err());
         }
         let folder = json!({"folder":"/local","device":"7","inode":"22"});
-        let (scope, pages) = confirmed_scope(&plan, Some(&folder), None).unwrap();
+        let (scope, pages) =
+            confirmed_scope(&plan, Some(&folder), DEFAULT_OPERATION_LIMIT, None).unwrap();
         assert_eq!(scope["targets"][0]["server"], pin);
         assert_eq!(scope["targets"][0]["model"], "org/edge:q4");
         assert!(scope["targets"][0].get("account").is_none());
@@ -855,7 +867,8 @@ mod tests {
         assert_eq!(super::super::super::validate(&request), Ok("enable"));
         let plan = parse(&rows).unwrap();
         let pin = json!({"folder":"/local","device":"7","inode":"22"});
-        let (scope, pages) = confirmed_scope(&plan, Some(&pin), None).unwrap();
+        let (scope, pages) =
+            confirmed_scope(&plan, Some(&pin), DEFAULT_OPERATION_LIMIT, None).unwrap();
         assert_eq!(
             scope["targets"][0],
             json!({"agent":"codex","computer":"","folder":"/local",
@@ -969,7 +982,7 @@ mod tests {
         let mut plan = parse(&json!([own, remote(), local(), peer, own])).unwrap();
         let mut held = Vec::new();
         let (shared, _file) = folder(root.clone()).unwrap();
-        assert!(confirmed_scope(&plan, Some(&shared), None).is_err());
+        assert!(confirmed_scope(&plan, Some(&shared), DEFAULT_OPERATION_LIMIT, None).is_err());
         assert!(pick_individual(
             &mut plan,
             |number| {
@@ -983,7 +996,8 @@ mod tests {
         )
         .unwrap());
         assert_eq!(held.len(), 2);
-        let (scope, pages) = confirmed_scope(&plan, Some(&shared), None).unwrap();
+        let (scope, pages) =
+            confirmed_scope(&plan, Some(&shared), DEFAULT_OPERATION_LIMIT, None).unwrap();
         assert_eq!(pages.len(), 2);
         let targets = &scope["targets"];
         assert_eq!(targets[1], remote());
@@ -1028,7 +1042,13 @@ mod tests {
         let mut plan = parse(&json!([local])).unwrap();
         assert!(!plan[0].shared_local());
         assert!(!pick_individual(&mut plan, |_| Ok(None), &mut Vec::new()).unwrap());
-        assert!(confirmed_scope(&plan, Some(&json!({"folder":"/wrong"})), None).is_err());
+        assert!(confirmed_scope(
+            &plan,
+            Some(&json!({"folder":"/wrong"})),
+            DEFAULT_OPERATION_LIMIT,
+            None
+        )
+        .is_err());
         local["selected"] =
             json!({"session_id":NODE,"run_id":OTHER,"conversation_id":NODE,"launch_id":OTHER});
         assert!(parse(&json!([local])).is_err());
@@ -1048,7 +1068,7 @@ mod tests {
             })
             .collect();
         let plan = parse(&json!(rows)).unwrap();
-        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None).unwrap();
         assert_eq!(scope["targets"], json!(rows));
         assert_eq!(pages.len(), rows.len());
         for (i, page) in pages.iter().enumerate() {
@@ -1069,9 +1089,10 @@ mod tests {
             rows.push(slot);
         }
         let plan = parse(&json!(rows)).unwrap();
-        let (scope, pages) = confirmed_scope(&plan, None, None).unwrap();
+        let (scope, pages) = confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None).unwrap();
         assert_eq!(scope["targets"], json!(rows));
         assert_eq!(pages.len(), 4);
+        assert!(pages.iter().all(|text| text.contains("128")));
         for i in 0..16 {
             assert!(pages[i / 4].contains(&format!(
                 "{}. Claude — peer{} — account-{i:02}",
@@ -1080,9 +1101,12 @@ mod tests {
             )));
         }
         let notice = "Note".repeat(90);
-        let (ack, pages) = confirmed_scope(&plan, None, Some(&notice)).unwrap();
+        let (ack, pages) = confirmed_scope(&plan, None, 10_000, Some(&notice)).unwrap();
         assert_eq!(ack, scope);
         assert!(pages.iter().all(|text| text.starts_with(&notice)));
+        assert!(pages
+            .iter()
+            .all(|text| text.contains("10000") && !text.contains("128") && !text.contains("%1")));
         assert!(pages
             .iter()
             .all(|text| text.chars().count() <= REVIEW_CHARS));
@@ -1093,9 +1117,10 @@ mod tests {
     #[test]
     fn exact_order_is_both_shown_and_granted_with_native_local_pin() {
         let plan = parse(&json!([remote(), local(), remote()])).unwrap();
-        assert!(confirmed_scope(&plan, None, None).is_err());
+        assert!(confirmed_scope(&plan, None, DEFAULT_OPERATION_LIMIT, None).is_err());
         let local = json!({"folder":"/local","device":"7","inode":"22"});
-        let (scope, pages) = confirmed_scope(&plan, Some(&local), None).unwrap();
+        let (scope, pages) =
+            confirmed_scope(&plan, Some(&local), DEFAULT_OPERATION_LIMIT, None).unwrap();
         let msg = &pages[0];
         assert_eq!(scope["targets"][0], remote());
         assert_eq!(
@@ -1110,7 +1135,9 @@ mod tests {
         assert!(msg.contains("/local") && msg.contains("/Users/example/demo room"));
         let only_remote = parse(&json!([remote()])).unwrap();
         assert_eq!(
-            confirmed_scope(&only_remote, None, None).unwrap().0,
+            confirmed_scope(&only_remote, None, DEFAULT_OPERATION_LIMIT, None)
+                .unwrap()
+                .0,
             json!({"targets":[remote()]})
         );
     }
