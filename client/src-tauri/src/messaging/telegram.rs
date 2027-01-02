@@ -6,7 +6,7 @@ mod format;
 mod media;
 mod preview;
 mod profile;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) use profile::menu_body;
 #[cfg(test)]
 mod transport_tests;
