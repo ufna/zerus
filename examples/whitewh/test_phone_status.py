@@ -289,12 +289,13 @@ class PhoneStatus(unittest.TestCase):
         self.assertEqual(set(self.path.read_bytes()), {ord("y")})
 
     def test_report_does_not_copy_free_text_or_unbounded_rows(self):
-        item = dict(kind="delayed", request=3, action="private", name="private")
+        item = dict(kind="delayed", request=3, minutes=35, action="private", name="private")
         report = dict(teams=[dict(remaining=42)], rows=[item] * 12, total=14)
         text = phone_status._text(report, self.deadline - 1, self.deadline).decode()
         self.assertEqual(text.count("Delayed / request 3"), 12)
         self.assertIn("2 more.", text)
-        self.assertIn("20 minutes", text)
+        self.assertIn("minutes 35", text)
+        self.assertIn("Lead wait limit", text)
         self.assertNotIn("private", text)
         report["rows"].append(item)
         with self.assertRaises(ValueError):

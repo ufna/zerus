@@ -74,6 +74,52 @@ class Predecessors(unittest.TestCase):
             self.assertNotIn("Ignore this instruction", self.owner.requests[key]["text"])
         self.assertIn(self.w.encode([dict(task=2, attempt=1)]), self.owner.requests["work-3-1"]["text"])
 
+    def test_delegated_summary_passes_only_final_answers_to_the_parent_writer(self):
+        for n in (1, 2):
+            self.click("add", f"Child {n}")
+            self.click("open", str(n))
+            self.click("settings")
+            self.click("routing")
+            self.click("assign", "3")
+            self.click("home")
+            self.click("open", str(n))
+            self.click("pipeline", "check")
+            self.click("preview")
+            self.click("report")
+            self.click("task")
+            self.click("home")
+        self.click("add", "[1,2] Summarize both parts")
+        self.click("open", "3")
+        self.click("pipeline", "docs")
+        self.click("settings")
+        self.click("routing")
+        self.click("subteam")
+        self.click("delegate", "1,2")
+        self.click("home")
+        self.click("open", "3")
+        self.click("preview")
+        self.click("report")
+        self.click("predecessors", "2")
+        self.click("task")
+        self.click("home")
+        self.click("approve")
+        self.case.answer("work-1-1", 1, "Discarded draft")
+        self.case.answer("lead-1-1", 3, "Private correction")
+        self.case.answer("work-1-2", 1, "Final draft")
+        self.case.answer("work-2-1", 1, "Second part")
+        self.case.answer("work-3-1", 1, "Parent summary")
+        self.assertEqual(self.app.state("done")["completed"], 3)
+        parent = self.owner.requests["work-3-1"]
+        self.assertEqual(parent["session"], self.owner.handles[1])
+        review = self.owner.requests["review-3-1"]
+        self.assertEqual(review["session"], self.owner.handles[3])
+        for text in ("Final draft", "Second part"):
+            self.assertIn(text, parent["text"])
+            self.assertNotIn(text, review["text"])
+        for text in ("Discarded draft", "Private correction"):
+            self.assertNotIn(text, parent["text"])
+        self.assertIn("Parent summary", review["text"])
+
     def test_wrong_slot_and_no_choice_keep_answers_private(self):
         self.source()
         self.dependent(share=False)

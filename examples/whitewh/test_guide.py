@@ -343,6 +343,46 @@ class Builds(Operator):
         self.assertIn("<= LIMIT", code.read_text())
         self.assertEqual(runner.git(self.repo, "show", ":sum.c"), source.encode())
 
+    def test_two_workers_build_distinct_selections_in_one_dirty_folder(self):
+        source = self.repo / "sum.c"
+        header = self.repo / "asset.h"
+        program = ('#include <stdio.h>\n#include "asset.h"\n'
+                   'int main(void) { printf("%d\\n", VALUE); return 0; }\n')
+        source.write_text(program)
+        header.write_text("#define VALUE 5\n")
+        runner.git(self.repo, "add", "sum.c", "asset.h")
+        runner.git(self.repo, "commit", "-m", "Shared baseline")
+        head = runner.git(self.repo, "rev-parse", "HEAD").decode().strip()
+        self.install([self.repo] * 4)
+        self.measured_code()
+        snapshots = []
+        for task, selected, draft, change, expected in (
+                (1, source, header, program.replace("VALUE", "VALUE + 1"), b"6\n"),
+                (2, header, source, "#define VALUE 7\n", b"7\n")):
+            if task == 2:
+                self.click("phases")
+                self.click("extend", "Other worker")
+            self.click("add", "Change " + selected.name)
+            self.click("approve")
+            ticket = self.gate(task)
+            selected.write_text(change)
+            draft.write_text("#error unfinished by the other worker\n")
+            self.spec["suites"] = [dict(name="value", paths=[selected.name], argv=["/artifact"],
+                                        seconds=5, memoryMiB=128, stdoutSha256=runner._sha(expected))]
+            self.save()
+            files = selection.select(self.repo, head, [selected.name])
+            result = self.measure(runner.Job(ticket, self.repo, head, self.recipe, base=head, files=tuple(files)))
+            self.assertEqual([step["state"] for step in result["receipt"]["steps"]], ["passed", "passed"])
+            self.assertEqual(result["scope"]["selected"], 1)
+            snapshots.append(result["scope"]["snapshotSha256"])
+            self.assertEqual(self.watch("done")["completed"], task)
+            self.assertEqual(selected.read_text(), change)
+            self.assertEqual(draft.read_text(), "#error unfinished by the other worker\n")
+        self.assertNotEqual(*snapshots)
+        self.assertEqual(self.slots(), [2, 4, 3, 1, 3, 4, 2, 1])
+        self.assertEqual(runner.git(self.repo, "show", ":sum.c"), program.encode())
+        self.assertEqual(runner.git(self.repo, "show", ":asset.h"), b"#define VALUE 5\n")
+
     def test_release_with_a_full_run(self):
         repo = self.area("task-release")
         self.install([repo] * 4)

@@ -48,6 +48,87 @@ class Reminder(unittest.TestCase):
         self.defer(2)
         self.assertNotIn("remind", self.app.offers())
 
+    def timers(self, delay="1"):
+        self.click("timers")
+        self.click("follow", delay)
+        self.click("inbox")
+
+    def test_team_policy_only_follows_new_questions_and_rotates_after_another_deferral(self):
+        self.defer()
+        self.click("inbox")
+        self.timers()
+        self.clock += 86400
+        self.assertNotIn("wake", self.step())
+        for n in (2, 3):
+            self.port.votes[f"consult-0-{n}"] = 0
+            self.click("question", f"Ready for {n}?")
+            self.assertEqual(self.app.state("open")["wake"], self.clock + 60)
+            self.assertNotIn("remind", self.app.offers())
+            self.click("inbox")
+        self.port.votes["consult-0-4"] = 0
+        for n, original, wait in ((4, 2, 60), (5, 3, 120), (6, 2, 240)):
+            self.clock += wait - 1
+            self.assertEqual(self.step()["wake"], self.clock + 1)
+            self.clock += 1
+            self.app.state("open")
+            sent = self.port.requests[f"consult-0-{n}"]
+            self.assertEqual(sent["session"], self.port.handles[0])
+            self.assertIn(f"for #{original}.", sent["text"])
+        self.clock += 86400
+        self.assertNotIn("wake", self.step())
+        self.assertEqual(len(self.port.requests), 7)
+
+    def test_team_followups_stop_on_pause_migration_or_cancellation(self):
+        self.timers()
+        self.defer()
+        self.click("inbox")
+        self.click("timers")
+        self.click("stop")
+        self.click("inbox")
+        self.timers()
+        self.clock += 86400
+        self.assertNotIn("wake", self.step())
+        self.assertEqual(self.app.sql("PRAGMA user_version"), [(2401,)])
+        self.click("home")
+        self.click("pause")
+        self.click("resume")
+        self.assertNotIn("followups", self.state())
+        for action in ("workflow", "operations", "inbox"):
+            self.click(action)
+        self.timers()
+        w.migrate(self.app.path, {"from": 1, "to": 2})
+        self.assertNotIn("followups", self.state())
+        self.assertEqual(self.app.sql("PRAGMA user_version"), [(2402,)])
+        self.assertEqual(len(self.port.requests), 2)
+
+    def test_team_followups_after_downtime_never_repeat_an_unknown_delivery(self):
+        self.timers("10")
+        self.defer()
+        self.clock += 86400
+        key = "consult-0-2"
+        self.port.after = key
+        with self.assertRaises(base.LostReply):
+            self.step()
+        self.port.unknown = key
+        self.clock += 86400
+        self.assertNotIn("wake", self.step())
+        self.port.unknown = None
+        self.assertNotIn("wake", self.app.state("open"))
+        self.assertEqual(len(self.port.requests), 3)
+
+    def test_team_timer_never_follows_a_proposal_or_an_unanswered_request(self):
+        self.timers()
+        self.port.votes["consult-0-1"] = 0
+        self.click("propose", "New idea")
+        self.assertNotIn("wake", self.app.state("open"))
+        self.click("inbox")
+        self.port.hold.add("consult-0-2")
+        self.click("question", "Is it ready?")
+        self.app.until(lambda r: "consult-0-2" in self.port.requests)
+        self.clock += 86400
+        self.assertNotIn("wake", self.step())
+        self.assertEqual(len(self.port.requests), 3)
+
     def test_desktop_editor_supports_full_question_and_one_minute_delay(self):
         screen = dict(base.SOURCE_PAGE, features=["input.choices/1", "input.edit/1"])
         def action(key):

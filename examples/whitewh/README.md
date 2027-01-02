@@ -182,6 +182,13 @@ Numeric results establish the sender's verdict and cannot prove quality.
   allow tasks with satisfied dependencies to start sooner. Dependencies
   can name up to eight earlier tasks from this phase or a previous one.
   You can also [approve an initial multi-phase plan together](new-team.md#review-a-complete-plan).
+* While a Standard phase still has unfinished work, choose **Workflow →
+  Team operations → Lead inbox** to [propose one addition](roster.md).
+  Check its priority and assignment before approval. **Lead timers**
+  sets the wait warning and [reminders for deferred questions](attention.md).
+* If two workers have interchangeable access, a balanced phase can offer a
+  [Work and Test exchange](roster.md#choose-when-work-can-move) in a
+  `code` task's **Preview workflow**. Review and Lead keep their slots.
 * Open **Workflow → Board** to inspect the whole dependency map on a
   [compatible desktop](../../docs/provider-sdk.md). Select a draft task
   and choose its prerequisites. Saving replaces just those links. Clearing

@@ -455,6 +455,75 @@ class Companion(unittest.TestCase):
             f.run_until(None)
             self.assertEqual(len(f.case.keys), 1)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux toolchain")
+    def test_missing_build_tools_are_actionable_without_reserving_the_attempt(self):
+        with self.team("release-1") as f:
+            f.publish()
+            request = self.build()
+            raw = json.dumps(request).encode()
+            before = {p: control.digest(p.read_bytes()) for p in f.registry.rglob("*") if p.is_file()}
+            binary = runner.sandbox._binary
+
+            def missing(path):
+                if path.name == "cc":
+                    raise FileNotFoundError("private diagnostic" * 1000)
+                return binary(path)
+
+            with patch.object(runner.sandbox, "_binary", side_effect=missing), \
+                    patch.object(runner.sandbox, "execute", side_effect=AssertionError):
+                reply = tool.response(raw)
+                self.assertEqual(reply, dict(status="refused", message=(
+                    "Build for task #1, attempt 1. Missing cc (build). "
+                    "Ask for the approved system C or C++ compiler. Choose Review action again to recheck.")))
+                apply = tool.response(json.dumps(dict(request, expect="a" * 64)).encode())
+                self.assertEqual(apply["status"], "refused")
+                self.assertNotIn("cc (build)", apply["message"])
+            self.assertEqual(before, {p: control.digest(p.read_bytes()) for p in f.registry.rglob("*") if p.is_file()})
+            self.assertEqual(f.status("build")["status"], "missing")
+            apply, _ = self.review(request)
+            self.assertIn("pass", self.check(apply, "done")["message"])
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux toolchain")
+    def test_missing_build_tools_withdrawn_on_recipe_replacement_or_pause(self):
+        with self.team() as f:
+            f.publish()
+            raw = json.dumps(self.build()).encode()
+
+            def replace():
+                f.fixture.recipe.rename(f.fixture.recipe.with_suffix(".old"))
+                f.fixture.save()
+
+            for change, code in ((replace, "changed_proposal"), (lambda: f.click("pause"), "inactive_gate")):
+                def missing(path):
+                    if path.name == "cc":
+                        change()
+                    raise FileNotFoundError
+
+                with patch.object(runner.sandbox, "_binary", side_effect=missing):
+                    reply = tool.response(raw)
+                self.assertEqual(reply, dict(status="refused", message=tool.MESSAGES[code]))
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux toolchain")
+    def test_missing_build_tools_withdrawn_if_another_review_spends_the_attempt(self):
+        with self.team() as f:
+            f.publish()
+            request = self.build()
+            apply, _ = self.review(request)
+            binary = runner.sandbox._binary
+
+            def missing(path):
+                if path.name == "cc":
+                    with patch.object(runner.sandbox, "_binary", binary), \
+                            patch.object(runner, "_measure", side_effect=TimeoutError):
+                        self.assertEqual(tool.handle(apply)["status"], "unknown")
+                    raise FileNotFoundError
+                return binary(path)
+
+            with patch.object(runner.sandbox, "_binary", side_effect=missing):
+                reply = tool.response(json.dumps(request).encode())
+            self.assertEqual(reply, dict(status="refused", message=tool.MESSAGES["already_reserved"]))
+            self.assertEqual(f.status("build")["status"], "unconfirmed")
+
     def test_failed_probe_proves_no_admission_and_needs_new_review(self):
         with self.team() as f:
             f.publish()

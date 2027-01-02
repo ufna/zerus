@@ -16,7 +16,8 @@ working unprivileged user namespaces.
 ZERUS_TEST_BWRAP=1 python3 -B -m unittest discover -s examples/whitewh -p test_guide.py -v
 ```
 
-Look for five tests ending in `ok` and no skips. To repeat one exercise,
+Look for six tests ending in `ok` and no skips. The shared-folder scenario
+has two tests. To repeat one exercise,
 append `-k shared_folder`, for example. Without the Bubblewrap opt-in,
 only the docs exercise runs. A skipped case provides no evidence about
 that scenario.
@@ -64,8 +65,14 @@ pinned in the recipe. The first builds it. The next reuses it and runs
 both tests again, including a direct check of the committed header.
 See [shared build caching](runner.md#cache-a-shared-working-copy).
 
-This tiny fixture checks one [selected overlay](selection.md) and a
-specific prior edit. It does not measure large asset performance, arbitrate
+The second test alternates the writer between slots 2 and 3. Both use
+one checkout and one committed base. Each build selects just its own
+change while the other file contains a compiler error. The two programs
+must print 6 and 7 respectively. The test checks distinct snapshot hashes,
+both working files and the original index after both builds.
+
+These fixtures check [selected overlays](selection.md) and specific
+prior edits. They do not measure large asset performance, arbitrate
 simultaneous writes or isolate arbitrary commands an agent runs outside
 the recipe sandbox.
 

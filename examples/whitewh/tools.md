@@ -7,6 +7,24 @@ The check needs no operator, repository, ticket, network access or live
 session. It reads the recipe and examines the runner's fixed system tools
 and runtime directories. It never starts a tool or changes the machine.
 
+## Check an installed Build in Zerus
+
+On Linux, open [Companion tools](console.md#use-companion-tools-in-zerus), select **Run Build**
+and choose **Review action…**. Select the checkout and recipe. If the
+runner finds missing executables, the review stops and names the tools
+and affected steps for that task and attempt. Suite numbers follow the
+recipe order. For example, `node (suite 2)` means the second suite needs
+the system Node.js runtime.
+
+Ask the administrator to provide the missing tools. Choose **Review
+action…** again with the same inputs to recheck. The quarantine option
+applies only to quarantined suites. The kit installs nothing and reserves
+no attempt during review.
+It checks the active Build and the identity and contents of the recipe
+again before showing advice. A successful review still requires your
+approval to run. For rejected executables or runtime directories, use
+the separate recipe check below.
+
 ## Review and check one recipe
 
 1. Set `RECIPE` to the canonical absolute path of a JSON file outside Git
@@ -50,7 +68,7 @@ a person will approve or which tools a remote worker has.
 
 After a system change, repeat the command or choose **Recheck tools**
 in the console's **Build tools** page. Choose **Refresh** for the latest
-result. The console checks at most 12 executables and three runtime
+result. The console checks at most 13 executables and three runtime
 directories. The background check receives only the system tool choices.
 The original unreserved Build and private recipe must still match before
 the console shows its findings. Review the new build plan separately.
@@ -69,13 +87,14 @@ For example, this issue affects the build and the second suite.
   permissions or a change during hashing. Review the suggested next
   step with the administrator. The helper offers no automatic repair.
 * Tool names are under `/usr/bin`. Every step needs Bubblewrap and
-  Python 3. Compiler steps also need the assembler and linker. Runtime
+  Python 3. Compiler steps also need the assembler and linker. A build
+  configured to use the `ccache` backend also needs `ccache`. Runtime
   names refer to `/usr/lib` for every step and `/usr/include` plus
   `/usr/libexec` when present for compiler steps. A suite that runs
   `/artifact` uses the output of the build.
 * The report covers the whole recipe, including suites an affected-only
   plan might skip. Each dependency appears at most once. The limit is
-  15 issues and 4096 bytes. No recipe paths, arguments, suite names,
+  16 issues and 4096 bytes. No recipe paths, arguments, suite names,
   file maps or command output appear in the report.
 
 After any repair, repeat the check. Compare `recipeSha256` and the local

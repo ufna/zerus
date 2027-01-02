@@ -39,6 +39,138 @@ def previous(program, revision):
         begin = stock.index(start)
         stock = stock[:begin] + original + stock[stock.index(stop, begin):]
 
+    # Undo the Lead inbox, routing and timing additions in reverse order.
+    # This fixture is test-only. Verify the entire template against the release
+    # hash, even in an exported kit without a Git checkout.
+    restore(b'    "timers": ("Lead timers"', b'    "home": ("Plan"')
+    restore(b'        ui.row("Lead requests"', b'    gate = m["gate"]',
+            b'        ui.row("Lead requests", inbox_summary(m))\n')
+    restore(b'    ui.row("Team operations"', b'    if m.get("budgets"',
+            b'    ui.row("Team operations", "Urgent work, time budgets and the Lead inbox. " + inbox_summary(m))\n')
+    restore(b'                    mode', b'            elif kind',
+            b'                    ui.row("Free mode", "Approval adds this exact task to the open phase. Work may begin immediately.")\n')
+    restore(b'          and "latest_reminder"', b'          and "1"',
+            b'          and "latest_reminder" not in item and "reminder_for" not in item and not m.get("reminder") and not m["paused"]\n')
+    restore(b'    if len(ui.actions) < 6:\n        def', b'    ui.action("operations"')
+    restore(b'        if delayed_request', b'        ui.row(f"#{item[\'id\']}',
+            b'        if delayed_request(item, at):\n'
+            b'            status += " / 20 min or more"\n')
+    restore(b'            if (automatic', b'            else:',
+            b'            if (automatic or p.intake(selected=True)) and (issue := ui.operator_issue(candidate)):\n'
+            b'                ui.row("Intake unavailable", issue)\n'
+            b'            elif automatic and (p.intake_issue(candidate) or p.estimate([candidate], consult=True) + m["effects"] > EFFECTS):\n'
+            b'                ui.row("Automatic approval unavailable", "Check the route and remaining budget for the Lead and task.")\n')
+    restore(b'        standard = p.standard_addition(m["selected"]', b'            label',
+            b'        if len(p.tasks) < TASKS and (not p.phase()["released"] or p.intake(selected=True)):\n')
+    restore(b'    ui.row("Lead inbox", inbox_summary', b'    automatic = p.automatic',
+            b'    ui.row("Lead inbox", inbox_summary(m, at=at))\n'
+            b'    if r := m.get("reminder"):\n'
+            b'        ui.row("Reminders", f"Open question #{r[\'original\']} to stop reminders. {r[\'sent\']} of 4 reserved.")\n')
+    restore(b'def lead_timers(ui):\n    p', b'def inbox(ui):\n    p')
+    restore(b'    ui.row("Requests", inbox_summary', b'    ui.row("Time budgets"',
+            b'    ui.row("Requests", inbox_summary(m))\n')
+    restore(b'    if compact:\n        if', b'    if earlier:\n        text')
+    restore(b'def task_timing(p, task, runs', b'    work, earlier',
+            b'def task_timing(p, task, runs):\n')
+    restore(b'    if p.draft(task) and', b'    if ui.editable')
+    restore(b'    for label in ("Catalog"', b'        if len(rows',
+            b'    for label in ("Catalog", "Roles", "Worker choice", "Priority", "Free mode", f"Urgent phase {t[\'phase\']}"):\n')
+    restore(b'        ui.row("Worker choice"', b'    if t["reason"]',
+            b'        ui.row("Worker choice", f"First assignment can go to slots {slot_list([t[\'owner\'], *options])}. "\n'
+            b'               "Choose a slot to keep it fixed.")\n')
+    restore(b'        phase = p.phase(t["phase"]', b'        ui.row(label',
+            b'        label = f"Urgent phase {t[\'phase\']}" if "urgent_of" in p.phase(t["phase"]) else "Free mode"\n')
+    restore(b'    elapsed = ""\n    if not', b'           + ("  /',
+            b'    ui.row("Plan", f"{t[\'minutes\']} minutes  /  Attempt {t[\'ordinal\']}  /  Automatic limit {t[\'rounds\']}"\n')
+    restore(b'def balancing_label(task', b'def full_task(ui):')
+    restore(b'        hint += (" Balance', b'    ui.row("Phase',
+            b'        hint += (" Balance only interchangeable worker accounts and folders. "\n'
+            b'                 "Only compatible first assignments may move. Manual choices and checks stay fixed.")\n')
+    restore(b'        rows.row(key + " balancing"', b'    return rows.view["rows"]',
+            b'        rows.row(key + " balancing", "Other possible first workers  /  " + slot_list(options))\n')
+    restore(b'                "standard_auto"', b'            and not',
+            b'                "standard_auto"))\n')
+    restore(b'                self.action("pause"', b'\n    def summary(self',
+            b'                self.action("pause", "Pause assignments",\n'
+            b'                            lambda: self.m.update(paused=True, last_pause=self.m["revision"] + 1))\n')
+    restore(b'                self.action("resume"', b'            else:',
+            b'                self.action("resume", "Resume assignments", lambda: self.m.update(paused=False))\n')
+    restore(b'    if (kind == "add" or', b'        return candidate',
+            b'    if item["scope"] == proposal_scope(p, task) and not p.issue(candidate):\n')
+    restore(b'        if not current_addition', b'            return',
+            b'        try:\n'
+            b'            current = p.prepare(item["input"], phase_number=task["phase"])\n'
+            b'        except Invalid:\n'
+            b'            return\n'
+            b'        if current != task:\n'
+            b'            return\n'
+            b'        if item["released"] and (not p.intake() or task["phase"] != latest_plan(m) or p.intake_issue(task)):\n')
+    restore(b'def current_addition(p, item', b'def proposed_change')
+    restore(b'            standard = p.standard_addition', b'                item["auto"]',
+            b'            item["input"] = value\n'
+            b'            activation = p.automatic(selected=True)\n'
+            b'            if activation:\n'
+            b'                # Count the consultation, its first start if necessary and\n'
+            b'                # every still-unreserved task stage, sharing each start once.\n'
+            b'                require(not p.intake_issue(task) and p.estimate([task], consult=True) + m["effects"] <= EFFECTS)\n')
+    restore(b'        task = p.prepare(value', b'        text = f"Propose',
+            b'        stream = p.intake(selected=True)\n'
+            b'        require(not p.phase()["released"] or stream)\n'
+            b'        task = p.prepare(value)\n'
+            b'        require(not p.issue(task) and (not stream or not p.intake_issue(task)))\n')
+    restore(b'    if "reminder" in m:\n        r.update', b'\n\ndef pending_order',
+            b'    r.update(sent=r["sent"] + 1, latest=number, round=1 if number > r["latest"] + 1 else r["round"] + 1)\n')
+    restore(b'    """The new request, budget', b'    items = m["inbox"]',
+            b'    """The new request, budget and original question link commit with reserve()."""\n'
+            b'    m = p.meta\n'
+            b'    r = m["reminder"]\n')
+    restore(b'    remaining = 0 if "reminder"', b'\n\ndef schedule_reminder',
+            b'    remaining = 0 if len(items) > r["latest"] else r["round"]\n'
+            b'    return max(r["since"], recent) + 60 * min(60, r["minutes"] * 2 ** remaining)\n')
+    restore(b'    r = next_reminder(m)', b'    if (not r or m["paused"]',
+            b'    r = m.get("reminder")\n')
+    restore(b'def next_reminder(m):\n    """Pick', b'def reminder_time')
+    restore(b'def lead_minutes(m):\n    value', b'    return f"{review}',
+            b'def delayed_request(item, at):\n'
+            b'    # Age starts at creation, including time queued before a possible send.\n'
+            b'    return item["state"] in ("queued", "starting", "running") and at - item["created"] >= 20 * 60\n'
+            b'\n'
+            b'\n'
+            b'def inbox_counts(items, at):\n'
+            b'    review = sum(item["state"] in ("ready", "answered") for item in items)\n'
+            b'    active = sum(item["state"] in ("queued", "starting", "running") for item in items)\n'
+            b'    return review, active, sum(delayed_request(item, at) for item in items)\n'
+            b'\n'
+            b'\n'
+            b'def inbox_summary(m, *, at=None):\n'
+            b'    items = m.get("inbox", [])\n'
+            b'    review, active, delayed = inbox_counts(items, now() if at is None else at)\n'
+            b'    age = f" ({delayed} for 20 min or more)" if delayed else ""\n')
+    restore(b'    return p.meta.get("reminder"', b'        item.get("auto_budget"',
+            b'    return p.meta.get("reminder") or queued_letter(p.meta) or due_budget(p) or any(\n')
+    restore(b'    review, _, delayed =', b'    elif review:\n        labels.append',
+            b'    review, _, delayed = inbox_counts(inbox, now())\n'
+            b'    if delayed:\n'
+            b'        replies = f" / {review} to review" if review else ""\n'
+            b'        labels.append(f"Lead inbox / {delayed} pending 20 min or more{replies}. Open Workflow / Team operations.")\n')
+    restore(b'                    task.update', b'                task.update(state="running"',
+            b'                    task.update(moved_from=task["owner"], moved_to=slot, owner=slot)\n')
+    restore(b'            if (item["kind"]', b'            if item["kind"]')
+    restore(b'    assignment = task\n    if', b'        finish(p, task',
+            b'    if task and (issue := p.issue(dict(task, owner=slot) if kind == "work" else task)):\n')
+    restore(b'        if not manual and', b'        choices =')
+    restore(b'    def test_exchange(self', b'    def alternatives')
+    restore(b'\n    def standard_addition', b'\n    def closing_build')
+    restore(b'        if policy := self.meta.get', b'        if r := self.meta.get')
+    restore(b'            if "swap_test"', b'        last = self.phase')
+    restore(b'            followups = m.pop', b'                m["revision"]',
+            b'            if m.pop("reminder", None) or auto or standard or tools:\n')
+    restore(b'\n\ndef enable_inbox(db):\n    """Older', b'\n\ndef enable_automation')
+    restore(b'MAX_LEVEL = 25', b'\n\ndef checkpoint_version',
+            b'MAX_LEVEL = 23\n')
+    if revision == "a9c6ce230":
+        return earlier_program(program, stock, revision)
+
     restore(b"                # A quick pause", b"\n    def summary(self):",
             b'                self.action("pause", "Pause assignments", lambda: self.m.update(paused=True))\n')
     if revision == "b62ed09f3":

@@ -83,6 +83,17 @@ class Profile(unittest.TestCase):
         self.fixture.click("task-times")
         self.assertIn("10s over", self.page()["rows"][3]["value"])
 
+    def test_task_card_compares_all_finished_work_with_the_plan(self):
+        self.release()
+        f = self.fixture
+        f.click("open", 2)
+        plan = lambda: next(r["value"] for r in self.page()["rows"] if r["label"] == "Plan")
+        self.assertIn("3 minutes  /  Work 70s finished", plan())
+        with whitewh.store(f.path) as db:
+            db.execute("UPDATE stage_run SET ended=started-1 WHERE id='work-2-1'")
+        self.assertIn("Work timing incomplete", plan())
+        self.assertNotIn("70s", plan())
+
     def test_desktop_distinguishes_pending_reversed_and_zero_duration(self):
         f = self.fixture
         f.click("add", "In progress")

@@ -60,6 +60,31 @@ def _recipe(path, expected, root):
     return spec, identity
 
 
+def _missing_offer(name):
+    return _MISSING.get(name, "Ask for the approved system C or C++ compiler.")
+
+
+def missing_advice(spec, missing):
+    """Project a full Build's missing executables using the fixed dependency map."""
+    steps = [spec["build"], *spec["suites"]]
+    required, _ = sandbox._requirements(steps)
+    allowed = sandbox.TOOLS | {"as", "ld", "bwrap", "ccache"}
+    _require(0 < len(missing) <= len(allowed) and len(set(missing)) == len(missing)
+             and set(missing) <= allowed.intersection(required), "invalid_prerequisites")
+    labels = []
+    for name in sorted(missing):
+        indexes = required[name]
+        suites = [str(i) for i in indexes if i]
+        parts = ["build"] if 0 in indexes else []
+        if suites:
+            parts.append(("suite " if len(suites) == 1 else "suites ") + ", ".join(suites))
+        where = "all steps" if len(indexes) == len(steps) else ", ".join(parts)
+        labels.append(f"{name} ({where})")
+    offer = (_missing_offer(missing[0]) if len(missing) == 1
+             else "Ask your administrator for these system tools.")
+    return f"Missing {', '.join(labels)}. {offer}"
+
+
 def _issue(path, steps, *, runtime=False):
     kind, name = ("runtime" if runtime else "tool"), path.name
     try:
@@ -70,7 +95,7 @@ def _issue(path, steps, *, runtime=False):
         return None
     except FileNotFoundError:
         return dict(kind=kind, name=name, steps=steps, status="missing",
-                    offer=_MISSING.get(name, "Ask for the approved system C or C++ compiler."))
+                    offer=_missing_offer(name))
     except (OSError, RuntimeError, ValueError) as error:
         reason = str(error) if isinstance(error, ValueError) and str(error) in _REJECTED else "unreadable"
         return dict(kind=kind, name=name, steps=steps, status="rejected",

@@ -13,7 +13,7 @@ pages**. For example, the first row at offset 8 is row 9.
 | Manual report decision | `return` | Request a correction. A file check or the attempt limit can put the task on hold. |
 | Held task | `retry` | Authorize one new attempt with a correction of up to 32 UTF-8 bytes. |
 | Parked task | `unpark` | Resume without waiting for the condition. This makes no claim that it succeeded. |
-| Ready Lead proposal to add, change a pipeline or retry | `allow` | Apply the exact proposed change. Read the action label. A Free addition or retry can start work immediately. |
+| Ready Lead proposal to add, change a pipeline or retry | `allow` | Apply the exact proposed change. Read the action label. An addition to a running Standard or open Free phase, or a retry, can start work immediately. |
 | Same ready proposal | `deny` | Decline with a private reason of up to 96 UTF-8 bytes. |
 
 The companion cannot answer questions, open Free intake, authorize a build

@@ -96,12 +96,21 @@ native availability. This pins the selected alternative even when phase
 balancing is off.
 
 Both operations require a ready task before its first reservation. They
-preserve the planned checks and never launch a speculative replacement.
+preserve the planned checks by default and never start a replacement session.
 Explicitly assigned work, session steps, copied template assignments and
 corrections stay put. Automatic balancing also skips pinned check routes.
 An uncertain delivery cannot authorize a move. Once a held attempt has a
 settled outcome, a person can select a different worker and authorize a new
 attempt.
+
+For a draft `code` task in a balanced phase, **Preview workflow** can
+offer a specific Work and Test exchange. For example, with Work on slot 2
+and Test on slot 3, allow Work on 3 and Test on 2 if 2 is busy. Review
+and Lead stay fixed. Both slots must qualify for both assignments. The
+exchange requires a delivered job on 2 and a bound slot 3 with no pending
+work. The scheduler records both roles with the first Work reservation.
+Test waits for slot 2 even if another member is idle. Pinning a route
+clears the choice. Only use this when both workers have equivalent access.
 
 For a submitted assignment whose worker cannot report, you can
 [close the original reply and choose a successor](recovery.md).
@@ -178,12 +187,18 @@ Open **Workflow → Team operations** for these controls.
 Open a numbered request in **Lead inbox** to read the exact message and
 reply. The Lead can answer yes or no, recommend a pipeline for a draft,
 recommend a new attempt on held work, or propose a normal or urgent addition
-to the current draft or Free phase. A request still pending after 20 minutes
-shows its age warning. Replies are numeric. Declining a proposal records the
-reason locally. Only the displayed approval action can apply the change.
-Changes to the affected task, dependencies, phase, role definitions or
-available route can invalidate that action. A draft still needs phase approval.
-An addition to an open Free phase can begin as soon as you approve it.
+to a draft, an open Free phase or a running Standard phase.
+A request reaching the [Lead wait limit](attention.md) shows a warning.
+Replies are numeric. Declining a proposal records the
+reason locally. A draft still needs phase approval. An open Free phase can
+also use [automatic approval](operator.md#auto-accept-new-drafts-in-free-mode).
+
+For a running Standard phase, select it in **Phases** and use **Send a task
+idea** in **Lead inbox**. Check the dependencies, priority, worker and route.
+**Add and approve** releases only that task, even with Standard auto-accept on.
+It can start immediately. A pending proposal expires when the phase finishes.
+Changes to the plan, route or remaining budget can also invalidate it. Urgent
+child phases stay fixed.
 
 **Workflow → Waiting for you** shows inbox counts alongside gates, drafts
 and held jobs. **Board and layers → Hide finished** filters completed work

@@ -9,16 +9,19 @@ It selects that provider without sending a command. For a report, go to
 **Workflow**, then **Waiting for you** to inspect the attempt. Only the
 team's current controls can apply a decision.
 
-When a Lead request has been pending for **20 minutes or more**, **Needs
-attention** shows the count alongside any replies to review. This works
+When a Lead request reaches its wait limit, **Needs attention** shows
+the count alongside any replies to review. This works
 with installed teams and [connected Linux consoles](console.md#connect).
 Their groups and notices stay separate even when two teams use the same ID.
 Open **Workflow → Team operations → Lead inbox** to see which requests
 are still queued, starting or running. **Waiting for you** shows the count
-as well. The timer starts when the request is created and includes time
-spent queued, even while assignments are paused. The age alone cannot tell
-you whether the Lead has received the request or is busy. Reading the
-notice sends no message and changes no approvals.
+as well. In **Lead timers → Set wait limit**, choose 1 to 1440 minutes
+(default 20), or 0 to turn off this notice. Time in the queue counts.
+Pausing assignments freezes the clock. A working sample for the Lead's
+delivered request suppresses the warning for up to two minutes. When the
+sample expires the original age applies. A warning cannot establish
+delivery or prove the Lead stopped. Reading it sends no message and
+changes no approvals.
 
 This list refreshes with session groups while the desktop is visible.
 Busy or unavailable providers may have no entries. The extension sees its
@@ -34,7 +37,16 @@ question that the Lead explicitly deferred with result 0. Choose
 of 10, 20, 40 and 60 minutes. The first interval can be 1–60 whole minutes.
 Each follow-up waits for another explicit deferral. Another inbox message
 resets the delay. Four follow-ups is the maximum for that question.
-Only one question can have a timer at a time.
+
+To cover future questions instead, choose **Lead timers → Enable team
+reminders** once. Choose 1 to 1440 minutes for the initial delay. Delays
+above an hour stay fixed. Only questions submitted after this choice
+qualify. Each must receive an explicit defer first. The scheduler selects
+the oldest outstanding deferral and doubles the delay across the inbox,
+up to an hour. A new message starts the interval over. The limit of four
+follow-ups applies separately to each question. Stop the individual timer
+before enabling the team setting, or use **Stop team reminders** before
+arming an individual timer.
 
 Each reminder is a new, read-only question in the same Lead chat. It
 has a separate history entry and consumes one send and one inbox slot.
@@ -124,7 +136,7 @@ The queue grants no authority.
 | `command`, `notification`, `delivery`, `missing`, `pending` | Look up the original private receipt. A pending reservation can be normal. Unknown delivery never authorizes replay. |
 | `decide` | [Review the report](decisions.md#decide-on-a-report) and the original work. Accept the current step, request a correction or leave it waiting. |
 | `owner`, `build`, `land`, `git_unknown` | Open **Waiting for you**. Inspect the [build](runner.md) or [Git decision](publication.md) for the exact attempt. Never repeat an uncertain branch update. |
-| `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. Each `delayed` entry uses the same 20-minute threshold as the desktop. |
+| `inbox`, `delayed`, `recommendation` | Open the numbered **Lead inbox** request or **Designer**. Each `delayed` entry uses the team's wait limit. |
 | `parked`, `budget` | Check the task's condition or **Team operations → Time budgets**. Budget time includes waiting for results and excludes session starts. |
 | `question` | In that team's **Plan**, open the task and choose **Read question**. [Answer the member or decline](findings.md#ask-the-owner). The queue omits the text and cannot resume this wait. |
 

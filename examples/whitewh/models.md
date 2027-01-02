@@ -33,8 +33,12 @@ must remain live in the approved folder and idle for delivery. A resume
 cannot replace it.
 The [integration tests](../../tests/test_whitewh_provider.py) exercise
 both paths with scripted agents. Only the owner chooses the endpoint.
-The task restrictions below use a narrower model ID format and exclude
-reused sessions.
+The source operator can restrict a task to new slots with a particular
+direct server model. Pass `--choice server=org/edge:q4` to both `plan`
+and `apply`. The ID after `server=` is literal, including any `@`.
+For example, `server=writer@high` selects that exact server model, while
+`writer@high` requires the model `writer` with high effort. A model
+restriction never changes an approved endpoint or selects a reused session.
 
 ## Preview and apply
 
@@ -55,7 +59,7 @@ roles, availability, independent review and standby rules. It refuses
 the request if no valid assignment remains.
 
 * Specify one to twenty distinct alternatives. The order gives no priority.
-  Model IDs are case sensitive, begin with a letter or digit and use at
+  Ordinary model IDs are case sensitive, begin with a letter or digit and use at
   most 120 ASCII letters, digits, periods, underscores and hyphens.
 * A bare ID matches that model at any effort. A suffix such as `@high`
   requires an explicit matching effort. An omitted setting cannot satisfy

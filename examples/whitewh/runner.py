@@ -890,6 +890,16 @@ def _reuse(db, scope):
             return dict(ticket=row[0], evidenceSha256=prior["evidenceSha256"])
 
 
+class MissingTools(ReviewError):
+    """Keep the CLI code and bind the local finding to the inspected inputs."""
+
+    def __init__(self, gate, inputs, names):
+        super().__init__("missing_tools_" + "_".join(names))
+        self.gate_digest = _digest(gate)
+        self.recipe = inputs["recipeSha256"], inputs["recipeFile"]
+        self.names = tuple(names)
+
+
 def _prepare(host, job, stack=None, *, remote=False):
     _require(sys.platform in ("linux", "darwin"), "unsupported_host")
     with host._lock(seconds=1):
@@ -902,7 +912,8 @@ def _prepare(host, job, stack=None, *, remote=False):
         inputs, data = _inputs(job, host.root, remote=True)
     else:
         inputs, data = _inputs(job, host.root)
-        _require(not data[-1]["missing"], "missing_tools_" + "_".join(data[-1]["missing"]))
+        if data[-1]["missing"]:
+            raise MissingTools(gate, inputs, data[-1]["missing"])
     source.check_commit(gate.get("reviewCommit"), inputs["source"], edits=job.files, base=job.base)
     handles = {}
     if job.assets is not None:

@@ -179,7 +179,7 @@ def reader(path):
 # The low two digits select the history index. Since level 12 each new
 # capability reserves two levels, one with the optional result_text column.
 # Refuse future capabilities even when the underlying index looks familiar.
-MAX_LEVEL = 23
+MAX_LEVEL = 25
 
 
 def checkpoint_version(db):
@@ -193,6 +193,13 @@ def checkpoint_version(db):
 def has_text(version):
     level = version // 100
     return level == 10 or (level >= 11 and level % 2 == 1)
+
+
+def enable_inbox(db):
+    """Older schedulers cannot withdraw a team timer or validate a new proposal."""
+    version = checkpoint_version(db)
+    if version < 2400:
+        db.execute(f"PRAGMA user_version={(2500 if has_text(version) else 2400) + version % 100}")
 
 
 def enable_automation(db):
@@ -295,7 +302,8 @@ def migrate(path, event):
             auto = m["phases"][latest_plan(m) - 1].pop("auto", None)
             standard = m.pop("standard_auto", None)
             tools = m.pop("local_tools", None)
-            if m.pop("reminder", None) or auto or standard or tools:
+            followups = m.pop("followups", None)
+            if m.pop("reminder", None) or followups or auto or standard or tools:
                 m["revision"] += 1
                 db.execute("UPDATE team SET data=?", (encode(m),))
         if new == 2:
@@ -412,6 +420,8 @@ class Project:
         for task in self.tasks.values():
             if "predecessors" in task and self.draft(task) and not handoff_valid(self, task):
                 task["predecessors"] = dict(slot=task["predecessors"]["slot"], scope=None)
+            if "swap_test" in task and not self.test_exchange(task):
+                task.pop("swap_test")
         last = self.phase(latest_plan(self.meta))
         if "auto" in last and not self.automatic():
             del last["auto"]
@@ -427,6 +437,13 @@ class Project:
         if self.meta["paused"] or self.meta["error"]:
             self.meta.pop("planning", None)
             self.meta.pop("reminder", None)
+        if policy := self.meta.get("followups"):
+            session = self.meta["sessions"].get("1")
+            if (self.meta["paused"] or self.meta["error"] or 1 in self.meta["unavailable"]
+                    or policy.get("session", session) != session):
+                del self.meta["followups"]
+            elif session:
+                policy["session"] = session
         if r := self.meta.get("reminder"):
             latest = self.meta["inbox"][r["latest"] - 1]
             if (latest["state"] not in ("deferred", "running") or 1 in self.meta["unavailable"]
@@ -469,6 +486,12 @@ class Project:
     def intake(self, selected=False):
         item = self.phase(latest_plan(self.meta))
         return self.has_free_phase() and item["released"] and (not selected or item is self.phase())
+
+    def standard_addition(self, number):
+        """One Lead proposal may extend a release only while it still has unfinished work."""
+        item = self.phase(number)
+        return (item["released"] and not item.get("free") and not item.get("closed")
+                and "urgent_of" not in item and any(t["state"] != "accepted" for t in self.rows(number)))
 
     def closing_build(self):
         m = self.meta
@@ -882,6 +905,23 @@ class Project:
         if not gate and 1 not in busy and budget_ready(self, letter):
             return None, "consult", 1
 
+    def test_exchange(self, task, *, preview=False):
+        """Exchange just the two reviewed slots. Never select a third tester."""
+        owner = task["owner"]
+        if (not unstarted(task) or task["pipeline"] != "code" or owner not in WORKERS
+                or task.get("automatic_slot") != owner or any(task["routes"])
+                or not self.phase(task["phase"]).get("balance")
+                or any(k in task for k in ("parent", "children", "standby", "baseline", "may_wait", "predecessors"))
+                or self.stages(task) != ["work", "review", "test", "lead"]):
+            return
+        tester = executor(task, "test")
+        if (tester not in self.authors(task) or tester == owner
+                or not preview and task.get("swap_test") != [owner, tester]):
+            return
+        moved = dict(task, owner=tester, routes=[0, owner, 0])
+        if not self.issue(task) and not self.issue(moved):
+            return moved
+
     def alternatives(self, t, manual=False):
         owner = t["owner"]
         if "children" in t or "parent" in t or "standby" in t:
@@ -890,6 +930,9 @@ class Project:
                 t["index"] or t["ordinal"] != 1 or "run" in t or self.issue(t) or
                 (not manual and (any(t["routes"]) or self.phase(t["phase"]).get("balance") is not True))):
             return []
+        if not manual and "swap_test" in t:
+            candidate = self.test_exchange(t)
+            return [candidate["owner"]] if candidate else []
         choices = []
         for other in self.authors(t):
             if other == owner:
@@ -1439,7 +1482,14 @@ def reserve(p, task, kind, slot):
     m = p.meta
     # A prior release may have admitted an unsafe route. Hold it before
     # starting a session or submitting another stage under that assignment.
-    if task and (issue := p.issue(dict(task, owner=slot) if kind == "work" else task)):
+    assignment = task
+    if kind == "work" and slot != task["owner"]:
+        if "swap_test" in task:
+            assignment = p.test_exchange(task)
+            require(assignment and slot == assignment["owner"] and slot in p.moves(task))
+        else:
+            assignment = dict(task, owner=slot)
+    if task and (issue := p.issue(assignment)):
         finish(p, task, "held", issue)
         return
     n, ordinal = (task["n"], task["ordinal"]) if task else (0, 0)
@@ -1455,6 +1505,13 @@ def reserve(p, task, kind, slot):
                 item = notify_budget(p, seat)
                 item["auto_budget"] = True
             ordinal = item["id"]
+            if (item["kind"] == "add" and item["released"]
+                    and not p.phase(item["task"]["phase"]).get("free")
+                    and not current_addition(p, item)):
+                # Another receipt can finish this phase before the Lead
+                # starts, or between start and send. Spend no further work.
+                item.update(state="deferred", reason="Standard phase finished or the proposed addition changed.")
+                return
             if item["kind"] == "priority" and not current_order(p, item):
                 item.update(state="deferred", reason="Lead scheduling changed before delivery.")
                 return
@@ -1512,7 +1569,7 @@ def reserve(p, task, kind, slot):
                     key += "-resume"
                 if kind == "work" and slot != task["owner"]:
                     # Same transaction as the first attempt and its exact wire.
-                    task.update(moved_from=task["owner"], moved_to=slot, owner=slot)
+                    task.update(moved_from=task["owner"], moved_to=slot, owner=slot, routes=assignment["routes"])
                 task.update(state="running", run=key)
                 if continuing:
                     updated = p.db.execute("UPDATE attempt SET state='running' WHERE task=? AND ordinal=? "
@@ -2250,10 +2307,10 @@ def notices(p):
         if files:
             counts.append(f"File reviews ({files})")
         labels.append(", ".join(counts) + ". Open Workflow / Waiting for you.")
-    review, _, delayed = inbox_counts(inbox, now())
+    review, _, delayed = inbox_counts(p, now())
     if delayed:
         replies = f" / {review} to review" if review else ""
-        labels.append(f"Lead inbox / {delayed} pending 20 min or more{replies}. Open Workflow / Team operations.")
+        labels.append(f"Lead inbox / {delayed} pending {lead_minutes(m)} min or more{replies}. Open Workflow / Team operations.")
     elif review:
         labels.append(f"Lead replies to review ({review}). Open Workflow / Team operations / Lead inbox.")
     phases = {t["phase"] for t in tasks.values()}
@@ -2358,25 +2415,64 @@ def queued_letter(m):
 def waiting_letter(p):
     # Keep pause/resume available between the last task and a budget send,
     # including the step where a new Lead session is still starting.
-    return p.meta.get("reminder") or queued_letter(p.meta) or due_budget(p) or any(
+    return p.meta.get("reminder") or p.meta.get("followups") or queued_letter(p.meta) or due_budget(p) or any(
         item.get("auto_budget") and item["state"] == "starting" for item in p.meta.get("inbox", []))
 
 
-def delayed_request(item, at):
-    # Age starts at creation, including time queued before a possible send.
-    return item["state"] in ("queued", "starting", "running") and at - item["created"] >= 20 * 60
+def lead_minutes(m):
+    value = m.get("lead_minutes", 20)
+    require(type(value) is int and 0 <= value <= 1440)
+    return value
 
 
-def inbox_counts(items, at):
+def lead_cutoff(db, m, at):
+    """A stale sample cannot establish work. Age alone never proves a crash."""
+    minutes = lead_minutes(m)
+    if m["paused"] or not minutes:
+        return None
+    if (db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='member_status'").fetchone()
+            and db.execute("""SELECT 1 FROM member_status s JOIN stage_run r ON r.id=s.run
+                WHERE s.slot=1 AND r.slot=1 AND r.state='delivered' AND s.state='working'
+                AND s.since>0 AND s.since<=s.sampled AND s.sampled BETWEEN ? AND ?""",
+                           (at - 120, at)).fetchone()):
+        return None
+    return at - minutes * 60
+
+
+def delayed_request(item, cutoff):
+    return (cutoff is not None and item["state"] in ("queued", "starting", "running")
+            and item.get("lead_since", item["created"]) <= cutoff)
+
+
+def pause_assignments(m):
+    m.update(paused=True, last_pause=m["revision"] + 1, paused_at=now())
+
+
+def resume_assignments(m):
+    at = now()
+    start = m.pop("paused_at", None)
+    for item in m.get("inbox", []):
+        if item["state"] in ("queued", "starting", "running"):
+            since = item.get("lead_since", item["created"])
+            # Questions may have arrived after the pause. A legacy paused
+            # checkpoint has no start time, so give it a full new interval.
+            item["lead_since"] = at - max(0, min(start, at) - since) if start is not None else at
+    m["paused"] = False
+
+
+def inbox_counts(p, at):
+    items = p.meta.get("inbox", [])
+    cutoff = lead_cutoff(p.db, p.meta, at) if items else None
     review = sum(item["state"] in ("ready", "answered") for item in items)
     active = sum(item["state"] in ("queued", "starting", "running") for item in items)
-    return review, active, sum(delayed_request(item, at) for item in items)
+    return review, active, sum(delayed_request(item, cutoff) for item in items)
 
 
-def inbox_summary(m, *, at=None):
+def inbox_summary(p, *, at=None):
+    m = p.meta
     items = m.get("inbox", [])
-    review, active, delayed = inbox_counts(items, now() if at is None else at)
-    age = f" ({delayed} for 20 min or more)" if delayed else ""
+    review, active, delayed = inbox_counts(p, now() if at is None else at)
+    age = f" ({delayed} for {lead_minutes(m)} min or more)" if delayed else ""
     return f"{review} waiting for you, {active} pending{age}, {len(items)} of {INBOX_LIMIT} requests"
 
 
@@ -2387,10 +2483,40 @@ def can_consult(p):
             p.estimate(consult=True) + m["effects"] <= EFFECTS)
 
 
+def next_reminder(m):
+    """Pick only a question deferred in the current opt-in period."""
+    if "reminder" in m:
+        return m["reminder"]
+    policy = m.get("followups")
+    if not policy or not policy.get("session"):
+        return
+    items = m.get("inbox", [])
+    # At most 32 entries. Count the uninterrupted run of reminders since
+    # the last new message, across the entire inbox, not once per question.
+    rounds = 0
+    sent = {}
+    candidates = []
+    for item in items[policy["first"] - 1:]:
+        if "reminder_for" in item:
+            original = item["reminder_for"]
+            sent[original] = sent.get(original, 0) + 1
+            rounds += 1
+        else:
+            rounds = 0
+            if item["kind"] == "question" and item["state"] == "deferred" and "answered" in item:
+                latest = items[item.get("latest_reminder", item["id"]) - 1]
+                if latest["state"] == "deferred" and "answered" in latest:
+                    candidates.append((latest["answered"], latest["id"], item["id"]))
+    for _, latest, original in sorted(candidates):
+        if sent.get(original, 0) < 4:
+            return dict(policy, original=original, latest=latest, sent=sent.get(original, 0),
+                        round=rounds)
+
+
 def reminder_time(p):
     """Only explicit deferrals in an already bound chat can arm the next reminder."""
     m = p.meta
-    r = m.get("reminder")
+    r = next_reminder(m)
     if (not r or m["paused"] or m["gate"] or p.pending or not can_consult(p)
             or any(t["state"] == "held" or t.get("renew_baseline") for t in p.tasks.values())
             or m["sessions"].get("1") != r["session"] or r["sent"] >= 4
@@ -2403,14 +2529,15 @@ def reminder_time(p):
     # A new inbox message restarts the delay. Never catch up a backlog of
     # reminders after a pause, a clock change or an operator restart.
     recent = max(i.get("answered", i["created"]) for i in items)
-    remaining = 0 if len(items) > r["latest"] else r["round"]
-    return max(r["since"], recent) + 60 * min(60, r["minutes"] * 2 ** remaining)
+    remaining = 0 if "reminder" in m and len(items) > r["latest"] else r["round"]
+    delay = min(max(60, r["minutes"]), r["minutes"] * 2 ** remaining)
+    return max(r["since"], recent) + 60 * delay
 
 
 def schedule_reminder(p):
     """The new request, budget and original question link commit with reserve()."""
     m = p.meta
-    r = m["reminder"]
+    r = next_reminder(m)
     items = m["inbox"]
     first = items[r["original"] - 1]
     require(first["kind"] == "question" and first["state"] == "deferred")
@@ -2420,7 +2547,8 @@ def schedule_reminder(p):
     items.append(dict(id=number, kind="question", wire=wire, state="queued",
                       created=now(), reminder_for=first["id"]))
     first["latest_reminder"] = number
-    r.update(sent=r["sent"] + 1, latest=number, round=1 if number > r["latest"] + 1 else r["round"] + 1)
+    if "reminder" in m:
+        r.update(sent=r["sent"] + 1, latest=number, round=1 if number > r["latest"] + 1 else r["round"] + 1)
 
 
 def pending_order(m):
@@ -2632,10 +2760,7 @@ def consult(p, kind, value):
     number = len(inbox) + 1
     task = None
     if kind == "add":
-        stream = p.intake(selected=True)
-        require(not p.phase()["released"] or stream)
         task = p.prepare(value)
-        require(not p.issue(task) and (not stream or not p.intake_issue(task)))
         text = f"Propose adding #{task['n']} to phase {task['phase']}? {task['text']}"
         options = "1 normal, 2 urgent, 0 defer"
     elif kind == "task":
@@ -2666,12 +2791,21 @@ def consult(p, kind, value):
     if task:
         item.update(task=task.copy(), scope=proposal_scope(p, task), released=not p.draft(task))
         if kind == "add":
+            standard = p.standard_addition(task["phase"])
+            require(not item["released"] or p.intake(selected=True) or standard)
             item["input"] = value
             activation = p.automatic(selected=True)
-            if activation:
+            if item["released"] or activation:
+                require(not p.intake_issue(task))
+            else:
+                require(not p.issue(task))
+            if activation or standard:
                 # Count the consultation, its first start if necessary and
                 # every still-unreserved task stage, sharing each start once.
-                require(not p.intake_issue(task) and p.estimate([task], consult=True) + m["effects"] <= EFFECTS)
+                require(p.estimate([task], consult=True) + m["effects"] <= EFFECTS)
+            if standard:
+                enable_inbox(p.db)
+            elif activation:
                 item["auto"] = activation
     inbox.append(item)
     return item
@@ -2691,6 +2825,21 @@ def answer_letter(item, result):
     item.update(choice=choice, state=state, answered=now())
 
 
+def current_addition(p, item):
+    task = item["task"]
+    phase = task["phase"]
+    try:
+        if p.prepare(item["input"], phase_number=phase) != task:
+            return False
+    except Invalid:
+        return False
+    if item["released"]:
+        stream = p.intake() and phase == latest_plan(p.meta)
+        if not (stream or p.standard_addition(phase)) or p.intake_issue(task):
+            return False
+    return item["scope"] == proposal_scope(p, task)
+
+
 def proposed_change(p, item):
     """Rebuild the exact proposed change both for display and on explicit approval."""
     if item["state"] != "ready" or item.get("escalation"):
@@ -2699,13 +2848,7 @@ def proposed_change(p, item):
     m, number, kind = p.meta, task["n"], item["kind"]
     candidate = task.copy()
     if kind == "add":
-        try:
-            current = p.prepare(item["input"], phase_number=task["phase"])
-        except Invalid:
-            return
-        if current != task:
-            return
-        if item["released"] and (not p.intake() or task["phase"] != latest_plan(m) or p.intake_issue(task)):
+        if not current_addition(p, item):
             return
         if item["choice"] == "Urgent":
             candidate["urgent"] = True
@@ -2726,7 +2869,7 @@ def proposed_change(p, item):
             return
     else:
         return
-    if item["scope"] == proposal_scope(p, task) and not p.issue(candidate):
+    if (kind == "add" or item["scope"] == proposal_scope(p, task)) and not p.issue(candidate):
         return candidate
 
 
@@ -2895,12 +3038,11 @@ class Page:
         if (active or self.p.intake() or self.p.automatic() or self.p.standard_auto()
                 or waiting_letter(self.p) or self.m["paused"]):
             if self.m["paused"]:
-                self.action("resume", "Resume assignments", lambda: self.m.update(paused=False))
+                self.action("resume", "Resume assignments", lambda: resume_assignments(self.m))
             else:
                 # A quick pause and resume must still cancel approvals that a
                 # local tool is watching between two measurements.
-                self.action("pause", "Pause assignments",
-                            lambda: self.m.update(paused=True, last_pause=self.m["revision"] + 1))
+                self.action("pause", "Pause assignments", lambda: pause_assignments(self.m))
 
     def summary(self):
         s = self.p.report()
@@ -2941,7 +3083,7 @@ def initial_plan(p):
     phases = m["phases"]
     return (len(phases) > 1 and not p.pending and not any(m.get(k) for k in (
                 "targets", "sessions", "effects", "returns", "inbox", "proposal", "gate", "paused", "error",
-                "standard_auto"))
+                "standard_auto", "followups"))
             and not any(limit.get("auto") for limit in m.get("budgets", {}).values())
             and not any(item["released"] or item.get("free") or item.get("closed")
                         or "auto" in item or "urgent_of" in item for item in phases)
@@ -3006,7 +3148,7 @@ def review_assignment(p, t):
                      if t.get("read_only") else "only if the first assignment was never delivered.")
         rows.row(key + " standby", f"Slot {t['standby']} " + condition)
     elif options := p.alternatives(t):
-        rows.row(key + " balancing", "Other possible first workers  /  " + slot_list(options))
+        rows.row(key + " balancing", balancing_label(t, options))
     return rows.view["rows"]
 
 
@@ -3346,8 +3488,8 @@ def phases(ui):
         else:
             hint = "Auto-accept off. Enable to approve new plan tasks and validated Lead additions in this phase."
     if not p.phase()["released"] and len(WORKERS) > 1:
-        hint += (" Balance only interchangeable worker accounts and folders. "
-                 "Only compatible first assignments may move. Manual choices and checks stay fixed.")
+        hint += (" Balance only interchangeable workers. Checks stay fixed unless you allow a Code task "
+                 "to exchange Work and Test in Preview workflow.")
     ui.row("Phase controls", hint)
     for i, item in enumerate(m["phases"], 1):
         tasks = p.rows(i)
@@ -3888,6 +4030,13 @@ def question(ui):
     ui.home()
 
 
+def balancing_label(task, options):
+    if "swap_test" in task:
+        original, other = task["swap_test"]
+        return f"If slot {original} is busy, slot {other} can do Work and slot {original} will Test."
+    return "Other possible first workers  /  " + slot_list(options)
+
+
 def full_task(ui):
     p, m = ui.p, ui.m
     t = p.tasks[m["focus"]]
@@ -3911,14 +4060,21 @@ def full_task(ui):
             f"Sub-team for #{t['parent']}  /  " if "parent" in t else "")
     ui.row("Assignment", role + "  →  ".join(route(p, t, k) for k in p.stages(t)))
     output = output_label(t)
-    ui.row("Plan", f"{t['minutes']} minutes  /  Attempt {t['ordinal']}  /  Automatic limit {t['rounds']}"
+    elapsed = ""
+    if not p.draft(t):
+        runs = profile_runs(p, [t["n"]])[t["n"]]
+        if runs or state == "accepted":
+            elapsed = "  /  " + task_timing(p, t, runs, compact=True)
+    ui.row("Plan", f"{t['minutes']} minutes{elapsed}  /  Attempt {t['ordinal']}  /  Automatic limit {t['rounds']}"
            + ("  /  Output lock " + output if output else ""))
     if t.get("urgent"):
         ui.row("Priority", "Urgent. Dependencies, output locks and required checks still apply.")
     if "admitted" in t:
         source = ("Auto-accepted" if "auto" in t else
                   f"Urgent intake {t['position']} of {t['batch']}" if "intake" in t else "Added and approved")
-        label = f"Urgent phase {t['phase']}" if "urgent_of" in p.phase(t["phase"]) else "Free mode"
+        phase = p.phase(t["phase"])
+        label = (f"Urgent phase {t['phase']}" if "urgent_of" in phase else
+                 "Free mode" if phase.get("free") else f"Standard phase {t['phase']}")
         ui.row(label, f"{source} at revision {t['admitted']}")
     if t.get("work_role") or any(t.get("stage_roles", [])):
         names = [f"Work / {t['work_role']}"] if t.get("work_role") else []
@@ -3932,8 +4088,8 @@ def full_task(ui):
         label = "Standby activated" if "standby_used" in t else "Worker choice"
         ui.row(label, f"First assignment moved from slot {t['moved_from']} to slot {t['moved_to']}")
     elif options := p.alternatives(t):
-        ui.row("Worker choice", f"First assignment can go to slots {slot_list([t['owner'], *options])}. "
-               "Choose a slot to keep it fixed.")
+        ui.row("Worker choice", balancing_label(t, options) if "swap_test" in t else
+               f"First assignment can go to slots {slot_list([t['owner'], *options])}. Choose a slot to keep it fixed.")
     if t["reason"] or t["note"]:
         detail = " See Attempts and findings for the checker's full text." if "finding" in t else ""
         ui.row("Findings", (t["reason"] or t["note"]) + detail)
@@ -4031,7 +4187,8 @@ def full_task(ui):
     # Keep the complete brief, dependencies, Git range, wait and decision.
     # Role and member controls remain reachable from Task settings.
     rows = ui.view["rows"]
-    for label in ("Catalog", "Roles", "Worker choice", "Priority", "Free mode", f"Urgent phase {t['phase']}"):
+    for label in ("Catalog", "Roles", "Worker choice", "Priority", "Free mode",
+                  f"Urgent phase {t['phase']}", f"Standard phase {t['phase']}"):
         if len(rows) > 12:
             rows[:] = [row for row in rows if row["label"] != label]
     ui.home()
@@ -4379,6 +4536,17 @@ def preview(ui):
     ui.view["graph"] = stage_graph(p, task)
     ui.row("Simulation", "No sessions or builds run. Simulate a result or edit your draft here.")
     ui.row(f"Task #{task['n']}", task["text"])
+    if p.draft(task) and (alternate := p.test_exchange(task, preview=True)):
+        owner, other = task["owner"], alternate["owner"]
+        ui.row("Code balancing", f"If slot {owner} is busy, slot {other} can do Work and slot {owner} will Test. "
+               "Review and Lead stay fixed. Only allow this with interchangeable access.")
+        if "swap_test" in task:
+            ui.action("fixed-test", "Keep Work and Test fixed", lambda: task.pop("swap_test"))
+        else:
+            def authorize():
+                enable_inbox(p.db)
+                task["swap_test"] = [owner, other]
+            ui.action("swap-test", f"Allow Work {other} and Test {owner} when busy", authorize)
     if ui.editable and MESSAGE_BYTES == 1024 and p.draft(task) and unstarted(task):
         size = min(480, 768 - len((task["text"] + task["criteria"]).encode()))
         def update_details(value):
@@ -4468,7 +4636,7 @@ def elapsed_text(seconds):
     return f"{sum(seconds)}s" if seconds else "—"
 
 
-def task_timing(p, task, runs):
+def task_timing(p, task, runs, *, compact=False):
     work, earlier, checks, gates = [], [], [], []
     pending = 0
     incomplete = False
@@ -4499,6 +4667,10 @@ def task_timing(p, task, runs):
         if not incomplete:
             delta = sum(work) - task["minutes"] * 60
             text += f" ({abs(delta)}s {'over' if delta > 0 else 'under'})" if delta else " (on estimate)"
+    if compact:
+        if incomplete:
+            return "Work timing incomplete"
+        return "Work " + elapsed_text(work) + " finished" if work else "Work pending"
     if earlier:
         text += f", including {elapsed_text(earlier)} from earlier attempts"
     text += f". Checks {elapsed_text(checks)}, gates {elapsed_text(gates)}."
@@ -4553,7 +4725,7 @@ def operations(ui):
     ui.row("Urgent work", numbers(urgent))
     ui.row("Order", "Urgent work goes ahead of ordinary ready work. Checks run first. "
            "Dependencies, barriers, output locks and occupied slots still apply.")
-    ui.row("Requests", inbox_summary(m))
+    ui.row("Requests", inbox_summary(p))
     ui.row("Time budgets", budget_summary(p))
     draft, stream = not p.phase()["released"], p.intake(selected=True)
     if len(p.tasks) < TASKS and (draft or stream):
@@ -4592,13 +4764,49 @@ def operations(ui):
     ui.home()
 
 
+def lead_timers(ui):
+    p, m = ui.p, ui.m
+    minutes = lead_minutes(m)
+    ui.row("Pending requests", f"Warn after {minutes} min." if minutes else "Warnings off.")
+    ui.row("When to warn", "Pauses do not count. A recent working status for the Lead hides the warning. "
+           "A pending request alone does not prove that the Lead stopped.")
+
+    def warning(value):
+        m["lead_minutes"] = 0 if value == "0" else positive(value, 1440)
+
+    ui.action("warn", "Set wait limit", warning, "Minutes, 1 to 1440. Enter 0 to turn warnings off.",
+              initial=str(minutes), limit=4)
+    ui.row("Future yes or no questions", "Only after the Lead explicitly defers. Up to 4 new sends per question "
+           "in the same Lead chat. Each uses one operation and one inbox entry. Pause or checkpoint migration stops reminders.")
+    ui.row("Order", "Oldest deferral first. The delay doubles up to an hour. Longer initial delays stay fixed. "
+           "A new message resets the delay. Reserved messages can still arrive.")
+    if r := m.get("followups"):
+        ui.row("Reminders on", f"From question #{r['first']}. Initial delay {r['minutes']} min.")
+        ui.action("stop", "Stop team reminders", lambda: m.pop("followups"))
+    elif "reminder" in m:
+        ui.row("Single reminder", "Stop the individual timer before enabling team reminders.")
+    elif not m["paused"] and can_consult(p):
+        def arm(value):
+            minutes = positive(value, 1440)
+            enable_inbox(p.db)
+            m["followups"] = dict(first=len(m.get("inbox", [])) + 1, minutes=minutes, since=now())
+
+        ui.action("follow", "Enable team reminders", arm, "First delay for future questions in minutes, 1 to 1440",
+                  initial="10", limit=4)
+    ui.action("inbox", "Lead inbox")
+    ui.home()
+
+
 def inbox(ui):
     p, m = ui.p, ui.m
     items = m.get("inbox", [])
     at = now()
-    ui.row("Lead inbox", inbox_summary(m, at=at))
+    ui.row("Lead inbox", inbox_summary(p, at=at))
+    cutoff = lead_cutoff(p.db, m, at)
     if r := m.get("reminder"):
         ui.row("Reminders", f"Open question #{r['original']} to stop reminders. {r['sent']} of 4 reserved.")
+    elif r := m.get("followups"):
+        ui.row("Reminders", f"On from #{r['first']}. Use Lead timers on the first page to stop.")
     automatic = p.automatic(selected=True)
     approval = ("Auto-accept ON for new validated task additions. Other changes need your approval." if automatic
                 else "Only you can approve a proposed change. Paused teams keep new messages queued.")
@@ -4615,15 +4823,18 @@ def inbox(ui):
                   "Question for the Lead, up to 160 UTF-8 bytes" if ui.editable else
                   "Question for the Lead, up to 96 characters and 160 UTF-8 bytes",
                   initial="", limit=160)
-        if len(p.tasks) < TASKS and (not p.phase()["released"] or p.intake(selected=True)):
+        standard = p.standard_addition(m["selected"])
+        if len(p.tasks) < TASKS and (not p.phase()["released"] or p.intake(selected=True) or standard):
             label = "Send for auto-accept in" if automatic else "Send a task idea for"
             hint = ("A normal or urgent Lead reply can start work." if automatic else
                     "The Lead may propose normal or urgent priority.")
             candidate = p.prepare("Next")
-            if (automatic or p.intake(selected=True)) and (issue := ui.operator_issue(candidate)):
+            if (automatic or p.phase()["released"]) and (issue := ui.operator_issue(candidate)):
                 ui.row("Intake unavailable", issue)
-            elif automatic and (p.intake_issue(candidate) or p.estimate([candidate], consult=True) + m["effects"] > EFFECTS):
-                ui.row("Automatic approval unavailable", "Check the route and remaining budget for the Lead and task.")
+            elif (automatic or standard) and (p.intake_issue(candidate) or
+                                               p.estimate([candidate], consult=True) + m["effects"] > EFFECTS):
+                ui.row("Proposal unavailable" if standard else "Automatic approval unavailable",
+                       "Check the route and remaining budget for the Lead and task.")
             else:
                 ui.action("propose", f"{label} phase {m['selected']}", lambda v: ask("add", v),
                           "Task or [1,2] dependent task. " + hint)
@@ -4635,14 +4846,20 @@ def inbox(ui):
     order = {"ready": 0, "answered": 0, "running": 1, "starting": 1, "queued": 1}
     for item in ui.window(sorted(items, key=lambda x: (order.get(x["state"], 2), -x["id"])), 8):
         status = item["state"].title()
-        if delayed_request(item, at):
-            status += " / 20 min or more"
+        if delayed_request(item, cutoff):
+            status += f" / {lead_minutes(m)} min or more"
         ui.row(f"#{item['id']}  {item['kind'].title()}  /  {status}", item["wire"])
     if items:
         def select(value):
             m["letter"] = positive(value, len(items))
             p.goto("letter")
         ui.action("letter", "Open request", select, "Request number from the inbox")
+    if len(ui.actions) < 6:
+        def timers():
+            # The saved page name must be readable by the next scheduler.
+            enable_inbox(p.db)
+            p.goto("timers")
+        ui.action("timers", "Lead timers", timers)
     ui.action("operations", "Team operations")
     ui.home()
 
@@ -4661,7 +4878,8 @@ def letter(ui):
                "Stops on a reply other than defer. A reserved message may still arrive.")
         ui.action("disarm", "Stop reminders", lambda: m.pop("reminder"))
     elif (kind == "question" and state == "deferred" and "answered" in item
-          and "latest_reminder" not in item and "reminder_for" not in item and not m.get("reminder") and not m["paused"]
+          and "latest_reminder" not in item and "reminder_for" not in item and not m.get("reminder")
+          and not m.get("followups") and not m["paused"]
           and "1" in m["sessions"] and can_consult(p)):
         ui.row("Optional reminders", "Repeat this question in the same Lead chat only after an explicit defer. "
                "Up to 4 new sends, doubling the delay to at most 60 min. Pausing turns this off.")
@@ -4700,7 +4918,8 @@ def letter(ui):
                 decision = "Add and approve" if item["released"] else "Add to draft"
                 ui.row("Priority", item["choice"])
                 if item["released"]:
-                    ui.row("Free mode", "Approval adds this exact task to the open phase. Work may begin immediately.")
+                    mode = "Free mode" if p.phase(task["phase"]).get("free") else "Standard phase"
+                    ui.row(mode, "Approval adds this exact task to the open phase. Work may begin immediately.")
             elif kind == "pipeline":
                 decision = "Change draft pipeline"
             else:
@@ -4853,7 +5072,7 @@ def workflow(ui):
     ui.row("Team", m["name"])
     ui.row("Pending receipts", ", ".join(p.pending) or "None")
     ui.row("Runs", "Open a task for its attempts and evidence. Waiting shows build requests and held work.")
-    ui.row("Team operations", "Urgent work, time budgets and the Lead inbox. " + inbox_summary(m))
+    ui.row("Team operations", "Urgent work, time budgets and the Lead inbox. " + inbox_summary(p))
     if m.get("budgets"):
         ui.row("Time budgets", budget_summary(p))
     ui.action("board", "Board and layers")
@@ -4875,7 +5094,7 @@ def waiting(ui):
     draft = [i for i, item in enumerate(m["phases"], 1) if not item["released"] and str(i) not in submitted]
     ui.row("Phases to approve", numbers(draft) + ("  /  Submitted to Auto " + ", ".join(submitted) if submitted else ""))
     if m.get("inbox"):
-        ui.row("Lead requests", inbox_summary(m))
+        ui.row("Lead requests", inbox_summary(p))
     gate = m["gate"]
     if gate:
         t, kind = p.tasks[gate["task"]], gate["kind"]
@@ -5227,6 +5446,7 @@ PAGES = {
     "planning": ("Lead scheduling", planning),
     "operations": ("Team operations", operations), "budgets": ("Time budgets", budgets),
     "inbox": ("Lead inbox", inbox), "letter": ("Lead request", letter),
+    "timers": ("Lead timers", lead_timers),
     "home": ("Plan", plan), "phases": ("Phases", phases), "designer": ("Designer", designer),
     "members": ("Members", members), "catalog": ("Pipelines", catalog), "palette": ("New pipeline", palette),
     "session": ("Session Workflow", session), "templates": ("Templates", templates),
