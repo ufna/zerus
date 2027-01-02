@@ -73,6 +73,35 @@ def resident_body_after(test,state,previous,*,binding=None):
     test.fail(f'resident worker failed to publish a later complete body: {attempts[-3:]}')
 
 
+def stop_listing_worker(state):
+    directory = state/'listing-metadata'
+    if directory.is_dir():
+        (directory/'disabled').write_text('1\n')
+        deadline = time.monotonic()+5
+        while time.monotonic() < deadline:
+            try:
+                with (directory.parent/'listing-coverage-v1/certified-worker.lock').open('rb') as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except FileNotFoundError:
+                break
+            except BlockingIOError:
+                time.sleep(.02)
+        else:
+            raise AssertionError('private metadata worker did not release its resources after disable')
+
+
+@contextmanager
+def without_listing_worker(state):
+    # The idle worker keeps a Shared WAL connection between ticks,
+    # even with writer.lock held. Stop it and block relaunch while
+    # a test needs exclusive SQLite access or a frozen publication.
+    with (state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
+        fcntl.flock(launch, fcntl.LOCK_EX)
+        stop_listing_worker(state)
+        (state / 'listing-metadata' / 'disabled').unlink()
+        yield
+
 @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('tmux'), 'qualified Linux listing activation')
 class ListingIndex(unittest.TestCase):
     def setUp(self, *, root=None):
@@ -94,32 +123,10 @@ class ListingIndex(unittest.TestCase):
         self.temp.cleanup()
 
     def stop_listing_worker(self):
-        directory = self.state/'listing-metadata'
-        if directory.is_dir():
-            (directory/'disabled').write_text('1\n')
-            deadline = time.monotonic()+5
-            while time.monotonic() < deadline:
-                try:
-                    with (directory.parent/'listing-coverage-v1/certified-worker.lock').open('rb') as handle:
-                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except FileNotFoundError:
-                    break
-                except BlockingIOError:
-                    time.sleep(.02)
-            else:
-                self.fail('private metadata worker did not release its resources after disable')
+        stop_listing_worker(self.state)
 
-    @contextmanager
     def without_listing_worker(self):
-        # The idle worker keeps a Shared WAL connection between ticks,
-        # even with writer.lock held. Stop it and block relaunch while
-        # a test needs exclusive SQLite access or a frozen publication.
-        with (self.state / 'listing-coverage-v1' / 'launch.lock').open('rb') as launch:
-            fcntl.flock(launch, fcntl.LOCK_EX)
-            self.stop_listing_worker()
-            (self.state / 'listing-metadata' / 'disabled').unlink()
-            yield
+        return without_listing_worker(self.state)
 
     def call(self, *args, input=None):
         return subprocess.run([str(HGS),*args],input=input,env=self.env,capture_output=True,text=True,timeout=12)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Restore source controls with private state, fake agents and a private tmux."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -284,7 +284,7 @@ class ArchiveRestoreSource(pause.Harness):
             self.assertEqual(json.loads(stdout)["sessions"], [])
 
     @contextmanager
-    def rolled_back_certified_listing(self):
+    def rolled_back_certified_listing(self, *, exclusive_shared=False):
         name, _, archive = self.save_archive(tag="rollback")
         self.hgs("listing-index", "enable", "--json")
 
@@ -334,7 +334,12 @@ class ArchiveRestoreSource(pause.Harness):
         self.assertTrue(saved)
         self.wait(lambda: listing_with(saved))
 
-        with (cache / "writer.lock").open("rb") as writer:
+        # writer.lock freezes publication but does not close the idle worker's
+        # Shared WAL reader. Stop it only for the exclusive-lock arm. Release
+        # the launch lock before waiting for the real worker to restore the cut.
+        from test_listing_index import stop_listing_worker, without_listing_worker
+        guard = without_listing_worker(state) if exclusive_shared else nullcontext()
+        with guard, (cache / "writer.lock").open("rb") as writer:
             fcntl.flock(writer, fcntl.LOCK_EX)
             with closing(sqlite3.connect(backup)) as older, closing(sqlite3.connect(database)) as current:
                 latest_generation, current_dirs, current_gap = current.execute(active).fetchone()
@@ -351,10 +356,16 @@ class ArchiveRestoreSource(pause.Harness):
             self.assertNotEqual(json.loads(self.hgs("listing-index", "status", "--json"))["state"],
                                 "ready", "status certified the rolled-back cut")
             yield cache / "index.sqlite3"
-        for extra in ROLLBACK_LISTING_MODES:
-            with self.subTest(recovered=extra):
-                self.wait(lambda: listing_with(saved, extra))
-                print(f"rollback recovery {extra}: exact saved occupant verified", flush=True)
+        try:
+            for extra in ROLLBACK_LISTING_MODES:
+                with self.subTest(recovered=extra):
+                    self.wait(lambda: listing_with(saved, extra))
+                    print(f"rollback recovery {extra}: exact saved occupant verified", flush=True)
+        finally:
+            # The replacement worker started during recovery also needs to
+            # relinquish its lease before the harness verifies helper exit.
+            if exclusive_shared:
+                stop_listing_worker(state)
 
     def assert_rollback_refuses_listing_modes(self, reason):
         # The CLI can retry an unresolved cut for ten seconds. The subprocess
@@ -383,9 +394,9 @@ class ArchiveRestoreSource(pause.Harness):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "indexed listing is qualified on Linux")
     def test_display_rollback_with_locked_shared_fence_refuses_bodies(self):
-        with self.rolled_back_certified_listing() as shared:
+        with self.rolled_back_certified_listing(exclusive_shared=True) as shared:
             with closing(sqlite3.connect(shared, isolation_level=None)) as writer:
-                writer.execute("PRAGMA locking_mode=EXCLUSIVE")
+                self.assertEqual(writer.execute("PRAGMA locking_mode=EXCLUSIVE").fetchone()[0], "exclusive")
                 writer.execute("BEGIN EXCLUSIVE")
                 writer.execute("SELECT writes FROM meta WHERE id=1").fetchone()
                 self.assert_rollback_refuses_listing_modes(
