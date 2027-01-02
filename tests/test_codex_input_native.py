@@ -385,6 +385,24 @@ class NativeCodexInput(unittest.TestCase):
     def test_shared_foreground_receives_a_peer_during_the_held_tool(self):
         self.held_tool_manual_send(ordered=False, earlier=False, shared=True)
 
+    def test_shared_foreground_waits_for_a_slow_status_close_without_repeating_escape(self):
+        # A busy TUI can take about a second to redraw after Esc. Delay the
+        # first observation of that redraw on our private socket only.
+        original = (self.bin / 'tmux').rename(self.bin / 'fixture-tmux')
+        closed = self.root / 'status-closed'
+        self.script('tmux', f'''#!/bin/sh
+if test "$1" = send-keys && test "$4" = Escape; then
+    echo close >> {shlex.quote(str(closed))}
+elif test "$1" = capture-pane && test -f {shlex.quote(str(closed))} && test ! -f {shlex.quote(str(closed))}.seen; then
+    touch {shlex.quote(str(closed))}.seen
+    sleep 1.1
+fi
+exec {shlex.quote(str(original))} "$@"
+''')
+        self.held_tool_manual_send(ordered=False, earlier=False, shared=True)
+        self.assertEqual(closed.read_text().splitlines(), ['close'])
+        self.assertTrue(closed.with_suffix('.seen').exists())
+
     def test_shared_foreground_receives_manual_send_during_the_held_tool(self):
         self.held_tool_manual_send(ordered=True, earlier=False, shared=True)
 
