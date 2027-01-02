@@ -47,7 +47,6 @@ REMOVE_FOLDER = 'Remove working folder'
 ONE_PROGRAM = '1 other program'
 PROGRAM_PID = 'PID '
 VIEW_PROGRAMS = 'View programs'
-CLOSE_PROGRAMS = 'Close'
 STOP_AND_REMOVE = 'Stop and remove folder'
 REVIEW_TITLE = 'Remove working folders'
 ANCHORS = (
@@ -57,7 +56,8 @@ ANCHORS = (
     ('Stop and remove folder button', 'client/src/ui/sessions/ActionDialogs.tsx', 'tr("Stop and remove folder")'),
     ('one other program summary', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("1 other program will be asked to stop if you remove this folder. Save its work first.")'),
     ('view programs button', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("View programs…")'),
-    ('close programs button', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("Close")'),
+    ('programs dialog', 'client/src/ui/sessions/TerminationPrograms.tsx', '<InspectionDialog title={title()} close={close}>'),
+    ('cancel programs dialog', 'client/src/ui/sessions/InspectionDialog.tsx', 'onCancel={e => { e.preventDefault(); e.stopPropagation(); props.close(); }}'),
     ('program PID line', 'client/src/ui/sessions/TerminationPrograms.tsx', 'tr("%1 (PID %2)"'),
     ('cleanup review title', 'client/src/ui/screens/WorktreeCleanup.tsx', 'tr("Remove working folders")'),
     ('GUI --sessions', 'client/src-tauri/src/cli.rs', '"--sessions" =>'),
@@ -291,6 +291,28 @@ def line_text(words):
     return ' '.join(word['text'].strip() for word in words)
 
 
+def word_groups(words):
+    # A single TSV line can span both choices, or a hint and a button.
+    # Never click the midpoint of two different controls.
+    group = []
+    for word in words:
+        if group and int(word['left']) - int(group[-1]['left']) - int(group[-1]['width']) > 40:
+            yield group
+            group = []
+        group.append(word)
+    if group:
+        yield group
+
+
+def has_session(lines, tag):
+    return any(line['text'] == f'claude/{tag}/{tag}' for line in lines)
+
+
+def has_program(lines, pid):
+    label = re.compile(re.escape(PROGRAM_PID) + str(pid) + r'\b')
+    return any(label.search(line['text']) for line in lines)
+
+
 class Screen:
     def __init__(self, root):
         self.root = root
@@ -319,13 +341,19 @@ class Screen:
                                 capture_output=True, text=True, check=True, timeout=10)
         path.with_suffix('.tsv').write_text(result.stdout)
         inverted=path.with_name(path.stem+'-inverted.png')
-        subprocess.run(['/usr/bin/magick',str(path),'-colorspace','Gray','-threshold','70%','-negate',str(inverted)],check=True,timeout=5)
+        # Enlarge the light button labels for OCR, then map their boxes back
+        # to the original X11 viewport before comparing or clicking them.
+        subprocess.run(['/usr/bin/magick', str(path), '-colorspace', 'Gray', '-threshold', '70%',
+                        '-negate', '-resize', '200%', str(inverted)], check=True, timeout=5)
         second=subprocess.run(['/usr/bin/tesseract',str(inverted),'stdout','--tessdata-dir',str(self.root/'tessdata'),'-l','eng','--psm','6','-c','tessedit_create_tsv=1'],capture_output=True,text=True,check=True,timeout=10)
         inverted.with_suffix('.tsv').write_text(second.stdout)
         # Tesseract TSV has literal quote characters, never CSV quoting.
         rows = list(csv.DictReader(io.StringIO(result.stdout), delimiter='\t', quoting=csv.QUOTE_NONE))
         more=list(csv.DictReader(io.StringIO(second.stdout), delimiter='\t', quoting=csv.QUOTE_NONE))
-        for row in more:row['page_num']='inverted'
+        for row in more:
+            row['page_num'] = 'inverted'
+            for key in ('left', 'top', 'width', 'height'):
+                row[key] = int(row[key]) // 2
         rows+=more
         assert not rows or 'text' in rows[0], result.stderr
         lines = {}
@@ -335,7 +363,8 @@ class Screen:
             key = tuple(row[k] for k in ('page_num', 'block_num', 'par_num', 'line_num'))
             lines.setdefault(key, []).append(row)
         self.lines = []
-        for words in lines.values():
+        groups = (group for line in lines.values() for group in word_groups(line))
+        for words in groups:
             left = min(int(w['left']) for w in words);top = min(int(w['top']) for w in words)
             right = max(int(w['left']) + int(w['width']) for w in words)
             bottom = max(int(w['top']) + int(w['height']) for w in words)
@@ -380,9 +409,21 @@ class Screen:
         raise AssertionError((label, self.lines))
 
     def row(self, tag):
-        matches = [line for line in self.lines if re.fullmatch(re.escape(tag) + r'( Ready)?', line['text'])]
-        assert len(matches) == 1, (tag, matches)
-        self.at(matches[0]['x'], matches[0]['y'], 3)
+        # A flat list may stay flat or gain a project heading a few frames
+        # after startup. Wait for a stable target in either layout.
+        previous = None
+        frames = 0
+
+        def settled(lines):
+            nonlocal previous, frames
+            matches = [line for line in lines if re.fullmatch(re.escape(tag) + r'( Ready)?', line['text'])]
+            current = (matches[0]['x'], matches[0]['y']) if len(matches) == 1 else None
+            frames = frames + 1 if current == previous else 1
+            previous = current
+            return current is not None and frames >= 4
+
+        self.wait(tag + '-row', settled)
+        self.at(*previous, 3)
 
 
 def originals(root, tag, cleanup=False):
@@ -422,6 +463,20 @@ def wait_terminal(root, tag, cleanup=False):
 
 def identity(row):
     return row['pid'], row['birth']
+
+
+def settled_census():
+    # Short-lived repository probes may still be exiting after the dialog
+    # opens. Require a quiet baseline before the single confirmation. Keep
+    # every process in that baseline subject to the original survival proof.
+    previous = census()
+    for _ in range(25):
+        time.sleep(.2)
+        current = census()
+        if {identity(row) for row in current} == {identity(row) for row in previous}:
+            return current
+        previous = current
+    raise AssertionError('private process census did not settle before confirmation')
 
 
 def proof(root, tag, before, after, source, result):
@@ -616,23 +671,26 @@ time.sleep(400)
                 # Finish metadata maintenance between independent cases, never
                 # while a stop or cleanup is pending. No action is retried.
                 call('__state', 'archive-catalog-worker')
-            screen.wait(tag+'-row', lambda lines: any(re.fullmatch(tag+r'( Ready)?', line['text']) for line in lines))
             screen.row(tag);time.sleep(.25);screen.capture(tag+'-menu')
             screen.click(TERMINATE)
             # Let native discovery finish before starting short-lived OCR
             # children, which deliberately add process-census churn.
             time.sleep(3)
             # The choice is already visible while discovery is pending.
-            screen.wait(tag+'-offer',lambda lines:any(ONE_PROGRAM in line['text'] for line in lines))
+            screen.wait(tag + '-offer', lambda lines: has_session(lines, tag)
+                        and any(ONE_PROGRAM in line['text'] for line in lines))
             # The preference is initially false; later confirmations remember it.
             if not any(STOP_AND_REMOVE in line['text'] for line in screen.lines):
                 screen.click(REMOVE_FOLDER)
                 screen.wait(tag+'-checked',lambda lines:any(STOP_AND_REMOVE in line['text'] for line in lines))
             occupant=next(value['identity'] for value in occupants if value['tag']==tag)
             screen.click(VIEW_PROGRAMS)
-            screen.wait(tag+'-expanded',lambda lines:any(PROGRAM_PID+str(occupant['pid']) in line['text'] for line in lines))
-            screen.click(CLOSE_PROGRAMS)
-            screen.wait(tag+'-back',lambda lines:any(STOP_AND_REMOVE in line['text'] for line in lines))
+            screen.wait(tag + '-expanded', lambda lines: has_program(lines, occupant['pid']))
+            # The inspector focuses its search field. Use its native cancel
+            # action after reading the expected PID, even if OCR misses Close.
+            screen.key('Escape')
+            screen.wait(tag + '-back', lambda lines: has_session(lines, tag)
+                        and any(STOP_AND_REMOVE in line['text'] for line in lines))
             checkout=root/'worktrees'/tag
             if tag=='kept':
                 (checkout/'notes.local').write_text('Keep this newly introduced local data.\n')
@@ -645,7 +703,7 @@ time.sleep(400)
                     time.sleep(.1)
                 assert fresh['conversation_id']!=sessions[tag]['conversation_id']
                 dump(root/'changed-new-source.json',fresh)
-            before=census();dump(root/(tag+'-before-stop.json'),before)
+            before=settled_census();dump(root/(tag+'-before-stop.json'),before)
             monitor.check()
             screen.click(STOP_AND_REMOVE)
             if tag=='changed':
