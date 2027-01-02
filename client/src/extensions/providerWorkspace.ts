@@ -45,10 +45,15 @@ export function sessionDocumentNotice(bytes: number) {
   return tr("Assignments and replies can each include up to %1 KiB of text. This provider can save the text and share it with other agents without asking again.", bytes / 1024);
 }
 
+export function sessionInterruptNotice() {
+  return tr("This provider can request an interruption without asking again. Zerus checks that its message started the current Codex turn and sends Escape at most once to that terminal. New input just after the check can change which turn receives it. Each attempt uses one operation. The session stays open.");
+}
+
 export function sameInstallation(a?: InstalledProvider, b?: InstalledProvider) {
   return a?.id === b?.id && a?.generation === b?.generation && a?.digest === b?.digest &&
     a?.session?.resultTextBytes === b?.session?.resultTextBytes &&
     a?.session?.documentBytes === b?.session?.documentBytes &&
+    a?.session?.interrupt === b?.session?.interrupt &&
     a?.session?.operationLimit === b?.session?.operationLimit;
 }
 

@@ -116,7 +116,12 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
     def test_owner_turn_tracks_only_the_pending_provider_job(self):
         self.trial(True, established=True)
 
-    def trial(self, approve, *, established=False):
+    @unittest.skipUnless(os.environ.get("ZERUS_TEST_DISPOSABLE_HOOKS") == "1",
+                         "requires a separate owner in a disposable profile")
+    def test_interrupt_only_the_providers_own_active_turn_and_recover_lost_reply(self):
+        self.trial(True, established=True, interrupt=True)
+
+    def trial(self, approve, *, established=False, interrupt=False):
         with patch.object(sys, "path", [str(test_pause.REPO), *sys.path]):
             from scripts.extensions.provider_lab.session_host import Host
 
@@ -130,8 +135,13 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
         program = fx.root / "trial.py"
         program.write_text("# Native operator contract\n")
         slot = dict(agent="codex", folder=str(fx.project), model=MODEL, server=dict(name="fixture", root=self.url))
+        if interrupt:
+            program.write_text('# zerus-provider: {"id":"test.direct","name":"Direct","api":"provider.session/1",'
+                               '"targets":"1","interrupt":"1"}\n')
+            slot["interrupt"] = True
         review = dict(package="test.direct", project=str(uuid.uuid4()), sha256=sha256(program.read_bytes()).hexdigest(),
-                      expires=int(time.time()) + 600, limit=2, targets=[dict(machine=machine, slots=[slot])])
+                      expires=int(time.time()) + 600, limit=3 if interrupt else 2,
+                      targets=[dict(machine=machine, slots=[slot])])
 
         def run(host, argv, stdin):
             self.assertEqual(argv[0], str(test_pause.HGS))
@@ -170,11 +180,11 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
                 self.assertEqual(host.audit(), [launch])
                 self.assertEqual(model_api_fixture.requests(fx.root), [])
                 if approve:
-                    self.first_job(host, port, start, info, binding, established)
+                    self.first_job(host, port, start, info, binding, established, interrupt)
             finally:
                 host.revoke()
 
-    def first_job(self, host, port, start, info, binding, established):
+    def first_job(self, host, port, start, info, binding, established, interrupt):
         self.accept_fixture_hooks(info, binding)
         fx = self.fx
         if established:
@@ -205,7 +215,7 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
         job = dict(op="send", id="job", session=launched["session"], text=prompt)
         self.assertEqual(port(job), dict(status="unknown"))
         if established:
-            self.observe_turn(host, job, prompt, receipt)
+            self.observe_turn(host, job, prompt, receipt, port if interrupt else None)
         else:
             self.wait("Expected provider delivery", lambda: receipt(job))
             self.wait("Expected the fixture response", lambda: model_api_fixture.REPLY in
@@ -219,9 +229,9 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
         posts = [r for r in model_api_fixture.requests(fx.root)
                  if r["method"] == "POST" and r["prompt"] == original]
         self.assertEqual([(r["route"], r["model"]) for r in posts], [("/v1/responses", MODEL)])
-        self.assertEqual(len(host.audit()), 2)
+        self.assertEqual(len(host.audit()), 3 if interrupt else 2)
 
-    def observe_turn(self, host, job, prompt, receipt):
+    def observe_turn(self, host, job, prompt, receipt, interrupt_port):
         # Delay only the loopback model reply. The terminal, rollout,
         # prompt hook and both permission checks run normally.
         arrived, release = threading.Event(), threading.Event()
@@ -246,12 +256,52 @@ class NativeProviderModel(DirectModelFixture, unittest.TestCase):
                 proof = self.wait("Expected the submitted native turn", current)
                 self.assertRegex(proof, r"^[0-9a-f]{64}$")
                 self.assertEqual(current(), proof)
+                if interrupt_port:
+                    self.interrupt_job(host, interrupt_port, job, start, send, current)
+                    return
             finally:
                 release.set()
         self.wait("Expected the native turn to finish",
                   lambda: self.fx.binding(start["name"]).get("activity") == "idle")
         self.assertIsNone(current())
         self.assertEqual(host.audit(), [start, send])
+
+    def interrupt_job(self, host, port, job, start, send, current):
+        fx = self.fx
+        before = fx.binding(start["name"])
+        transcript = Path(before["transcript"])
+        original = host._provider
+        answers = []
+
+        def lose_reply(machine, op, data):
+            answer = original(machine, op, data)
+            if op == "interrupt":
+                answers.append(answer)
+                raise TimeoutError("lost owner acknowledgement")
+            return answer
+
+        stop = dict(op="interrupt", id="pause", session=job["session"], expected=job["id"])
+        self.assertEqual(port(stop), dict(status="unknown"))
+        with patch.object(host, "_provider", lose_reply):
+            host.pump()
+            self.assertEqual([a["status"] for a in answers], ["submitted"])
+            self.assertEqual(port(dict(op="receipt", request=stop)), dict(status="unknown"))
+            host.pump()
+            self.assertEqual(port(dict(op="receipt", request=stop)), dict(status="confirmed"))
+            self.assertEqual(port(stop), dict(status="confirmed"))
+            self.assertEqual(port(dict(stop, id="again"))["status"], "refused")
+            host.pump()
+        self.assertEqual(len(answers), 1)
+        # A receipt proves submission. Independently check Codex itself
+        # recorded an interrupted turn while the model reply is held back.
+        self.wait("Expected Codex to record the interruption",
+                  lambda: b'"turn_aborted"' in transcript.read_bytes())
+        self.assertIsNone(current())
+        after = fx.binding(start["name"])
+        for key in ("run_id", "session_id", "conversation_id", "pane"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(host.audit()[:2], [start, send])
+        self.assertEqual(port(dict(op="receipt", request=job)), dict(status="confirmed"))
 
     def direct(self, *prompt, model=MODEL):
         # A separate untracked terminal with no configured hooks or grants.

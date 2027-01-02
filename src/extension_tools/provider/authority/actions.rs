@@ -1,6 +1,7 @@
 //! A committed row is the point of admission. A duplicate only reads it.
 //! The process that made this reservation is the only one that may execute.
 use super::*;
+mod interrupt;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -217,6 +218,7 @@ fn eligible(
 enum Decision {
     Reply(Value),
     Admit(Box<Destination>),
+    Interrupt(Box<Slot>, Box<interrupt::Verified>),
 }
 
 fn reserve(
@@ -288,6 +290,7 @@ fn reserve(
     {
         return refused();
     }
+    let mut interrupt = None;
     match (op, &a.origin, &a.wire) {
         ("start", None, None) if d.launch.is_none() && d.allocation.is_none() => {
             if let Some(origin) = &d.slot.existing {
@@ -307,6 +310,19 @@ fn reserve(
                 && eligible(db, &d, a, origin, wire)?
                 && live(&d.slot, origin)
                 && zerus_client_core::run::custody::InheritedLock::check_inheritance().is_ok() => {}
+        ("interrupt", Some(origin), Some(wire))
+            if origin.machine_id == machine
+                && d.slot.interrupt == Some(true)
+                && allocated(db, &d, origin)? =>
+        {
+            interrupt =
+                interrupt::Verified::check(db, &a.grant, origin, wire, |request, digest| {
+                    native::verified_worker(&d.slot, origin)?.current_turn(request, digest)
+                })?;
+            if interrupt.is_none() {
+                return refused();
+            }
+        }
         _ => return refused(),
     }
     if let Some(origin) = &d.slot.existing {
@@ -366,7 +382,8 @@ fn reserve(
         ).map_err(|_|"store")?;
         return Ok(Decision::Reply(reply));
     }
-    if let Some(origin) = &a.origin {
+    if op == "send" {
+        let origin = a.origin.as_ref().ok_or("input")?;
         let wire = a.wire.as_deref().ok_or("input")?;
         if origin.conversation_id.is_empty() {
             first::reserve_first(db, &a.grant, &a.request, wire)?;
@@ -384,7 +401,7 @@ fn reserve(
         ) STRICT;").map_err(|_| "store")?;
         db.execute("INSERT INTO delivery_pins VALUES(?,?)", params![a.request,hash(wire)])
             .map_err(|_|"store")?;
-    } else if db.execute("UPDATE destinations SET launch=? WHERE root=? AND target=? AND slot=? AND launch IS NULL",
+    } else if op == "start" && db.execute("UPDATE destinations SET launch=? WHERE root=? AND target=? AND slot=? AND launch IS NULL",
             params![a.request,d.root,a.target,a.slot]).map_err(|_| "store")? != 1 {
         return Err("conflict");
     }
@@ -402,6 +419,10 @@ fn reserve(
         ],
     )
     .map_err(|_| "store")?;
+    if let Some(effect) = interrupt {
+        effect.reserve(db, &a.request)?;
+        return Ok(Decision::Interrupt(Box::new(d.slot), Box::new(effect)));
+    }
     Ok(Decision::Admit(Box::new(d)))
 }
 
@@ -469,6 +490,9 @@ pub(in super::super) fn dispatch(
         }
         return Ok(reply);
     }
+    if op == "interrupt" && !decode::<Value>(bytes)?["origin"].is_object() {
+        return Err("input");
+    }
     let a: Action = decode(bytes)?;
     // Preserve the original fingerprint of pre-existing requests exactly.
     let fields = (op, &a.target, a.slot, &a.origin, &a.wire);
@@ -493,6 +517,8 @@ pub(in super::super) fn dispatch(
         native::check_worker,
         &mut gate,
     )?;
+    // Only the native sender inherits custody. Never infer that a tmux
+    // interruption has ended just because its owner process has exited.
     let sender = if op == "send" && matches!(&decision, Decision::Admit(_)) {
         Some(Sender::acquire(&tx, state, &a.request)?)
     } else {
@@ -500,11 +526,10 @@ pub(in super::super) fn dispatch(
     };
     tx.commit().map_err(|_| "unknown")?;
     drop(gate);
-    let d = match decision {
+    let outcome = match decision {
         Decision::Reply(reply) => return Ok(reply),
-        Decision::Admit(d) => d,
-    };
-    let outcome = match (&a.origin, &a.wire) {
+        Decision::Interrupt(slot, effect) => effect.dispatch(db, machine, &a, &slot),
+        Decision::Admit(d) => match (&a.origin, &a.wire) {
         (None, None) if d.slot.existing.is_none() => native::start(machine, &d.slot, &a.request, d.directory).map(|(name,session_id,run_id)| {
             json!({
                 "status":"started","owner":machine,"request":a.request,"name":name,"session_id":session_id,"run_id":run_id
@@ -512,6 +537,7 @@ pub(in super::super) fn dispatch(
         }),
         (Some(origin), Some(wire)) => native::send(machine, origin, wire, &a.request,sender.as_ref().ok_or("unknown")?),
         _ => Err("unknown"),
+        },
     };
     if let Ok(reply) = outcome {
         if settle(db, &a, &signature, &reply).is_ok() {
@@ -589,7 +615,7 @@ pub(super) fn recover_closed(
         .prepare(
             "SELECT a.grant_id,a.request,a.input FROM admissions a
               JOIN scopes s USING(grant_id)
-             WHERE a.root=? AND a.outcome IS NULL AND a.operation='send'
+             WHERE a.root=? AND a.outcome IS NULL AND a.operation IN ('send','interrupt')
                AND s.owner=? AND (s.revoked=1 OR s.expires<=?)
              LIMIT ?",
         )
@@ -621,6 +647,7 @@ fn reconcile(
     request: &str,
     input: &str,
 ) {
+    interrupt::reconcile(db, machine, grant, request, input);
     let Ok((binding, digest, confirmed)) = db.query_row(
         "SELECT r.binding,p.digest,r.value IS NOT NULL FROM admissions a
             JOIN requests r USING(grant_id, request) JOIN delivery_pins p USING(request)

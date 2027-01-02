@@ -23,8 +23,8 @@ It has no SSH, CLI, account, operator database or session transcript access.
 This is a trusted-code trial. The trial does not limit all resource use,
 protect against a malicious operator, or confine the native agents.
 
-The operator issues requests. Each executing computer admits its own starts
-and sends through `session.owner/1`. Its local approval, receipts and
+The operator issues requests. Each executing computer admits its own starts,
+sends and optional interrupts through `session.owner/1`. Its local approval, receipts and
 [result inbox](provider-results.md) survive a disconnected operator.
 The examples below use the source API in this checkout. A desktop
 `provider.view/1` file has no session access.
@@ -52,6 +52,7 @@ installation can independently choose that same ID.
 | `{"op":"targets"}` | Returns `targets` in the exact approved order. |
 | `{"op":"start","id":"a","target":"..."}` | Reserves the next unused slot of that target. A confirmed launch or attachment returns an opaque `session` handle. |
 | `{"op":"send","id":"b","session":"...","text":"..."}` | One pending message per handle, 1–256 UTF-8 bytes by default. Slash and shell commands and terminal controls are refused. |
+| `{"op":"interrupt","id":"c","session":"...","expected":"b"}` | With [explicit permission](#interrupt-a-submitted-job), request one Escape for the still active Codex turn attributed to send `b`. |
 | `{"op":"receipt","request":{...}}` | Pass the exact original object. A confirmed send can later include `result`, an unsigned 32-bit integer including zero. |
 | `{"op":"events","after":0}` | With `session.events` version 1, read up to 16 redacted events after the saved cursor. |
 | `{"op":"snapshot"}` | With the same option, read the current handles, outstanding sends, observation status and cursor together. |
@@ -130,7 +131,7 @@ from the installation. Older operators can refuse the calls.
 
 A page has `gap:false`, `events` and `cursor`. Each item carries `seq`,
 `kind`, `session` and `id`. The latter two are an opaque handle and
-your own effect ID. A refused start has no handle. Local `start`, `send`,
+your own effect ID. A refused start has no handle. Local `start`, `send`, `interrupt`,
 `result` and `refused` entries commit with the corresponding receipt.
 Native observations carry a null ID. They can arrive after a result and
 describe the session as a whole. A `turn_started`, `turn_ended`,
@@ -191,6 +192,52 @@ looks up the wire digest itself.
 This read spends no operation, leaves the result pending and sends no
 input. The observation can become stale immediately. It grants no right
 to interrupt the session. Keep the token and owner request private.
+
+### Interrupt a submitted job
+
+Declare `"interrupt":"1"` in the session header and
+`API["session.interrupt"] = 1` in the provider. The desktop asks for
+this permission when enabling or extending access. It applies to Codex
+slots only. A source operator must also approve `interrupt: True` on
+each eligible slot. Omit the field for all other slots. Existing
+installations keep their original permissions through upgrades, rollback
+and renewal. Changing this choice requires a new installation.
+
+Keep the exact request in your state. Give it its own effect ID. Use the
+same handle and the **send ID** of your pending job, never a turn time,
+event cursor or native session name.
+
+```python
+stop = {"op": "interrupt", "id": "stop-17", "session": handle, "expected": "job-17"}
+status = call(stop)
+# In a later step, look up the saved request.
+outcome = call({"op": "receipt", "request": stop})
+```
+
+The operator counts a reservation as one operation and admits at most
+one attempt per send. It requires the same program and generation,
+confirmed submission and an outstanding result. The owner checks the
+[current turn](#current-turn-of-a-submitted-message) again, including
+the native turn ID. A provisional first message, another turn, a queued
+follow-up, an unsent draft, an open question, recovery or compaction
+prevents delivery. The provider cannot choose keys or address a terminal.
+
+A `confirmed` receipt or `interrupt` event means the terminal accepted
+the command. The session stays open and the original send still awaits
+its own result. Codex receives Escape through the terminal. Input arriving
+between the final check and Escape can change which turn receives it.
+Do not treat submission or later idleness as cancellation or completion.
+On `unknown`, look up only the original receipt. Without affirmative
+delivery evidence, the attempt stays unknown even after expiry or
+revocation and can block return of a borrowed session or project.
+
+Only a trusted operator calls `hgs extension provider interrupt --json`.
+Require `sessionAuthority.turn == 1` and `sessionAuthority.interrupt == 1`.
+Use the same owner fields as `send` with the interrupt's own UUID and
+input digest. Its `wire` is a JSON string containing exactly `send` (original
+send UUID), `input_sha256` (original send digest) and `turn` (owner proof).
+Match the complete `{status:"submitted",owner,request,send,turn}` reply.
+Use `action` for recovery. A missing reply never permits a second Escape.
 
 ### Optional session activity
 
@@ -281,7 +328,7 @@ the extension.
 
 For a pinned model the operator requires
 `sessionAuthority.observedModel: true` from the owner before enrollment.
-Each start or send repeats the pin in `expected_model`. An older owner
+Each start, send or interrupt repeats the pin in `expected_model`. An older owner
 cannot execute this request after a downgrade. Keep the owner current
 on each selected computer. Slots without a model keep the original wire
 format. Renewing a grant cannot change the approved model.
@@ -389,7 +436,7 @@ No further approval is needed per operation within that scope. Agent sign-in,
 startup trust, hook and tool permissions keep their own policies.
 
 The operator enforces the total across all destinations. Each owner also
-enforces that ceiling independently and counts starts and sends together
+enforces that ceiling independently and counts starts, sends and interrupts together
 over a rolling hour. Optional `per_hour` defaults to the original limit.
 Every admitted start consumes one slot, including an uncertain start.
 There is one outstanding result per worker. The operator cannot move a

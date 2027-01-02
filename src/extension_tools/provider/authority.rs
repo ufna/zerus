@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS admissions(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS by_interval ON admissions(root,admitted);
 CREATE INDEX IF NOT EXISTS unsettled_by_root ON admissions(root) WHERE outcome IS NULL;
+CREATE TABLE IF NOT EXISTS interrupt_pins(
+ request TEXT PRIMARY KEY REFERENCES admissions(request), send TEXT UNIQUE NOT NULL REFERENCES admissions(request),
+ marker TEXT NOT NULL
+) STRICT;
 CREATE TABLE IF NOT EXISTS session_claims(
  launch TEXT PRIMARY KEY, root TEXT NOT NULL REFERENCES delegations(grant_id),
  session_id TEXT, run_id TEXT
@@ -93,6 +97,13 @@ pub(super) struct Slot {
         deserialize_with = "attachment::present"
     )]
     existing: Option<Origin>,
+    // Absence preserves every older slot and approval hash byte for byte.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    interrupt: Option<bool>,
 }
 
 // Omission keeps the byte representation of earlier approvals. In particular,
@@ -147,6 +158,7 @@ impl Slot {
         let path = Path::new(&self.folder);
         if !valid_target(&self.target)
             || self.slot >= 8
+            || self.interrupt.is_some_and(|allow| !allow || self.agent != "codex")
             || !matches!(
                 (self.agent.as_str(), self.existing.is_some()),
                 ("codex" | "claude", _) | ("kimi", true)
@@ -243,6 +255,16 @@ pub(super) fn authorize(
     bytes: &[u8],
 ) -> Result<Value> {
     let a: Approval = decode(bytes)?;
+    if a.slots.iter().any(|slot| slot.interrupt.is_some()) {
+        // An older positional slot can never opt into a new authority.
+        let wire: Value = decode(bytes)?;
+        if !wire["slots"]
+            .as_array()
+            .is_some_and(|slots| slots.iter().all(Value::is_object))
+        {
+            return Err("input");
+        }
+    }
     // Missing tables on first use and missing proofs both fall through to
     // normal admission. Only a committed receipt can clear a prior claim.
     let _ = attachment::recover(db, state, machine, &a);

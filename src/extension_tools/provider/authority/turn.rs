@@ -36,68 +36,87 @@ pub(super) fn read(
         if slot.agent != "codex" || origin.conversation_id.is_empty() {
             return unproven();
         }
-        let Some(wire) = q.pending(db)? else {
+        let Some(wire) = pending(db, &q.worker.grant, origin, &q.request, &q.input_sha256)? else {
             return unproven();
         };
         let Some(marker) = inspect(slot, origin, &q.request, &wire) else {
             return unproven();
         };
         // A result or abandon can arrive while we read native evidence.
-        if q.pending(db)?.as_ref() != Some(&wire) {
+        if pending(db, &q.worker.grant, origin, &q.request, &q.input_sha256)?.as_ref()
+            != Some(&wire)
+        {
             return unproven();
         }
-        let pin = hash(
-            &json!([
-                "session.turn/1",
-                q.worker.grant,
-                q.request,
-                q.input_sha256,
-                origin.fingerprint,
-                wire,
-                marker
-            ])
-            .to_string(),
+        let pin = proof(
+            &q.worker.grant,
+            origin,
+            &q.request,
+            &q.input_sha256,
+            &wire,
+            &marker,
         );
         Ok(json!({"status":"current", "request":q.request, "turn":pin}))
     })
 }
 
-impl Query {
-    // A standalone result ticket, even for this worker, proves no send.
-    fn pending(&self, db: &Connection) -> Result<Option<String>> {
-        if !actions::has_delivery_pins(db)? {
-            return Ok(None);
-        }
-        let row: Option<(String, String, String)> = db
-            .query_row(
-                "SELECT r.binding,p.digest,a.outcome FROM admissions a
+pub(super) fn proof(
+    grant: &str,
+    origin: &Origin,
+    request: &str,
+    input: &str,
+    wire: &str,
+    marker: &str,
+) -> String {
+    hash(
+        &json!([
+            "session.turn/1",
+            grant,
+            request,
+            input,
+            origin.fingerprint,
+            wire,
+            marker
+        ])
+        .to_string(),
+    )
+}
+
+// A standalone result ticket, even for this worker, proves no send.
+pub(super) fn pending(
+    db: &Connection,
+    grant: &str,
+    worker: &Origin,
+    request: &str,
+    input: &str,
+) -> Result<Option<String>> {
+    if !actions::has_delivery_pins(db)? {
+        return Ok(None);
+    }
+    let row: Option<(String, String, String)> = db
+        .query_row(
+            "SELECT r.binding,p.digest,a.outcome FROM admissions a
              JOIN requests r USING(grant_id,request) JOIN delivery_pins p USING(request)
              WHERE a.request=? AND a.grant_id=? AND a.input=? AND r.digest=a.input
                AND a.operation='send' AND a.admitted IS NOT NULL AND a.outcome IS NOT NULL
                AND r.launch=? AND r.value IS NULL AND r.late IS NULL AND r.abandoned=0",
-                params![
-                    self.request,
-                    self.worker.grant,
-                    self.input_sha256,
-                    self.worker.origin.launch_id
-                ],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .map_err(|_| "store")?;
-        let Some((binding, wire, outcome)) = row else {
-            return Ok(None);
-        };
-        let (origin, _) = decode_binding(&binding, false)?;
-        // The owner always writes a compact JSON value. A second key can
-        // disappear during decoding, so require a lossless round trip.
-        let Ok(saved) = decode::<Value>(outcome.as_bytes()) else {
-            return Ok(None);
-        };
-        Ok((origin == self.worker.origin
-            && digest(&wire)
-            && serde_json::to_string(&saved).map_err(|_| "store")? == outcome
-            && saved == actions::submitted_evidence(&origin, &self.request, &wire))
-        .then_some(wire))
-    }
+            params![request, grant, input, worker.launch_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|_| "store")?;
+    let Some((binding, wire, outcome)) = row else {
+        return Ok(None);
+    };
+    let (origin, _) = decode_binding(&binding, false)?;
+    // The owner always writes a compact JSON value. A second key can
+    // disappear during decoding, so require a lossless round trip.
+    let Ok(saved) = decode::<Value>(outcome.as_bytes()) else {
+        return Ok(None);
+    };
+    Ok((origin == *worker
+        && digest(&wire)
+        && serde_json::to_string(&saved).map_err(|_| "store")? == outcome
+        && saved == actions::submitted_evidence(&origin, request, &wire))
+    .then_some(wire))
 }

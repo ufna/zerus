@@ -261,6 +261,12 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
 
             def call(request):
                 snapshot = False
+                if frame.get("contract") == "session/1" and isinstance(request, dict):
+                    effect = request.get("request") if request.get("op") == "receipt" else request
+                    if isinstance(effect, dict) and effect.get("op") == "interrupt":
+                        feature = getattr(fixture, "API", {}).get("session.interrupt")
+                        if type(feature) is not int or feature != 1:
+                            return {"status": "refused", "reason": "permission"}
                 if (frame.get("contract") == "session/1" and isinstance(request, dict)
                         and request.get("op") in ("events", "snapshot")):
                     feature = getattr(fixture, "API", {}).get("session.events")

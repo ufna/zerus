@@ -77,7 +77,16 @@ fn tmux(args: &[String], check: bool) -> Result<Output> {
             "Unowned tmux call refused in original Effort keeper".into(),
         );
     }
-    checked(Command::new("tmux").args(args).output(), check)
+    let mut command = Command::new("tmux");
+    // A client without a UTF-8 locale replaces the field separators with
+    // underscores, which can also be part of a real session name. Preserve
+    // tabs for metadata reads, including those from a background operator.
+    if matches!(args, [verb, p, t, _, format] if verb == "display-message"
+        && p == "-p" && t == "-t" && format.contains('\t'))
+    {
+        command.arg("-u");
+    }
+    checked(command.args(args).output(), check)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

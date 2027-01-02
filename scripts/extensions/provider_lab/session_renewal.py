@@ -11,10 +11,10 @@ import uuid
 
 if __package__:
     from .desktop import Failure, _check
-    from .session_host import _bytes, _id
+    from .session_host import _bytes, _id, _interrupt_capable
 else:
     from desktop import Failure, _check
-    from session_host import _bytes, _id
+    from session_host import _bytes, _id, _interrupt_capable
 
 
 _TABLE = """CREATE TABLE IF NOT EXISTS renewals(
@@ -86,6 +86,8 @@ def _begin(host, owners, previous, expires, window):
             _check(type(api.get("documentBytes")) is int and api["documentBytes"] == documents,
                    "settings_unsupported")
         body = _proposal(owner, previous, expires, requests)
+        if any("interrupt" in slot for slot in body["approval"]["slots"]):
+            _check(_interrupt_capable(api), "settings_unsupported")
         if any("server" in slot for slot in body["approval"]["slots"]):
             _check(api.get("modelServer") is True and api.get("observedModel") is True, "settings_unsupported")
         _check(len(_bytes(body)) <= 262144, "stale")

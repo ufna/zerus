@@ -3,7 +3,7 @@ use crate::platform::ExitInfo;
 use std::time::{Duration, Instant};
 
 mod archive_source;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) mod native;
 
 fn required_env(name: &str) -> Result<String> {

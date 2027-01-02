@@ -82,6 +82,11 @@ DEFAULT_OPERATIONS = 128
 MAX_OPERATIONS = 10000
 SESSION_ENVELOPES = ("session.owner/1", "session.owner/1+result-text/1",
                      "session.owner/1+document/1", "session.owner/1+result-text/1+document/1")
+SESSION_ENVELOPES += tuple(name + "+interrupt/1" for name in SESSION_ENVELOPES)
+
+
+def _interrupt_capable(api):
+    return all(type(api.get(key)) is int and api[key] == 1 for key in ("turn", "interrupt"))
 
 
 def operation_limit(record):
@@ -97,6 +102,8 @@ def _session_limits(record):
     record = record.copy()
     if "documentBytes" in record:
         desktop._check(record.pop("documentBytes") == str(channel.DOCUMENT_BYTES))
+    if "interrupt" in record:
+        desktop._check(record.pop("interrupt") == "1")
     if "operationLimit" in record:
         operation_limit(record)
         del record["operationLimit"]
@@ -270,7 +277,8 @@ def _scope(review):
         for slot in entry["slots"]:
             pin = slot.get("expected_directory")
             _check(set(slot) <= {"agent", "folder", "model", "effort", "account",
-                                 "expected_directory", "existing", "server"}
+                                 "expected_directory", "existing", "server", "interrupt"}
+                   and ("interrupt" not in slot or slot["agent"] == "codex" and slot["interrupt"] is True)
                    and ("expected_directory" not in slot or
                         type(pin) is list and len(pin) == 2 and
                         all(type(n) is int and 0 <= n < 2**64 for n in pin))
@@ -450,14 +458,15 @@ class _OwnerCLI:
             if alias:
                 # Direct SSH skips ordinary @alias forwarding. Require the
                 # same local caller proof before reaching the remote owner.
-                if (args[2] in ("--describe", "authorize", "renew", "start", "send", "origin", "events", "turn")
+                if (args[2] in ("--describe", "authorize", "renew", "start", "send", "interrupt",
+                                "origin", "events", "turn")
                         or args[2] == "expect" and data and "document" in json.loads(data)):
                     try:
                         proof = self._run([self.cli, "extension", "provider", "caller", "--json"], None)
                         if self._response(proof) != {"status": "verified"}:
                             raise RuntimeError("unverified local caller")
                     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
-                        if args[2] in ("start", "send"):
+                        if args[2] in protocol.EFFECTS:
                             return {"status": "refused"}  # No SSH process was started.
                         raise
                 # The provider endpoint is local. The registered SSH host
@@ -485,7 +494,7 @@ class Host(_OwnerCLI):
             return 256, 0
         try:
             record = desktop._header(program.partition(b"\n")[0].decode())
-            if {"resultTextBytes", "documentBytes", "maxTextBytes", "operationLimit"} & record.keys():
+            if {"resultTextBytes", "documentBytes", "maxTextBytes", "operationLimit", "interrupt"} & record.keys():
                 return _session_limits(record)
             return 256, 0
         except (desktop.Failure, UnicodeError) as error:
@@ -501,7 +510,14 @@ class Host(_OwnerCLI):
 
     @classmethod
     def session_envelope(cls, program):
-        return SESSION_ENVELOPES[bool(cls.message_limits(program)[1]) + 2 * bool(cls.document_bytes(program))]
+        envelope = SESSION_ENVELOPES[bool(cls.message_limits(program)[1]) + 2 * bool(cls.document_bytes(program))]
+        # Older pumps cannot settle interrupt reservations.
+        return envelope + "+interrupt/1" if cls.interrupt_enabled(program) else envelope
+
+    @staticmethod
+    def interrupt_enabled(program):
+        return (program.startswith(desktop.HEADER.encode())
+                and desktop._header(program.partition(b"\n")[0].decode()).get("interrupt") == "1")
 
     @classmethod
     def text_bytes(cls, program):
@@ -519,6 +535,8 @@ class Host(_OwnerCLI):
         # A previous operator would otherwise register queued sends with
         # numeric tickets, permanently changing the intended reply format.
         envelope = cls.session_envelope(code)
+        if any("interrupt" in slot for entry in targets.values() for slot in entry["slots"]):
+            _check(cls.interrupt_enabled(code), "interrupt requires a matching session header")
         generation = _uuid()
         approvals = [(m, alias, _approval(review, targets, generation, m)) for m, alias in owners.items()]
         root.mkdir(mode=0o700)
@@ -603,7 +621,7 @@ class Host(_OwnerCLI):
         return self._query(machine, owner[0], args, data, plain=plain)
 
     def _provider(self, machine, op, data):
-        if op in ("start", "send"):
+        if op in protocol.EFFECTS:
             # The original admitted action gets the full CLI timeout.
             self._read_deadline = None
         return self._call(machine, ["extension", "provider", op, "--json"], _bytes(data))
@@ -658,6 +676,9 @@ class Host(_OwnerCLI):
                        and all(type(agent) is str for agent in agents) and attached.issubset(agents),
                        "unsupported existing session")
             program, = self.db.execute("SELECT program FROM installation").fetchone()
+            if any("interrupt" in slot for slot in data["slots"]):
+                if not self.interrupt_enabled(program) or not _interrupt_capable(api):
+                    raise UnsupportedSettings("unsupported session interrupt")
             if self.document_bytes(program):
                 if type(api.get("documentBytes")) is not int or api["documentBytes"] != channel.DOCUMENT_BYTES:
                     raise UnsupportedSettings("unsupported session documents")
@@ -784,13 +805,19 @@ class Host(_OwnerCLI):
         if not (isinstance(api, dict) and api.get("api") == "session.owner/1"
                 and type(api.get("turn")) is int and api["turn"] == 1):
             return None
-        answer = self._provider(machine, "turn", query)
-        proof = answer.get("turn") if isinstance(answer, dict) else None
-        if not (isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof)
-                and answer == dict(status="current", request=request, turn=proof)):
+        proof = self._turn_proof(machine, query)
+        if proof is None:
             return None
         with self._lock():
             return proof if self._reviewed_send(effect_id, request, digest, generation) == row else None
+
+    def _turn_proof(self, machine, query):
+        answer = self._provider(machine, "turn", query)
+        proof = answer.get("turn") if isinstance(answer, dict) else None
+        if not (isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof)
+                and answer == dict(status="current", request=query["request"], turn=proof)):
+            return None
+        return proof
 
     def abandon_result(self, effect_id, request, digest, generation):
         """Trusted source operator only. Retire one submitted send's result inbox."""
@@ -1011,7 +1038,7 @@ class Host(_OwnerCLI):
                     if session_update.pending(self):
                         return protocol.refused("updating")
                     return session_events.read(self, q)
-            if q["op"] not in ("start", "send", "receipt"):
+            if q["op"] not in ("start", "send", "interrupt", "receipt"):
                 return protocol.refused("permission")
             effect = q.get("request", q)
             with self.db:
@@ -1071,6 +1098,27 @@ class Host(_OwnerCLI):
                 return self._reserve(effect)
         return dispatch
 
+    def _interrupt_send(self, effect):
+        # A receipt, snapshot or handle alone grants no control. Only the
+        # operator's exact, still pending send can identify a native turn.
+        send = self.db.execute("""SELECT * FROM effects WHERE id=? AND handle=?
+            AND generation=? AND program_digest=(SELECT digest FROM installation)
+            AND op='send' AND state='confirmed' AND delivery='submitted' AND result IS NULL""",
+                               (effect["expected"], effect["session"], self.generation)).fetchone()
+        if (not send or not _id(send["request"]) or not send["origin"] or not send["wire"]
+                or _hash(send["wire"]) != send["wire_digest"]):
+            return None
+        try:
+            body = json.loads(send["body"], object_pairs_hook=channel._unique)
+            origin = json.loads(send["origin"], object_pairs_hook=channel._unique)
+        except (ValueError, TypeError, RecursionError, channel.ProtocolError):
+            return None
+        if (not isinstance(body, dict) or body.get("id") != send["id"]
+                or body.get("op") != "send" or body.get("session") != send["handle"]
+                or not _native_origin(origin, "codex") or origin["machine_id"] != self.targets[send["target"]]["machine"]):
+            return None
+        return send
+
     def _reserve(self, effect):
         if effect["op"] == "start":
             target = effect["target"]
@@ -1081,6 +1129,20 @@ class Host(_OwnerCLI):
             if slot >= len(self.targets[target]["slots"]):
                 return protocol.refused("limit")
             handle = protocol.opaque()
+        elif effect["op"] == "interrupt":
+            program, digest = self.db.execute("SELECT program,digest FROM installation").fetchone()
+            if _hash(program) != digest or not self.interrupt_enabled(program):
+                return protocol.refused("permission")
+            send = self._interrupt_send(effect)
+            if not send:
+                return protocol.refused("stale")
+            handle, target, slot = send["handle"], send["target"], send["slot"]
+            spec = self.targets[target]["slots"][slot]
+            if spec["agent"] != "codex" or spec.get("interrupt") is not True:
+                return protocol.refused("permission")
+            if self._has("session_interrupts") and self.db.execute(
+                    "SELECT 1 FROM session_interrupts WHERE send=?", (send["id"],)).fetchone():
+                return protocol.refused("stale")
         else:
             handle = effect["session"]
             text = effect["text"]
@@ -1093,6 +1155,9 @@ class Host(_OwnerCLI):
                 return protocol.refused("session")
             if self.db.execute("SELECT 1 FROM effects WHERE handle=? AND op='send' AND result IS NULL AND state!='refused'",
                                (handle,)).fetchone():
+                return protocol.refused("busy")
+            if self.db.execute("""SELECT 1 FROM effects WHERE handle=? AND op='interrupt'
+                                  AND state IN ('reserved','unknown')""", (handle,)).fetchone():
                 return protocol.refused("busy")
             slot, target = launched["slot"], launched["target"]
         if not self.db.execute("UPDATE installation SET budget=budget-1 WHERE budget>0").rowcount:
@@ -1107,6 +1172,13 @@ class Host(_OwnerCLI):
                 effect TEXT PRIMARY KEY, assignment TEXT, answer TEXT)""")
             self.db.execute("INSERT INTO session_documents(effect,assignment) VALUES(?,?)",
                             (effect["id"], effect.get("document")))
+        if effect["op"] == "interrupt":
+            # Keep one immutable attempt per submitted send, even after a
+            # refusal or a lost response. Persist only bounded identifiers.
+            self.db.execute("""CREATE TABLE IF NOT EXISTS session_interrupts(
+                send TEXT PRIMARY KEY, effect TEXT UNIQUE, request TEXT, digest TEXT)""")
+            self.db.execute("INSERT INTO session_interrupts VALUES(?,?,?,?)",
+                            (send["id"], effect["id"], send["request"], _hash(send["body"])))
         return {"status": "unknown"}
 
     def _document(self, effect, field, digest):
@@ -1424,6 +1496,78 @@ class Host(_OwnerCLI):
                 and all(receipt.get(k) == origin[k] for k in ("name", "run_id", "conversation_id"))):
             self._record(dict(row, state="unknown"), "confirmed", delivery="submitted")
 
+    def _interrupt_source(self, row):
+        try:
+            effect = json.loads(row["body"], object_pairs_hook=channel._unique)
+        except (ValueError, TypeError, RecursionError, channel.ProtocolError):
+            return None
+        if (row["generation"] != self.generation or not self._has("session_interrupts")
+                or not _session_request(effect) or effect.get("op") != "interrupt"
+                or effect["id"] != row["id"] or effect["session"] != row["handle"]):
+            return None
+        send = self._interrupt_send(effect)
+        if not send or any(send[k] != row[k] for k in ("target", "slot", "program_digest")):
+            return None
+        slot = self.targets[row["target"]]["slots"][row["slot"]]
+        if (slot.get("interrupt") is not True or slot["agent"] != "codex"
+                or "existing" in slot and slot["existing"] != json.loads(send["origin"])):
+            return None
+        if self.db.execute("""SELECT 1 FROM session_interrupts
+                              WHERE send=? AND effect=? AND request=? AND digest=?""",
+                           (send["id"], row["id"], send["request"], _hash(send["body"]))).fetchone():
+            return send
+
+    def _interrupt_proof(self, row, timeout):
+        # A concurrent receipt, abandonment or pump can win during this
+        # observation. Take the lease again before recording any admission.
+        with self._lock(seconds=1):
+            self._require()
+            if self.db.execute("SELECT * FROM effects WHERE seq=?", (row["seq"],)).fetchone() != row:
+                return None
+            send = self._interrupt_source(row)
+            if not send:
+                return None
+            machine = self.targets[send["target"]]["machine"]
+            query = dict(self._lookup(machine, send), owner=machine, origin=json.loads(send["origin"]),
+                         target=send["target"], slot=send["slot"])
+        self._read_deadline = None if timeout is None else time.monotonic() + timeout
+        try:
+            proof = self._turn_proof(machine, query)
+            return (send, proof) if proof else None
+        except (RuntimeError, OSError, subprocess.SubprocessError):
+            return None  # No effect attempted. Avoid a delayed request on reconnect.
+        finally:
+            self._read_deadline = None
+
+    def _interrupt(self, row, machine, observed):
+        if row["state"] == "reserved":
+            if not observed or self._interrupt_source(row) != observed[0]:
+                self._record(row, "refused", problem="unproven")
+                return
+            send, proof = observed
+            wire = _bytes(dict(send=send["request"], input_sha256=_hash(send["body"]), turn=proof))
+            fresh = dict(wire=wire, name=send["name"], origin=send["origin"])
+            self._record(row, "unknown", **fresh)
+            row = dict(row, state="unknown", wire_digest=_hash(wire), **fresh)
+            reply = self._provider(machine, "interrupt", dict(
+                self._action(machine, row), origin=json.loads(send["origin"]), wire=wire.decode()))
+            if reply == dict(status="busy", owner=machine, request=row["request"]):
+                self._record(row, "refused", problem="owner_busy")
+                return
+        else:
+            # The original turn can have ended since submission. Even if
+            # the owner sees no admission, never repeat the action.
+            reply = self._provider(machine, "action", self._lookup(machine, row))
+        if reply == {"status": "refused"}:
+            self._record(row, "refused")
+        elif row["wire"] and _hash(row["wire"]) == row["wire_digest"]:
+            wire = json.loads(row["wire"])
+            if reply == dict(status="submitted", owner=machine, request=row["request"],
+                             send=wire["send"], turn=wire["turn"]):
+                # Submission proves neither cancellation nor completion.
+                # Keep the original result inbox independent.
+                self._record(row, "confirmed", delivery="submitted")
+
     def _recover(self, row, machine, slot):
         # A lost refusal precedes native delivery. Recover it from the exact
         # owner record and retire the ticket without issuing another send.
@@ -1621,9 +1765,13 @@ class Host(_OwnerCLI):
         with self._lock(seconds=1):
             self._require()
             observing = self._has("observation")
+            # At most 64 slots. Each has one pending start or send plus
+            # at most one interrupt. Never hide later rows behind old sends.
             rows = self.db.execute("""SELECT * FROM effects WHERE op='start' AND state IN ('launched','reserved','unknown')
                                       UNION ALL SELECT * FROM effects WHERE op='send' AND result IS NULL
-                                      AND state!='refused' ORDER BY seq LIMIT 64""").fetchall()
+                                      AND state!='refused'
+                                      UNION ALL SELECT * FROM effects WHERE op='interrupt'
+                                      AND state IN ('reserved','unknown') ORDER BY seq LIMIT 128""").fetchall()
         if rows and read_budget is not None:
             share = read_budget / len(rows)
             read_timeout = share if read_timeout is None else min(read_timeout, share)
@@ -1631,6 +1779,9 @@ class Host(_OwnerCLI):
         # consumed the row while the lease was released.
         waiting = {}
         for row in rows:
+            observed = None
+            if row["op"] == "interrupt" and row["state"] == "reserved":
+                observed = self._interrupt_proof(row, read_timeout)
             with self._lock(seconds=1):
                 self._require()
                 current = self.db.execute("SELECT * FROM effects WHERE seq=?", (row["seq"],)).fetchone()
@@ -1642,7 +1793,9 @@ class Host(_OwnerCLI):
                     self._read_deadline = time.monotonic() + read_timeout
                 try:
                     self._require()
-                    if row["state"] == "reserved":
+                    if row["op"] == "interrupt":
+                        self._interrupt(row, machine, observed)
+                    elif row["state"] == "reserved":
                         if row["op"] == "start":
                             self._launch(row, machine, slot)
                         else:

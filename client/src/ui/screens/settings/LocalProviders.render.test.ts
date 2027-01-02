@@ -330,6 +330,39 @@ it.each([false, true])("discloses session documents on enable, renewal and the p
   expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("enable", draft), pin("renew", enabled)]);
 });
 
+it("discloses Codex interruption without letting the renderer grant it on enable or renewal", async () => {
+  const permissions = { interrupt: 1, operationLimit: 512, documentBytes: 65_536 } as const;
+  const draft = { ...ready, session: { ...ready.session, ...permissions } };
+  const enabled = { ...running, session: { ...running.session, ...permissions } };
+  const plain = { ...second, session: running.session };
+  ipc.registry.mockResolvedValueOnce(inventory(draft)).mockResolvedValue(inventory(enabled, plain));
+  mount(ExtensionsSection);
+  await settle();
+  expect(card(draft).querySelector(".extension-summary")?.textContent).toContain("can interrupt Codex turns it started");
+  expand(draft);
+  const text = card(draft).querySelector(".session-permissions")?.textContent;
+  expect(text).toContain("its message started the current Codex turn");
+  expect(text).toContain("New input just after the check");
+  expect(text).toContain("one operation");
+  expect(text).toContain("Escape at most once");
+  expect(text).toContain("512");
+  expect(text).toContain("64 KiB");
+  action(card(draft), "Enable…").click();
+  await settle();
+  action(card(enabled), "Extend access…").click();
+  await settle();
+  expand(enabled);
+  expect(card(enabled).querySelector(".session-permissions")?.textContent).toEqual(text);
+  action(card(enabled), "Open").click();
+  const view = mount(ProviderPage);
+  await settle();
+  expect(view.querySelector("header")?.textContent).toContain("Escape at most once");
+  action(view, plain.name).click();
+  await settle();
+  expect(view.querySelector("header")?.textContent).not.toContain("Escape at most once");
+  expect(requests().map(v => v.request)).toEqual([{ op: "list" }, pin("enable", draft), pin("renew", enabled)]);
+});
+
 it("keeps Disable and Remove available during a companion run and drops its late reply", async () => {
   let finish!: () => void;
   ipc.registry.mockResolvedValueOnce(inventory(running)).mockResolvedValueOnce(inventory(ended))
@@ -1668,6 +1701,21 @@ it("accepts only the session document limit and retires a changed approval", () 
   expect(providerInventory({ available: true, providers: [{ ...active, documentBytes: 65_536 }] })).toBeUndefined();
   const session = { ...docs.session, document: "private" };
   expect(providerInventory(inventory({ ...docs, session }))).toBeUndefined();
+});
+
+it("requires the exact interrupt version and retires a changed approval", () => {
+  const item = { ...running, session: { ...running.session, interrupt: 1 } } as const;
+  const previous = providerInventory(inventory(running))!;
+  const changed = providerInventory(inventory(item), previous)!;
+  expect(changed.providers[0]).toStrictEqual(item);
+  expect(sameInstallation(previous.providers[0], changed.providers[0])).toBe(false);
+  expect(providerInventory(inventory(item), changed)?.providers[0]).toBe(changed.providers[0]);
+  expect(providerInventory(inventory(running), changed)?.providers[0]).toStrictEqual(running);
+  for (const interrupt of [undefined, null, false, true, 0, 1.5, 2, "1", [1], {}]) {
+    const session = { ...running.session, interrupt };
+    expect(providerInventory({ available: true, providers: [{ ...running, session }] })).toBeUndefined();
+  }
+  expect(providerInventory({ available: true, providers: [{ ...active, interrupt: 1 }] })).toBeUndefined();
 });
 
 it("keeps all sixteen slots in approval order while bounding the number of owners", () => {

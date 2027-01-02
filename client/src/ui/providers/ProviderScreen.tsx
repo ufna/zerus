@@ -2,7 +2,8 @@ import { clearProviderFocus, focusedProvider, providerNotices } from "../../exte
 import { consoleKeys, consoleLabel, consolePage, consolePanel, type ConsolePage } from "../../extensions/providerConsole";
 import { For, Show, batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import {
-  activeProvider, initialProvider, localProviders, providerSelection, resultNoteNotice, sameInstallation, sessionDocumentNotice,
+  activeProvider, initialProvider, localProviders, providerSelection, resultNoteNotice, sameInstallation,
+  sessionDocumentNotice, sessionInterruptNotice,
 } from "../../extensions/providerWorkspace";
 import { tr } from "../../i18n";
 import { selected } from "../../store/ui";
@@ -82,6 +83,7 @@ function Providers(props: { session?: string }) {
               : tr("This provider can use its own files and what you enter here. It cannot read your conversations or use the network.")}</p>
           <Show when={activeProvider(provider())?.session?.resultTextBytes}>{bytes => <p>{resultNoteNotice(bytes())}</p>}</Show>
           <Show when={activeProvider(provider())?.session?.documentBytes}>{bytes => <p>{sessionDocumentNotice(bytes())}</p>}</Show>
+          <Show when={activeProvider(provider())?.session?.interrupt}><p>{sessionInterruptNotice()}</p></Show>
         </>}>{active => <ConsoleHeader active={active} tr={tr} />}</Show>
       </header>
       <Show when={count() > 0}>

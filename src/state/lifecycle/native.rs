@@ -1,5 +1,5 @@
-//! Narrow lifecycle admission for a live Linux Codex launch whose legacy
-//! start stamp drifted. A published capability never carries a process handle.
+//! Pin the original Codex launch and its terminal. The interrupt path also runs
+//! on macOS, where process state checks compare the full Darwin birth time.
 use super::super::backend;
 use super::super::{
     Result, codex_tasks, interrupt, native_launch::Witness, resume_input, string, supervisor,
@@ -8,14 +8,17 @@ use super::super::{
 use crate::platform::{self, PinnedProcess, ProcessState};
 use crate::state::process_index::{Birth, Process};
 use serde_json::Value;
+#[cfg(target_os = "linux")]
 use zerus_client_core::desktop::verified_send::Readiness;
 
 const CHANGED: &str = "The exact original session process or terminal changed; nothing was stopped";
 
 #[derive(Clone, Copy)]
 pub(in crate::state) enum Operation {
+    #[cfg(target_os = "linux")]
     Pause,
     Stop,
+    #[cfg(target_os = "linux")]
     Terminate,
 }
 
@@ -50,17 +53,20 @@ fn available(record: &Value, operation: Operation, pause_owner: Option<&Value>) 
         return false;
     }
     match operation {
+        #[cfg(target_os = "linux")]
         Operation::Pause => super::safe_to_pause(record) && super::pause_recipe(record).is_ok(),
         Operation::Stop => {
             interrupt::eligible(record)
                 && record["turn_started"].as_f64().is_some_and(|at| at > 0.0)
         }
+        #[cfg(target_os = "linux")]
         Operation::Terminate => true,
     }
 }
 
 /// Called only after this canonical row has passed the exact launch witness.
 /// This publishes action eligibility without reserving or dispatching anything.
+#[cfg(target_os = "linux")]
 pub(in crate::state) fn add_capabilities(record: &Value, readiness: &mut Readiness) {
     readiness.pause = available(record, Operation::Pause, None);
     readiness.stop = available(record, Operation::Stop, None);
@@ -71,6 +77,7 @@ pub(in crate::state) fn observe(record: &Value, operation: Operation) -> Option<
     Witness::read_checked(record, |current| available(current, operation, None))
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))] // Only Interrupt has a caller on macOS.
 enum TerminalEffect {
     Interrupt,
     Terminate,
@@ -86,7 +93,12 @@ pub(in crate::state) struct Original {
 
 pub(in crate::state) fn birth(process: &Process) -> Result<String> {
     match process.birth {
+        #[cfg(target_os = "linux")]
         Birth::Linux(ticks) => Ok(ticks.to_string()),
+        #[cfg(target_os = "macos")]
+        Birth::Mac { seconds, micros } if seconds > 0 && micros < 1_000_000 => {
+            Ok(format!("{seconds}:{micros}"))
+        }
         _ => Err(CHANGED.into()),
     }
 }
@@ -156,6 +168,7 @@ impl Original {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::state) fn child_birth(&self) -> Result<String> {
         birth(self.witness.originals().0)
     }
@@ -168,10 +181,12 @@ impl Original {
         self.terminal_effect(record, TerminalEffect::Interrupt)
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::state) fn kill_terminal(&self, record: &Value) -> Result<()> {
         self.terminal_effect(record, TerminalEffect::Terminate)
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::state) fn close_dead_pane(&self, record: &Value) -> Result<()> {
         self.terminal_effect(record, TerminalEffect::CloseDeadPane)
     }
@@ -249,10 +264,12 @@ impl Original {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::state) fn request_exit(&self) -> Result<()> {
         self.child.terminate()
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::state) fn child_exited(&self) -> Result<bool> {
         self.child.exit_observed().map_err(|e| e.to_string())
     }

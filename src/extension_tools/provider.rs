@@ -45,11 +45,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending ON requests(grant_id,launch) WHERE val
 const HELP: &str = "hgs extension provider --describe
 hgs extension provider origin NAME --json
 hgs extension provider grant|expect|assignment|result|receipt|abandon|revoke --json
-hgs extension provider authorize|renew|start|first|send|action|events|turn|close --json
+hgs extension provider authorize|renew|start|first|send|interrupt|action|events|turn|close --json
 hgs extension provider access|suspend|unblock --json
 hgs extension provider caller --json
 Read one JSON object from standard input except for origin and caller. Linux and macOS.
 Result grants cannot control sessions. Only authorize enrolls reviewed launch slots.
+Interrupt requires a separately approved Codex slot and a current turn proof.
 Renew extends a live approval's deadline with its original slots and remaining budget.
 Set the optional check flag to true to verify renewal eligibility without changing the approval.
 Use access with {} to list local approvals, then suspend with owner and grant.
@@ -608,7 +609,7 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
         return authority::events(state, machine, bytes);
     }
     let mut db = open(state, matches!(op, "grant" | "authorize" | "close"))?;
-    if matches!(op, "start" | "send" | "action") {
+    if matches!(op, "start" | "send" | "interrupt" | "action") {
         return authority::dispatch(&mut db, state, machine, op, bytes);
     }
     if op == "authorize" {
@@ -746,7 +747,7 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Ok(
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
             "sessionAuthority":{"api":"session.owner/1","maxTargets":MAX_TARGETS,"authorizeBytes":262144,"sendBytes":16384,
-              "grant":"authorize","renew":true,"events":1,"turn":1,"operations":["renew","start","first","send","action","events","turn","close"],"management":["access","suspend","unblock"],
+              "grant":"authorize","renew":true,"events":1,"turn":1,"interrupt":1,"operations":["renew","start","first","send","interrupt","action","events","turn","close"],"management":["access","suspend","unblock"],
               "firstMessage":true,"first":["name","session_id"],"existingSession":true,
               "existingAgents":["codex","claude","kimi"],
               "observedModel":true,"observedEffort":true,"modelServer":true,"resultTextBytes":RESULT_TEXT_BYTES,
@@ -781,7 +782,7 @@ fn command(args: &[OsString]) -> Result<Value> {
     if flag == "--json"
         && matches!(
             op,
-            "caller" | "authorize" | "renew" | "start" | "send" | "events" | "turn"
+            "caller" | "authorize" | "renew" | "start" | "send" | "interrupt" | "events" | "turn"
         )
     {
         crate::cli::check_send_caller(false).map_err(|_| "caller")?;
@@ -804,6 +805,7 @@ fn command(args: &[OsString]) -> Result<Value> {
                 | "first"
                 | "start"
                 | "send"
+                | "interrupt"
                 | "action"
                 | "events"
                 | "turn"

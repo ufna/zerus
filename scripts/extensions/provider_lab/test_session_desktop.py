@@ -956,6 +956,43 @@ class Installed(unittest.TestCase):
         self.assertFalse(self.calls)
         self.assertEqual(self.request("display", request=dict(op="list")), {"providers": []})
 
+    def test_interrupt_needs_the_native_review_and_only_reaches_codex(self):
+        source = SOURCE.replace('"targets":"16"', '"targets":"2","interrupt":"1"', 1)
+        for token in ('0', '1', 'true', 'null', '"0"', '"01"', '"1","interrupt":"1"'):
+            with self.subTest(token=token), self.assertRaises(manager.Failure):
+                self.request("add", source=source.replace('"interrupt":"1"', '"interrupt":' + token))
+        ready, = self.request("add", source=source)["providers"]
+        self.assertEqual(ready["session"]["interrupt"], 1)
+        for grant in ({}, {"interrupt": 1}, {"interrupt": True}, {"interrupt": "01"}):
+            with self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.configure(ready, [self.local, self.peer], **grant)
+        with self.assertRaises(manager.Failure):
+            self.configure(ready, [dict(self.local, interrupt=True), self.peer], interrupt="1")
+        self.assertEqual(self.calls, [])
+        def modern(host, argv, stdin):
+            raw = self.cli(host, argv, stdin)
+            if argv[-1].endswith("--describe"):
+                data = json.loads(raw)
+                data["sessionAuthority"].update(turn=1, interrupt=1)
+                return manager._bytes(data)
+            return raw
+        with patch.object(manager.Host, "_run", modern):
+            active = self.configure(ready, [self.local, self.peer], interrupt="1")
+        self.assertTrue(active["enabled"])
+        self.assertEqual(self.request("list"), {"providers": [active]})
+        self.assertEqual(len(self.grants), 2)
+        for (_, route), approval in self.grants.items():
+            spec, = approval["slots"]
+            if route:
+                self.assertIs(spec["interrupt"], True)
+            else:
+                self.assertNotIn("interrupt", spec)
+        previous = active["session"]["expires"]
+        with self.assertRaisesRegex(manager.Failure, "invalid"):
+            self.request("renew", id=active["id"], generation=active["generation"], digest=active["digest"],
+                         previous=str(previous), expires=str(previous + 1))
+        self.assertEqual(self.request("list"), {"providers": [active]})
+
     def test_operation_limit_requires_a_canonical_header_and_exact_native_review(self):
         def program(token):
             return SOURCE.replace('"targets":"16"', '"targets":"1","operationLimit":' + token, 1)
