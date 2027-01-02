@@ -43,7 +43,7 @@ import { processPanel } from "./process-panel";
 import { toast } from "../../store/notices";
 import { selected, contentScale, subagentOpen, setSubagentOpen, setMenu, setDetailTab, takeLatestRequest, type MenuEntry } from "../../store/ui";
 import { activity, processesTarget } from "../../store/session";
-import { orderedRows } from "../../store/catalog";
+import { catalog } from "../../store/catalog";
 import { desktopService } from "../../store/desktopService";
 import { flag, num, setSetting } from "../../store/settings";
 import { seqOf, TAIL } from "../../store/activity";
@@ -1809,9 +1809,11 @@ export function ActivityView(props: { source?: ActivitySource; children?: JSX.El
   const projection = createMemo(on([source, () => source().target(), scope, subagentOpen],
     ([, target]) => target ? Symbol() : undefined));
   const states = () => view.pane;
+  // An unrelated catalog page must not invalidate each mounted preview.
+  // The Activity source already identifies the exact computer and row.
   const fileSession = () => {
     const id = source().target()?.id;
-    return orderedRows().find((row) => row.key === id);
+    return id ? catalog.rows[id] : undefined;
   };
   const tasks = createMemo(() => !subagentOpen() && source().target()?.id === s()?.key
     ? recordedTasks(s(), source().summary()) : noTasks);

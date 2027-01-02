@@ -212,6 +212,14 @@ class SessionStart(unittest.TestCase):
         event["batch"] = {"received": 1190, "decoded": 1193, "applying": 1210}
         self.assertEqual(bench["frame_times"](event, 1000),
                          dict(frame=270, applied=240, received=190, decoded=193, applying=210))
+        batch = dict(event["batch"], rows=73, ms=41)
+        self.assertEqual(bench["frame_times"](dict(event, batch=batch), 1000),
+                         dict(frame=270, applied=240, received=190, decoded=193, applying=210,
+                              batch_rows=73, batch_ms=41))
+        for invalid in [dict(batch, rows=0), dict(batch, ms=True), dict(batch, ms=-1),
+                        dict(event["batch"], rows=73)]:
+            with self.assertRaises(RuntimeError):
+                bench["frame_times"](dict(event, batch=invalid), 1000)
 
     def test_arrival_before_the_complete_roster_is_not_selection_time(self):
         event = dict(first=1780, frame=1800, applied=1700, rows=10002, arrival=dict(at=1250, rows=256))

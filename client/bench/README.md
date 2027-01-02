@@ -95,6 +95,13 @@ use a private tmux pane and real tracking hooks. Run
 `python3 scripts/bench/live-status.py --help` for the standalone Watch,
 service and visible WebKit row options.
 
+In the [session launch fixture](../../docs/benchmarks/2027-01-01-first-launch.md),
+`batch_rows` and `batch_ms` describe the batch that contained the observed
+row. The count includes upserts and replacement rows. Time covers synchronous
+application through the last reactive effect, including detail mounting.
+`applied` marks when the row observer ran, which can be earlier. Older
+clients and frames without a matching batch omit both fields.
+
 ### Project switches with 100,000 sessions
 
 Build this separate entry with the client dependencies installed. The command
@@ -148,6 +155,13 @@ project sync activity on two consecutive pages with identical project
 headers. `samples.sync` contains those two synchronous application times
 from `samples.append`. Use `--label early` to check the selected card
 through both updates. See the [Mac comparison](../../docs/benchmarks/2027-01-01-list-sync.md).
+
+Set `VITE_BENCH_PREVIEWS=1` on the build command to keep four image
+previews in Activity for the last of 50,000 sessions. The fixture
+mounts the list and the real preview tiles without a file service.
+`samples.append` measures synchronous application of twelve more pages
+of 256 rows in milliseconds. It checks that all four tiles stay mounted
+and that 53,072 sessions arrive. See the [preview comparison](../../docs/benchmarks/2027-01-02-activity-previews.md).
 
 Use the same entry point and set `VITE_BENCH_PAGES=2000`, `10000`, `50000` or
 `100000` on the **build** command. This replaces the filter sequence with

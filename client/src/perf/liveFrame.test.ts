@@ -3,7 +3,7 @@ import { frameLines } from "./liveFrame";
 
 it("keeps complete launch reports inside the native perf_log character limit", () => {
   const n = Number.MAX_SAFE_INTEGER;
-  const batch = { received: n, decoded: n, applying: n };
+  const batch = { received: n, decoded: n, applying: n, rows: n, ms: n };
   const totals = { batches: n, rows: n, decodeMs: n, waitMs: n, applyMs: n, longestMs: n,
     long: n, loaded: false, headers: n };
   const arrival = { at: n, rows: n };

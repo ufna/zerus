@@ -18,12 +18,14 @@ it("attributes timings only to matching rows during synchronous application", ()
     clock.mockReturnValue(20);
     timing.begin(b);
     const stamp = { received: 10, decoded: 12, applying: 20 };
-    expect(timing.observation("remote\nrun:1")).toEqual(stamp);
-    expect(timing.observation("\nrun:2")).toEqual(stamp);
+    const matched = timing.observation("remote\nrun:1");
+    expect(matched).toEqual(stamp);
+    expect(timing.observation("\nrun:2")).toBe(matched);
     expect(timing.observation("\nrun:1")).toBeUndefined();
     expect(timing.observation("remote\nrun:2")).toBeUndefined();
     clock.mockReturnValue(74);
     timing.end();
+    expect(matched).toEqual({ ...stamp, rows: 2, ms: 54 });
     timing.end();
     timing.begin(emptyBatch());
     timing.end();
