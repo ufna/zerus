@@ -47,7 +47,9 @@ struct Answer {
 #[cfg(unix)]
 type Slot = Arc<Mutex<Option<Answer>>>;
 #[cfg(unix)]
-static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, Slot>>> = OnceLock::new();
+type ProbeCache = Mutex<BTreeMap<PathBuf, Slot>>;
+#[cfg(unix)]
+static CACHE: OnceLock<ProbeCache> = OnceLock::new();
 
 pub(crate) struct Observed {
     required: bool,
@@ -83,39 +85,45 @@ impl Observed {
         }
         #[cfg(unix)]
         {
-            let path = Path::new(executable);
-            let key = image(path);
-            let slot = {
-                let Ok(mut cache) = CACHE.get_or_init(Default::default).try_lock() else {
-                    return Self { required: false };
-                };
-                if !cache.contains_key(path) && cache.len() >= HELPERS {
-                    return Self { required: false };
-                }
-                cache.entry(path.to_owned()).or_default().clone()
-            };
-            // Another original owns a cold query: this launch keeps its
-            // integer recipe instead of waiting on another launch's helper.
-            let Ok(mut answer) = slot.try_lock() else {
-                return Self { required: false };
-            };
-            if let Some(old) = *answer {
-                if old.image == key {
-                    return Self {
-                        required: old.required,
-                    };
-                }
-            }
-            let required = key.is_some()
-                && (same_running_image(path, key) || query(path))
-                && image(path) == key;
-            *answer = Some(Answer {
-                image: key,
-                required,
-            });
-            Self { required }
+            Self::probe_cached(Path::new(executable), CACHE.get_or_init(Default::default))
         }
     }
+
+    // Independent fixtures must not contend with other libtest threads for
+    // the process cache. Both use the same nonblocking probe implementation.
+    #[cfg(unix)]
+    fn probe_cached(path: &Path, cache: &ProbeCache) -> Self {
+        let key = image(path);
+        let slot = {
+            let Ok(mut cache) = cache.try_lock() else {
+                return Self { required: false };
+            };
+            if !cache.contains_key(path) && cache.len() >= HELPERS {
+                return Self { required: false };
+            }
+            cache.entry(path.to_owned()).or_default().clone()
+        };
+        // Another original owns a cold query: this launch keeps its
+        // integer recipe instead of waiting on another launch's helper.
+        let Ok(mut answer) = slot.try_lock() else {
+            return Self { required: false };
+        };
+        if let Some(old) = *answer {
+            if old.image == key {
+                return Self {
+                    required: old.required,
+                };
+            }
+        }
+        let required =
+            key.is_some() && (same_running_image(path, key) || query(path)) && image(path) == key;
+        *answer = Some(Answer {
+            image: key,
+            required,
+        });
+        Self { required }
+    }
+
     pub(crate) fn count(&self, session: &str, run: &str, count: usize) -> Result<String> {
         if self.required {
             required_count(session, run, count)
@@ -291,6 +299,7 @@ mod tests {
     fn unchanged_images_cache_positive_and_negative_answers_and_replacements_reprobe() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("helper");
+        let cache = ProbeCache::default();
         let counter = temp.path().join("calls");
         let write = |marker: bool| {
             let staging = temp.path().join("new-helper");
@@ -306,11 +315,11 @@ mod tests {
         };
         write(true);
         let start = Instant::now();
-        assert!(Observed::probe(path.to_str().unwrap()).required);
+        assert!(Observed::probe_cached(&path, &cache).required);
         let cold = start.elapsed();
         let start = Instant::now();
         for _ in 0..100 {
-            assert!(Observed::probe(path.to_str().unwrap()).required);
+            assert!(Observed::probe_cached(&path, &cache).required);
         }
         let warm = start.elapsed() / 100;
         assert_eq!(
@@ -318,9 +327,9 @@ mod tests {
             1
         );
         write(false);
-        assert!(!Observed::probe(path.to_str().unwrap()).required);
+        assert!(!Observed::probe_cached(&path, &cache).required);
         for _ in 0..100 {
-            assert!(!Observed::probe(path.to_str().unwrap()).required);
+            assert!(!Observed::probe_cached(&path, &cache).required);
         }
         assert_eq!(
             std::fs::read_to_string(&counter).unwrap().lines().count(),
@@ -334,9 +343,27 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_cache_falls_back_without_replacing_a_positive_answer() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("helper");
+        stage_script(&path, &format!("#!/bin/sh\necho {MARKER}\n"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cache = ProbeCache::default();
+        assert!(Observed::probe_cached(&path, &cache).required);
+        let guard = cache.lock().unwrap();
+        assert!(!Observed::probe_cached(&path, &cache).required);
+        let slot = guard[&path].clone();
+        drop(guard);
+        let pending = slot.lock().unwrap();
+        assert!(!Observed::probe_cached(&path, &cache).required);
+        drop(pending);
+        assert!(Observed::probe_cached(&path, &cache).required);
+    }
+
+    #[test]
     fn an_unavailable_helper_uses_integer_and_clears_parent_id_markers() {
         let temp = tempfile::tempdir().unwrap();
-        let helper = Observed::probe(temp.path().join("missing").to_str().unwrap());
+        let helper = Observed::probe_cached(&temp.path().join("missing"), &ProbeCache::default());
         let allocation = Allocation::fresh();
         assert_eq!(
             helper

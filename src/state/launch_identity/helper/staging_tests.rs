@@ -54,7 +54,7 @@ fn staging_and_capability_probe_finish_while_a_sibling_retains_the_parent_writer
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     // The real capability path must work while the parent writer is STILL
     // retained: returning to direct executable writes must not fix the EOF bug.
-    assert!(Observed::probe(path.to_str().unwrap()).required);
+    assert!(Observed::probe_cached(&path, &ProbeCache::default()).required);
     drop(held);
 }
 
