@@ -1,6 +1,7 @@
 use super::*;
 use tempfile::{tempdir, TempDir};
 
+mod events;
 mod renewal;
 
 struct Fixture {

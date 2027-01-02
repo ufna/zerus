@@ -21,7 +21,7 @@ FILES = [
     "examples/provider-build/provider_build.py",
     *("scripts/extensions/provider_lab/" + name for name in (
         "channel.py", "checkpoint.py", "desktop.py", "display_socket.py",
-        "mac_worker.py", "protocol.py", "session_desktop.py", "session_host.py",
+        "mac_worker.py", "protocol.py", "session_desktop.py", "session_events.py", "session_host.py",
         "session_renewal.py", "session_update.py", "session_views.py", "updates.md", "views.py",
     )),
     *("examples/whitewh/" + name for name in (

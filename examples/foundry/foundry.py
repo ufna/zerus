@@ -8,7 +8,13 @@ import uuid
 from contextlib import closing, contextmanager
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "notify": 1, "migrate": 1, "groups": 1, "session.activity": 1}
+API = {"view": 1, "command": 1, "outcome": 1, "notify": 1, "migrate": 1, "groups": 1,
+       "session.activity": 1, "session.events": 1}
+EVENT_LABELS = {
+    "start": "Session started", "send": "Message sent", "result": "Result reported",
+    "refused": "Request refused", "turn_started": "Turn started", "turn_ended": "Turn ended",
+    "attention": "Attention requested", "attention_cleared": "Attention cleared", "exit": "Session exited",
+}
 HANDLE = re.compile("[0-9a-f]{32}")
 PAGE = 10
 MEMBER_JOBS = 4
@@ -192,6 +198,9 @@ def _member_view(plan, event):
             state = "Current"
         owner = _role_label(_worker(n)) + "  " if role == "reviewer" else ""
         rows.append({"label": f"Job {n}", "value": f"+{job['add']}  {owner}{state}"})
+    last = plan.get("observations", {}).get("latest", {}).get(role)
+    if last:
+        rows.append({"label": "Last observed", "value": last})
     actions = [{"id": key, "label": f"Change job {n}", "input": f"New addition for job {n} (1–9)"}
                for key, n in offers.items()]
     return {"title": "Foundry / " + _role_label(role), "revision": plan["revision"],
@@ -204,6 +213,32 @@ def _activity(sample):
             and 0 < sample["since"] <= sample["sampled"] <= time.time() <= sample["sampled"] + 120):
         return {"working": "Session working", "idle": "Session idle", "needs_attention": "Needs attention",
                 "exited": "Session exited", "unreadable": "Activity unavailable"}.get(sample["state"])
+
+
+def _observe(plan, call):
+    """Keep one display label per current member, independent of job receipts."""
+    previous = plan.get("observations", {})
+    after = previous.get("cursor", 0)
+    roles = {handle: role for role, handle in _roster(plan["sessions"])}
+    page = call({"op": "events", "after": after})
+    # An older operator can refuse the optional read. Hide old labels.
+    observations = {"cursor": after}
+    if page.get("gap") is True:
+        snapshot = call({"op": "snapshot"})
+        if "sessions" in snapshot:
+            latest = {roles[row["handle"]]: "Request active at refresh" for row in snapshot["sessions"]
+                      if row["handle"] in roles and row["active"] is not None}
+            observations = {"cursor": snapshot["cursor"], "latest": latest}
+    elif page.get("gap") is False:
+        latest = {role: label for role, label in previous.get("latest", {}).items() if role in roles.values()}
+        for item in page["events"]:
+            role = roles.get(item["session"])
+            label = EVENT_LABELS.get(item["kind"])
+            if role and label and after < item["seq"] <= page["cursor"]:
+                latest[role] = label
+        observations = {"cursor": page["cursor"], "latest": latest}
+    plan["observations"] = observations
+    return page.get("gap") is True
 
 
 def view(path, event):
@@ -424,7 +459,8 @@ def native_step(path, call):
         plan = _load(db)
         if plan["status"] != "active":
             return _report(plan)
-        if "targets" not in plan:
+        first = "targets" not in plan
+        if first:
             targets = call({"op": "targets"}).get("targets", [])
             if (not isinstance(targets, list) or len(targets) not in (2, 5) or not all(map(_handle, targets))
                     or len(set(targets)) != len(targets)):
@@ -432,6 +468,11 @@ def native_step(path, call):
                 _save(db, plan)
                 return _report(plan)
             plan["targets"] = targets
+            # Subscribe before launching. A gap uses one extra call, so leave
+            # the first receipt and possible submission for the next step.
+            if _observe(plan, call):
+                _save(db, plan, advance=False)
+                return _report(plan)
 
         effects = plan["effects"]
         if not effects or effects[-1]["done"]:
@@ -466,7 +507,12 @@ def native_step(path, call):
         elif reply["status"] != "unknown":
             _block(plan, "Unsupported session receipt")
             _save(db, plan)
-        # Preserve the ledger revision while refreshing the display hint.
-        if not effect["done"] and plan["status"] == "active" and previous != effect.get("activity"):
+        # Match events to confirmed starts, never the other way around.
+        observations = plan.get("observations")
+        if not first:
+            _observe(plan, call)
+        # Display changes alone leave all command revisions intact.
+        if (observations != plan.get("observations")
+                or not effect["done"] and plan["status"] == "active" and previous != effect.get("activity")):
             _save(db, plan, advance=False)
         return _report(plan)

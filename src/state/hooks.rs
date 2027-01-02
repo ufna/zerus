@@ -2769,7 +2769,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     let seen_before = record["input_seen_at"].clone();
     let person_before = person_turn::before(&record);
     let acceptance_allowed = input::acceptance::allows_hook(&record, &event);
-    journal::update_activity(&mut record, &event);
+    let effect = journal::update_activity(&mut record, &event);
     if !acceptance_allowed {
         record["input_seen_at"] = seen_before.clone();
     }
@@ -2827,6 +2827,7 @@ fn track(name: String, token: String, mut event: Value, output: &mut StartOutput
     journal::log_event_with_send(
         &record,
         &event,
+        effect,
         claude_outbox_request.as_deref(),
         kimi_request.as_deref(),
         codex_terminal_request.as_deref(),

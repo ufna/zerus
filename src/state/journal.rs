@@ -693,12 +693,13 @@ fn kimi_completion_logged(db: &Connection, record: &Value, id: u64) -> Result<bo
 }
 
 pub(super) fn log_event(record: &Value, event: &Value) -> Result<()> {
-    log_event_with_send(record, event, None, None, None, None)
+    log_event_with_send(record, event, HookEffect::Normal, None, None, None, None)
 }
 
 pub(super) fn log_event_with_send(
     record: &Value,
     event: &Value,
+    effect: HookEffect,
     claude_request: Option<&str>,
     kimi_request: Option<&str>,
     codex_terminal_request: Option<&str>,
@@ -711,6 +712,11 @@ pub(super) fn log_event_with_send(
     }
     let mut data = json!({"type": event["hook_event_name"], "at": now(), "run_id": record["run_id"],
         "agent_id": clipped(&event["agent_id"], 160), "tool": clipped(&event["tool_name"], 100), "detail": detail(event)});
+    match effect {
+        HookEffect::StaleTurn => data["stale_turn"] = json!(true),
+        HookEffect::PermissionCompleted => data["permission_completed"] = json!(true),
+        HookEffect::Normal => {}
+    }
     if string(event, "hook_event_name") == "SessionCleared" {
         data["at"] = event["at"].clone();
         data["activity_key"] = event["activity_key"].clone();
@@ -2077,12 +2083,19 @@ pub(super) fn journal_name(record: &Value) -> &str {
 /// long, the first tier the unreadable-member path waits (zerus-63rru.93).
 pub(super) const REVIVED_KIMI_SETTLE_SECONDS: f64 = 60.0;
 
-pub(super) fn update_activity(record: &mut Value, event: &Value) {
-    update_activity_at(record, event, now());
+// Preserve the native decision at observation time, even across replay pages.
+pub(super) enum HookEffect {
+    Normal,
+    StaleTurn,
+    PermissionCompleted,
 }
 
-pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f64) {
-    if stale_kimi_turn(record, event) { return; }
+pub(super) fn update_activity(record: &mut Value, event: &Value) -> HookEffect {
+    update_activity_at(record, event, now())
+}
+
+pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f64) -> HookEffect {
+    if stale_kimi_turn(record, event) { return HookEffect::StaleTurn; }
     repair_kimi_main(record);
     repair_claude_internal(record);
     let was_busy = record["activity"] == "busy";
@@ -2094,7 +2107,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
         || (!root_agent && !string(event, "agent_id").is_empty())
     {
         if claude_internal(record, event, kind) {
-            return;
+            return HookEffect::Normal;
         }
         let mut child = clipped(&event["agent_id"], 160);
         if root_agent {
@@ -2157,7 +2170,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
         // only its own start event revives it.
         if kind == "SubagentStart" && ended && string(record, "agent") != "kimi" {
             record["subagents"] = json!(children);
-            return;
+            return HookEffect::Normal;
         }
         // The non-start events of an ended child are recorded as history
         // only: nothing but its producer's own start event (the guard above
@@ -2249,7 +2262,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
         // Eviction happens at publication so history can be retained first.
         let _ = settle_quiet_revivals(record, &mut children, timestamp);
         record["subagents"] = json!(children);
-        return;
+        return HookEffect::Normal;
     }
     record["subagents"] = json!(children);
     if ["UserPromptSubmit", "UserPromptQueued"].contains(&kind) {
@@ -2292,6 +2305,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
         record["effort"] = json!(level);
     }
     let previous_phase = string(record, "phase").to_owned();
+    let mut effect = HookEffect::Normal;
     let mut tools = record["active_tools"]
         .as_object()
         .cloned()
@@ -2363,6 +2377,25 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
             });
         }
         "PermissionRequest" => {
+            // Claude omits the call ID. Use the same unique tool/input
+            // binding as its approval channel. A tool name alone is ambiguous.
+            let agent = string(record, "agent");
+            let name = string(event, "tool_name");
+            if matches!(agent, "claude" | "codex") && !name.is_empty() {
+                let id = ["tool_use_id", "tool_call_id"].iter()
+                    .map(|key| string(event, key))
+                    .find(|id| !id.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| match agent {
+                        "claude" => claude_approval::channel::asked_use(record, event, timestamp),
+                        _ => None,
+                    });
+                if let Some(tool) = id.as_deref().and_then(|id| tools.get_mut(id)) {
+                    if tool["name"] == name {
+                        tool["permission_requested"] = json!(true);
+                    }
+                }
+            }
             record["activity"] = json!("busy");
             // Claude routes AskUserQuestion through its permission prompt too.
             record["phase"] = json!(if claude_approval::question_tool(string(event, "tool_name")) {
@@ -2381,7 +2414,13 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
                 .map(|key| string(event, key))
                 .find(|key| !key.is_empty())
                 .unwrap_or("");
-            if tools.remove(key).is_none() {
+            if let Some(tool) = tools.remove(key) {
+                if tool["permission_requested"] == true && tool["name"] == event["tool_name"]
+                    && key != string(event, "tool_name")
+                {
+                    effect = HookEffect::PermissionCompleted;
+                }
+            } else {
                 tools.retain(|_, tool| string(tool, "name") != string(event, "tool_name"));
             }
             record["activity"] = json!("busy");
@@ -2564,6 +2603,7 @@ pub(super) fn update_activity_at(record: &mut Value, event: &Value, timestamp: f
     if settle_quiet_revivals(record, &mut children, timestamp) {
         record["subagents"] = json!(children);
     }
+    effect
 }
 
 /// zerus-63rru.93: a revived Kimi profile child that has had no event of its

@@ -401,7 +401,7 @@ class Remote(unittest.TestCase):
                     ("examples/provider-build", "provider_build"),
                     ("examples/revision-desk", "review_git"),
                     ("scripts/extensions/provider_lab", "protocol channel checkpoint views desktop session_update "
-                                                       "session_host session_views")):
+                                                       "session_events session_host session_views")):
                 for module in files.split():
                     path = f"{folder}/{module}.py"
                     payload[path] = (control.KIT / path).read_bytes()

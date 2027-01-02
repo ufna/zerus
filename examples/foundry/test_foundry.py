@@ -36,12 +36,17 @@ class Operator:
         self.receipts = {}
         self.started = []
         self.calls = []
+        self.reads = []
+        self.pages = []
         self.crash = None
 
     def __call__(self, request):
         self.calls.append(request["op"])
         if request["op"] == "targets":
             return {"targets": self.targets}
+        if request["op"] in ("events", "snapshot"):
+            self.reads.append(request)
+            return self.pages.pop(0) if self.pages else {"status": "refused", "reason": "permission"}
         if request["op"] == "receipt":
             body = request["request"]
             if body["id"] not in self.requests:
@@ -332,7 +337,55 @@ class FoundryTests(unittest.TestCase):
             self.assertEqual(foundry.migrate(self.path, {"from": old, "to": new}), {"schema": new})
             self.assertEqual(foundry.outcome(self.path, {"request": edit["request"]})["status"], "applied")
             self.assertEqual(self.step(), waiting)
-            self.assertEqual(self.port.calls, ["receipt"])
+            self.assertEqual(self.port.calls, ["receipt", "events"])
+        receipt["result"] = result
+        self.assertEqual(self.step()["total"], 24)
+
+    def test_initial_event_gap_leaves_first_submission_for_next_step(self):
+        self.begin()
+        self.port.pages = [{"gap": True}, {"cursor": 8, "sessions": []},
+                           {"gap": False, "cursor": 8, "events": []}]
+        self.assertEqual(self.step()["effects"], 0)
+        self.assertEqual(self.port.calls, ["targets", "events", "snapshot"])
+        self.assertEqual(self.step()["pending"], "start-1")
+        self.assertEqual(self.port.reads, [{"op": "events", "after": 0}, {"op": "snapshot"},
+                                          {"op": "events", "after": 8}])
+
+    def test_member_events_survive_steps_without_settling_a_send_or_changing_offers(self):
+        self.assertEqual(foundry.API["session.events"], 1)
+        self.start_crew()
+        receipt = self.port.receipts["seed"]
+        result = receipt.pop("result")
+        waiting = self.step()
+        lead, worker = self.member("Lead"), self.member("Worker A")
+        before = foundry.view(self.path, worker)
+        self.port.reads.clear()
+        self.port.pages = [
+            dict(gap=False, cursor=5, events=[
+                dict(seq=1, session=lead["member"], kind="turn_started", id="seed"),
+                dict(seq=2, session=worker["member"], kind="attention", id=None),
+                dict(seq=3, session=lead["member"], kind="result", id="seed"),
+                dict(seq=4, session=worker["member"], kind="private", id="hidden"),
+                dict(seq=5, session="f" * 32, kind="exit", id=None),
+            ]),
+            {"gap": True},
+            dict(cursor=30, sessions=[dict(handle=lead["member"], active="seed", extra="hidden"),
+                                      dict(handle=worker["member"], active=None)]),
+            dict(gap=False, cursor=31, events=[dict(seq=31, session=lead["member"], kind="exit", id=None)]),
+        ]
+        self.assertEqual(self.step(), waiting)
+        self.assertEqual(foundry.view(self.path, worker), dict(before, rows=[
+            *before["rows"], dict(label="Last observed", value="Attention requested")]))
+        self.assertEqual(foundry.view(self.path, lead)["rows"][-1]["value"], "Result reported")
+        self.assertEqual(self.step(), waiting)
+        self.assertEqual(foundry.view(self.path, worker), before)
+        self.assertEqual(foundry.view(self.path, lead)["rows"][-1]["value"], "Request active at refresh")
+        self.assertEqual(self.step(), waiting)
+        self.assertEqual(foundry.view(self.path, lead)["rows"][-1]["value"], "Session exited")
+        self.assertEqual(self.port.reads, [{"op": "events", "after": 0}, {"op": "events", "after": 5},
+                                          {"op": "snapshot"}, {"op": "events", "after": 30}])
+        self.assertEqual(self.step(), waiting)  # A refused event read hides the old label.
+        self.assertNotIn("Last observed", str(foundry.view(self.path, lead)))
         receipt["result"] = result
         self.assertEqual(self.step()["total"], 24)
 
@@ -350,7 +403,7 @@ class FoundryTests(unittest.TestCase):
                                 ("exited", "Session exited")):
                 receipt["activity"] = dict(sample, state=state)
                 self.assertEqual(self.step(), waiting)
-                self.assertEqual(self.port.calls, ["receipt"])
+                self.assertEqual(self.port.calls, ["receipt", "events"])
                 view = foundry.view(self.path, PAGE)
                 self.assertEqual(view["rows"][1], {"label": "Pending", "value": "seed  /  " + hint})
                 self.assertEqual(view["actions"], original["actions"])
@@ -396,7 +449,7 @@ class FoundryTests(unittest.TestCase):
         self.port.calls.clear()
         report = upgraded.native_step(self.path, self.port)
         self.assertEqual((report["pending"], report["effects"]), (None, 1))
-        self.assertEqual(self.port.calls, ["receipt"])
+        self.assertEqual(self.port.calls, ["receipt", "events"])
         self.assertEqual(upgraded.native_step(self.path, self.port)["pending"], "start-worker-a")
 
     def test_legacy_lead_start_retains_its_receipt(self):
@@ -404,7 +457,7 @@ class FoundryTests(unittest.TestCase):
         with patch.object(foundry, "LEAD_START", "a"):
             self.assertEqual(self.step()["pending"], "a")
         self.assertIsNone(self.step()["pending"])
-        self.assertEqual(self.port.calls, ["receipt"])
+        self.assertEqual(self.port.calls, ["receipt", "events"])
         self.assertEqual(self.step()["pending"], "start-worker-a")
 
     def test_no_reissue_when_receipt_disappears(self):
@@ -415,7 +468,7 @@ class FoundryTests(unittest.TestCase):
         self.port.receipts["start-1"] = {"status": "absent"}
         report = self.step()
         self.assertEqual(report["status"], "blocked")
-        self.assertEqual(self.port.calls, ["receipt"])
+        self.assertEqual(self.port.calls, ["receipt", "events"])
         self.assertEqual(self.step(), report)
         self.assertEqual(self.port.calls, [])
 

@@ -10,6 +10,7 @@ mod targets;
 
 const MAX_TARGETS: usize = 16;
 const RESULT_TEXT_BYTES: u64 = 384;
+const DOCUMENT_BYTES: u64 = 65_536;
 const DEFAULT_OPERATION_LIMIT: u64 = 128;
 
 // Use the pinned inventory for both the dialog and the operator's acknowledgement.
@@ -41,6 +42,28 @@ fn result_notice(session: &Value) -> Result<Option<String>> {
         "Agents can include a short note (up to %1 bytes) with a result. This provider can save these notes and forward them to other agents without asking again.",
         RESULT_TEXT_BYTES.to_string()
     ))))
+}
+
+// Only an accepted review sends this request. Notes keep their original
+// enable-only acknowledgement. Documents require one on each renewal too.
+fn acknowledge_text(request: &mut Value, session: &Value) -> Result<Option<String>> {
+    let mut notice = result_notice(session)?;
+    let notes = notice.is_some();
+    if let Some(value) = session.get("documentBytes") {
+        if value.as_u64() != Some(DOCUMENT_BYTES) {
+            return Err("invalid");
+        }
+        let documents = render(&text!(
+            "Assignments and replies can each include up to %1 KiB of text. This provider can save the text and share it with other agents without asking again.",
+            (DOCUMENT_BYTES / 1024).to_string()
+        ));
+        notice = Some(with_notice(documents, notice.as_deref()));
+        request["documentBytes"] = json!(DOCUMENT_BYTES.to_string());
+    }
+    if notes && request["op"] == "enable" {
+        request["resultTextBytes"] = json!(RESULT_TEXT_BYTES.to_string());
+    }
+    Ok(notice)
 }
 
 pub(super) fn valid_selection(value: &Value) -> bool {
@@ -153,7 +176,7 @@ fn renewal(request: &mut Value, session: &Value, now: i64) -> Result<Vec<String>
     let slots = renewal_slots(session)?;
     let current = render(&text!("Current deadline %1", deadline(previous)?));
     let proposed = render(&text!("Proposed deadline %1", deadline(expires)?));
-    let notice = result_notice(session)?;
+    let notice = acknowledge_text(request, session)?;
     let limit = acknowledge_operations(request, session)?;
     let scope = render(&text!("Only the deadline changes. The same sessions, computers and permissions stay in place. The combined limit of %1 for launches and messages does not reset.", limit.to_string()));
     let risk = render(&text!("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders."));
@@ -247,11 +270,6 @@ pub(super) fn review(
     };
     let mut selection = None;
     let renew = request["op"] == "renew";
-    let notice = if remove || renew {
-        None
-    } else {
-        result_notice(session)?
-    };
     let (title, pages, accept) = if remove {
         if !matches!(session["phase"].as_str(), Some("ready" | "ended")) {
             return Err("stale");
@@ -270,6 +288,7 @@ pub(super) fn review(
         if session["phase"] != "ready" {
             return Err("stale");
         }
+        let notice = acknowledge_text(&mut request, session)?;
         let limit = acknowledge_operations(&mut request, session)?;
         let count = session["targets"]
             .as_u64()
@@ -384,9 +403,6 @@ pub(super) fn review(
         targets::verify(plan, |alias| live_peer(app, alias))?;
         targets::verify_servers(plan)?;
         targets::bind(plan, lookup, &mut Vec::new())?;
-    }
-    if notice.is_some() {
-        request["resultTextBytes"] = json!(RESULT_TEXT_BYTES.to_string());
     }
     Ok(Some((request, held)))
 }
@@ -577,6 +593,72 @@ fn notes_are_opt_in_by_exact_native_limit_only() {
         with_notice("Folder".into(), Some(&notice)),
         format!("{notice}\n\nFolder")
     );
+}
+
+#[test]
+fn document_review_and_acknowledgement_are_independent_of_result_notes() {
+    for (documents, notes) in [(true, false), (true, true), (false, true), (false, false)] {
+        let mut session = json!({"phase":"active","targets":1,"expires":600});
+        if documents {
+            session["documentBytes"] = json!(65536);
+        }
+        if notes {
+            session["resultTextBytes"] = json!(384);
+        }
+        let mut enable = json!({"op":"enable"});
+        let notice = acknowledge_text(&mut enable, &session).unwrap();
+        let local = local_review(1, "/example", 128, notice.as_deref());
+        let mut renew = json!({"op":"renew"});
+        let pages = renewal(&mut renew, &session, 300).unwrap();
+        for request in [&enable, &renew] {
+            let expected = documents.then(|| json!("65536"));
+            assert_eq!(request.get("documentBytes"), expected.as_ref());
+        }
+        assert_eq!(
+            enable.get("resultTextBytes"),
+            notes.then(|| json!("384")).as_ref()
+        );
+        assert!(renew.get("resultTextBytes").is_none());
+        for page in pages.iter().chain([&local]) {
+            assert_eq!(page.contains("384"), notes);
+            assert_eq!(page.contains("64 "), documents);
+            assert!(!page.contains("%1"));
+        }
+        session["phase"] = json!("renewing");
+        session["renewUntil"] = json!(86700);
+        let mut retry = json!({"op":"renew"});
+        assert_eq!(renewal(&mut retry, &session, 301).unwrap(), pages);
+        assert_eq!(retry, renew);
+    }
+}
+
+#[test]
+fn document_limits_must_come_from_the_checked_inventory() {
+    for op in ["enable", "renew"] {
+        for supplied in [json!("65536"), json!(65536)] {
+            let forged = json!({"op":op,"id":"example.probe","generation":"c".repeat(32),
+                "documentBytes":supplied});
+            assert_eq!(super::validate(&forged), Err("invalid"));
+        }
+    }
+    for bad in [
+        json!("65536"),
+        json!(null),
+        json!(false),
+        json!(0),
+        json!(65535),
+        json!(65536.0),
+        json!(65537),
+    ] {
+        let session = json!({"phase":"active","targets":1,"expires":600,
+            "resultTextBytes":384,"documentBytes":bad});
+        let mut enable = json!({"op":"enable"});
+        assert_eq!(acknowledge_text(&mut enable, &session), Err("invalid"));
+        assert_eq!(enable, json!({"op":"enable"}));
+        let mut renew = json!({"op":"renew"});
+        assert_eq!(renewal(&mut renew, &session, 300), Err("invalid"));
+        assert_eq!(renew, json!({"op":"renew"}));
+    }
 }
 
 #[test]

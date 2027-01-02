@@ -21,6 +21,7 @@ fn staged_operator_contains_only_the_installed_runtime() {
             "mac_worker.py",
             "protocol.py",
             "session_desktop.py",
+            "session_events.py",
             "session_host.py",
             "session_renewal.py",
             "session_update.py",

@@ -20,8 +20,10 @@ if __name__ != "__main__":
         from protocol import EFFECTS
 
 MAX_BYTES = 4096
+# Only an opted-in snapshot can report up to 64 acquired source slots.
+SNAPSHOT_BYTES = 16384
 DOCUMENT_BYTES = 65536
-# Only an offered page command can carry a document. Quotes, backslashes
+# Page commands and session sends/receipts can carry a document. Quotes, backslashes
 # and the three permitted line/spacing controls need two bytes in JSON.
 COMMAND_BYTES = MAX_BYTES + 2 * DOCUMENT_BYTES
 VIEW_BYTES = 65536
@@ -67,12 +69,34 @@ def valid_document(value, limit=DOCUMENT_BYTES):
             and len(value.encode("utf-8")) <= limit)
 
 
+def _text_limit(value):
+    if valid_document(value):
+        return MAX_BYTES + len(json.dumps(value, ensure_ascii=False).encode()) - 2
+    return MAX_BYTES
+
+
+def _session_limit(frame):
+    if set(frame) == {"step", "call"}:
+        effect = frame["call"]
+        if type(effect) is dict and effect.get("op") == "receipt":
+            effect = effect.get("request")
+        if type(effect) is dict and effect.get("op") == "send":
+            return _text_limit(effect.get("document"))
+    return MAX_BYTES
+
+
+def _result_limit(reply):
+    if reply.get("status") == "confirmed" and "result" in reply:
+        return _text_limit(reply.get("resultDocument"))
+    return MAX_BYTES
+
+
 def _document_limit(event):
     # Keep the original bound for everything outside the document string.
     # The fresh view ticket checks the exact action and its smaller limit.
     if (type(event) is dict and event.get("surface") == "page" and event.get("selection") is None
-            and "value" not in event and valid_document(event.get("document"))):
-        return MAX_BYTES + len(json.dumps(event["document"], ensure_ascii=False).encode()) - 2
+            and "value" not in event):
+        return _text_limit(event.get("document"))
     return MAX_BYTES
 
 
@@ -236,14 +260,24 @@ def _serve(*, desktop=False, limited=False, session_preview=False, read_only=Fal
                 continue
 
             def call(request):
+                snapshot = False
+                if (frame.get("contract") == "session/1" and isinstance(request, dict)
+                        and request.get("op") in ("events", "snapshot")):
+                    feature = getattr(fixture, "API", {}).get("session.events")
+                    if type(feature) is not int or feature != 1:
+                        return {"status": "refused", "reason": "permission"}
+                    snapshot = request["op"] == "snapshot"
                 if (frame.get("contract") == "session/1" and isinstance(request, dict)
                         and set(request) == {"op", "request"} and request["op"] == "receipt"
                         and isinstance(request["request"], dict) and request["request"].get("op") == "send"):
                     feature = getattr(fixture, "API", {}).get("session.activity")
                     if type(feature) is int and feature == 1:
                         request = dict(request, activity=1)
-                _send(pipe, {"step": token, "call": request})
-                return _receive(pipe)
+                message = {"step": token, "call": request}
+                native = frame.get("contract") == "session/1"
+                _send(pipe, message, _session_limit(message) if native else MAX_BYTES)
+                return _receive(pipe, limit=SNAPSHOT_BYTES if snapshot else MAX_BYTES,
+                                command_limit=_result_limit if native and not snapshot else None)
 
             # Only a trusted parent can choose the session contract. A plain
             # simulator step can never implicitly acquire a live port.
@@ -297,7 +331,7 @@ def _step(pipe, dispatch, effects, *, native=False):
     pipe.settimeout(SECONDS)
     _send(pipe, {"step": token, "contract": "session/1"} if native else {"step": token})
     for index in range(MAX_CALLS + 1):
-        message = _receive(pipe, deadline)
+        message = _receive(pipe, deadline, command_limit=_session_limit if native else None)
         if message.get("step") != token:
             raise ProtocolError("stale step")
         if native and message == {"step": token, "unsupported": "session/1"}:
@@ -312,7 +346,9 @@ def _step(pipe, dispatch, effects, *, native=False):
             if effects:
                 raise ProtocolError("second effect")
             effects.append(request)
-        _send(pipe, dispatch(request))
+        large = native and request == {"op": "snapshot"}
+        reply = dispatch(request)
+        _send(pipe, reply, SNAPSHOT_BYTES if large else _result_limit(reply) if native else MAX_BYTES)
     raise ProtocolError("step limit")
 
 

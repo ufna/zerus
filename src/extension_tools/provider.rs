@@ -1,6 +1,7 @@
 //! A result grant opens an inbox only. The separate session authority binds
 //! an explicit operator approval to one machine before any native action.
 mod authority;
+mod documents;
 mod native;
 use crate::{
     sqlite_file,
@@ -43,8 +44,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS pending ON requests(grant_id,launch) WHERE val
 ";
 const HELP: &str = "hgs extension provider --describe
 hgs extension provider origin NAME --json
-hgs extension provider grant|expect|result|receipt|abandon|revoke --json
-hgs extension provider authorize|renew|start|first|send|action|close --json
+hgs extension provider grant|expect|assignment|result|receipt|abandon|revoke --json
+hgs extension provider authorize|renew|start|first|send|action|events|close --json
 hgs extension provider access|suspend|unblock --json
 hgs extension provider caller --json
 Read one JSON object from standard input except for origin and caller. Linux and macOS.
@@ -82,6 +83,10 @@ struct Request {
     origin: Option<Origin>,
     #[serde(default, deserialize_with = "present")]
     result_text_bytes: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
+    document: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    result_document_bytes: Option<usize>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,6 +95,16 @@ struct Reply {
     value: u32,
     #[serde(default, deserialize_with = "present")]
     text: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    document: Option<String>,
+}
+
+impl Request {
+    fn has_options(&self) -> bool {
+        self.result_text_bytes.is_some()
+            || self.document.is_some()
+            || self.result_document_bytes.is_some()
+    }
 }
 
 // Missing is an older numeric-only wire. Explicit null is never an omission.
@@ -110,53 +125,19 @@ fn printable(text: &str) -> bool {
     (1..=RESULT_TEXT_BYTES).contains(&text.len()) && text.trim() == text && LINE.is_match(text)
 }
 
-// Opted-in tickets wrap the original, immutable worker identity. An older
-// owner expecting just Origin will refuse them. Keep even an omitted answer
-// explicit, so losing the note cannot turn a replay into a numeric success.
-#[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct TextBinding {
-    origin: Origin,
-    result_text_bytes: usize,
-    answer: Answer,
-}
-
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Deserialize, serde::Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Answer {
     Pending,
     Numeric,
     Text(String),
+    Document(documents::Document),
 }
 
-fn text_binding(origin: &Origin, answer: Answer) -> Result<String> {
-    serde_json::to_string(&TextBinding {
-        origin: origin.clone(),
-        result_text_bytes: RESULT_TEXT_BYTES,
-        answer,
-    })
-    .map_err(|_| "store")
-}
-
-fn decode_binding(raw: &str, confirmed: bool) -> Result<(Origin, Option<Answer>)> {
-    if let Ok(origin) = serde_json::from_str::<Origin>(raw) {
-        return Ok((origin, None));
-    }
-    let b: TextBinding = serde_json::from_str(raw).map_err(|_| "store")?;
-    if b.result_text_bytes != RESULT_TEXT_BYTES
-        || matches!(b.answer, Answer::Pending) == confirmed
-        || matches!(&b.answer, Answer::Text(text) if !printable(text))
-    {
-        return Err("store");
-    }
-    Ok((b.origin, Some(b.answer)))
-}
-
-fn registered(ticket: &str, limit: Option<usize>) -> Value {
-    match limit {
-        Some(bytes) => json!({"ticket":ticket,"result_text_bytes":bytes}),
-        None => json!({"ticket":ticket}),
-    }
+// Admission and reconciliation need the pin after validating the whole binding.
+fn decode_binding(raw: &str, confirmed: bool) -> Result<(Origin, Answer)> {
+    let b = documents::Binding::decode(raw, confirmed)?;
+    Ok((b.origin, b.answer))
 }
 
 fn now() -> Result<i64> {
@@ -386,15 +367,18 @@ fn control(db: &Connection, machine: &str, grant: &str, key: &str) -> Result<(bo
 fn request(
     db: &Connection,
     machine: &str,
-    r: Request,
+    mut r: Request,
     abandon: bool,
     resolve: impl FnOnce(&Origin) -> Option<Origin>,
 ) -> Result<Value> {
-    if let Some(bytes) = r.result_text_bytes {
-        if bytes != RESULT_TEXT_BYTES || r.origin.is_none() || abandon {
-            return Err("input");
-        }
+    if r.has_options() && (r.origin.is_none() || abandon) {
+        return Err("input");
     }
+    let registration = r
+        .origin
+        .take()
+        .map(|origin| documents::Binding::pending(origin, &mut r))
+        .transpose()?;
     let (revoked, expires) = control(db, machine, &r.grant, &r.key)?;
     if !id(&r.request) || !digest(&r.input_sha256) {
         return Err("request");
@@ -433,7 +417,7 @@ fn request(
         .map_err(|_| "store")?;
         return Ok(json!({"status":"abandoned","active":false}));
     }
-    let Some(origin) = r.origin else {
+    let Some(binding) = registration else {
         let active = !closed(db, &r.grant, revoked, expires)?;
         return Ok(match existing {
             Some((_, _, _, _, late, true)) => {
@@ -446,8 +430,10 @@ fn request(
                     if origin.conversation_id.is_empty() {
                         reply["origin"] = json!(authority::resolved(db, &ticket)?);
                     }
-                    if let Some(Answer::Text(text)) = answer {
-                        reply["text"] = json!(text);
+                    match answer {
+                        Answer::Text(text) => reply["text"] = json!(text),
+                        Answer::Document(doc) => doc.publish(&mut reply),
+                        _ => (),
                     }
                 }
                 reply
@@ -459,30 +445,23 @@ fn request(
             None => json!({"status":"absent","active":active}),
         });
     };
-    if origin.machine_id != machine || resolve(&origin).as_ref() != Some(&origin) {
+    let origin = &binding.origin;
+    if origin.machine_id != machine || resolve(origin).as_ref() != Some(origin) {
         return Err("origin");
     }
     if closed(db, &r.grant, revoked, expires)? {
         return Ok(json!({"status":"closed"}));
     }
     if origin.conversation_id.is_empty() {
-        authority::check_first(db, &r.grant, &origin)?;
+        authority::check_first(db, &r.grant, origin)?;
     }
     if let Some((_, original, ticket, value, _, abandoned)) = existing {
-        let (prior, answer) = decode_binding(&original, value.is_some())?;
-        if abandoned
-            || !prior.same_worker(&origin)
-            || answer.is_some() != r.result_text_bytes.is_some()
-        {
+        let prior = documents::Binding::decode(&original, value.is_some())?;
+        if abandoned || !prior.same_registration(&binding) {
             return Err("conflict");
         }
-        return Ok(registered(&ticket, r.result_text_bytes));
+        return Ok(binding.registered(&ticket));
     }
-    let binding = if r.result_text_bytes.is_some() {
-        text_binding(&origin, Answer::Pending)?
-    } else {
-        serde_json::to_string(&origin).map_err(|_| "origin")?
-    };
     let ticket = fresh();
     if db
         .execute(
@@ -497,12 +476,30 @@ fn request(
     let inserted = db.execute(
         "INSERT INTO requests(grant_id,request,digest,launch,binding,ticket) VALUES(?,?,?,?,?,?)
          ON CONFLICT(grant_id,launch) WHERE value IS NULL AND abandoned=0 DO NOTHING",
-        params![r.grant, r.request, r.input_sha256, origin.launch_id, binding, ticket],
+        params![r.grant, r.request, r.input_sha256, binding.origin.launch_id, binding.encode()?, ticket],
     ).map_err(|_| "store")?;
     if inserted != 1 {
         return Err("pending");
     }
-    Ok(registered(&ticket, r.result_text_bytes))
+    Ok(binding.registered(&ticket))
+}
+
+fn verify_worker(
+    db: &Connection,
+    machine: &str,
+    ticket: &str,
+    expected: &Origin,
+    worker: &Origin,
+    accepted: bool,
+) -> Result<()> {
+    if expected.machine_id != machine || worker.machine_id != machine {
+        return Err("result");
+    }
+    if expected.conversation_id.is_empty() {
+        authority::verify_first(db, ticket, expected, worker, accepted)
+    } else {
+        expected.same_worker(worker).then_some(()).ok_or("result")
+    }
 }
 
 fn result(
@@ -511,11 +508,7 @@ fn result(
     r: Reply,
     caller: impl FnOnce() -> Option<Origin>,
 ) -> Result<Value> {
-    if !id(&r.ticket)
-        || r.text.as_ref().is_some_and(|text| {
-            !printable(text) || text.to_ascii_lowercase().contains(r.ticket.as_str())
-        })
-    {
+    if !id(&r.ticket) {
         return Err("result");
     }
     let (raw, revoked, expires, accepted, late, grant): (String, bool, i64, Option<u32>, Option<u32>,String) = db
@@ -537,27 +530,22 @@ fn result(
         .optional()
         .map_err(|_| "store")?
         .ok_or("result")?;
-    let (expected, answer) = decode_binding(&raw, accepted.is_some())?;
+    let mut binding = documents::Binding::decode(&raw, accepted.is_some())?;
+    let answer = binding.reply(&r.ticket, r.text, r.document)?;
     let worker = caller().ok_or("result")?;
-    if expected.machine_id != machine
-        || worker.machine_id != machine
-        || (r.text.is_some() && answer.is_none())
-    {
-        return Err("result");
-    }
+    let expected = &binding.origin;
+    verify_worker(
+        db,
+        machine,
+        &r.ticket,
+        expected,
+        &worker,
+        accepted.is_some(),
+    )?;
     let initial = expected.conversation_id.is_empty();
-    if initial {
-        authority::verify_first(db, &r.ticket, &expected, &worker, accepted.is_some())?;
-    } else if !expected.same_worker(&worker) {
-        return Err("result");
-    }
     let inactive = closed(db, &grant, revoked, expires)?;
     if let Some(value) = accepted {
-        let prior_text = match answer {
-            Some(Answer::Text(text)) => Some(text),
-            _ => None,
-        };
-        return if value == r.value && prior_text == r.text {
+        return if value == r.value && binding.answer == answer {
             Ok(json!({"status":"confirmed"}))
         } else {
             Ok(json!({"error":"conflict"}))
@@ -572,17 +560,13 @@ fn result(
         return Ok(json!({"status":"closed"}));
     }
     if initial {
-        authority::bind_first(db, &r.ticket, &expected, &worker)?;
+        authority::bind_first(db, &r.ticket, expected, &worker)?;
     }
-    let settled = if answer.is_some() {
-        text_binding(&expected, r.text.map_or(Answer::Numeric, Answer::Text))?
-    } else {
-        raw
-    };
+    binding.answer = answer;
     if db
         .execute(
             "UPDATE requests SET value=?,binding=? WHERE ticket=? AND value IS NULL AND late IS NULL",
-            params![r.value, settled, r.ticket],
+            params![r.value, binding.encode()?, r.ticket],
         )
         .map_err(|_| "store")?
         != 1
@@ -592,7 +576,7 @@ fn result(
     // The matching live recipient answered its own one-use ticket. Preserve
     // this evidence even if the submitting process never got a terminal reply.
     if !initial {
-        authority::answered(db, &r.ticket, &expected)?;
+        authority::answered(db, &r.ticket, expected)?;
     }
     Ok(json!({"status":"confirmed"}))
 }
@@ -602,6 +586,12 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 }
 
 fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value> {
+    if op == "assignment" {
+        return documents::assignment(state, machine, bytes, provider_origin::caller);
+    }
+    if matches!(op, "expect" | "result") {
+        documents::frame(bytes)?;
+    }
     if op == "access"
         && fs::symlink_metadata(state.join("provider-inbox-v1"))
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -610,6 +600,9 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
     }
     if op == "renew" {
         return authority::renew(state, machine, bytes);
+    }
+    if op == "events" {
+        return authority::events(state, machine, bytes);
     }
     let mut db = open(state, matches!(op, "grant" | "authorize" | "close"))?;
     if matches!(op, "start" | "send" | "action") {
@@ -631,8 +624,7 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
         "suspend" | "unblock" => authority::local(&tx, machine, op, bytes)?,
         "expect" | "receipt" | "abandon" => {
             let r: Request = decode(bytes)?;
-            if r.origin.is_some() != (op == "expect") || (r.result_text_bytes.is_some() && !object)
-            {
+            if r.origin.is_some() != (op == "expect") || (r.has_options() && !object) {
                 return Err("input");
             }
             request(&tx, machine, r, op == "abandon", |o| {
@@ -645,7 +637,7 @@ fn execute(state: &Path, machine: &str, op: &str, bytes: &[u8]) -> Result<Value>
         }
         "result" => {
             let r: Reply = decode(bytes)?;
-            if r.text.is_some() && !object {
+            if (r.text.is_some() || r.document.is_some()) && !object {
                 return Err("input");
             }
             result(&tx, machine, r, provider_origin::caller)?
@@ -751,21 +743,25 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Ok(
             json!({"api":"provider.result/1","localOnly":true,"bytes":4096,
             "sessionAuthority":{"api":"session.owner/1","maxTargets":MAX_TARGETS,"authorizeBytes":262144,"sendBytes":16384,
-              "grant":"authorize","renew":true,"operations":["renew","start","first","send","action","close"],"management":["access","suspend","unblock"],
+              "grant":"authorize","renew":true,"events":1,"operations":["renew","start","first","send","action","events","close"],"management":["access","suspend","unblock"],
               "firstMessage":true,"first":["name","session_id"],"existingSession":true,
               "existingAgents":["codex","claude","kimi"],
-              "observedModel":true,"observedEffort":true,"modelServer":true,"resultTextBytes":RESULT_TEXT_BYTES},
+              "observedModel":true,"observedEffort":true,"modelServer":true,"resultTextBytes":RESULT_TEXT_BYTES,
+              "documentBytes":documents::MAX_BYTES},
             "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",
             "optionalGrantKey":"persist a random UUIDv4 before issue to recover an identical active grant","limit":[1,10000],
             "value":"unsigned 32-bit operator result","ids":"canonical lowercase non-nil UUIDs",
             "conversationPrefixes":{"kimi":"session_"},
-            "optional":{"expect":{"result_text_bytes":RESULT_TEXT_BYTES},
-              "result":{"text":"only on opted-in tickets, one printable Unicode 13 line, 1..384 UTF-8 bytes, trimmed"},
-              "receipt":{"text":"only with an active confirmed answer containing text"}},
+            "optional":{"expect":{"result_text_bytes":RESULT_TEXT_BYTES,"document":"assignment for an admitted send",
+                "result_document_bytes":documents::MAX_BYTES},
+              "result":{"text":"only on opted-in tickets, one printable Unicode 13 line, 1..384 UTF-8 bytes, trimmed",
+                "document":"only on opted-in tickets, exact UTF-8 text"},
+              "receipt":{"text":"only with an active confirmed answer containing text",
+                "document":"with document_sha256 on active confirmed document answers"}},
             "digests":"lowercase SHA-256","activeFalse":"historical only","lostReply":"read receipt, never resend",
             "commands":{"origin":["NAME"],"grant":["package","sha256","generation","project","expires","limit"],
             "expect":["grant","key","request","input_sha256","origin"],"receipt":["grant","key","request","input_sha256"],
-            "abandon":["grant","key","request","input_sha256"],"revoke":["grant","key"],"result":["ticket","value"]},"sessionControl":false}),
+            "assignment":["ticket"],"abandon":["grant","key","request","input_sha256"],"revoke":["grant","key"],"result":["ticket","value"]},"sessionControl":false}),
         );
     }
     if let [op, name, flag] = args {
@@ -779,7 +775,12 @@ fn command(args: &[OsString]) -> Result<Value> {
         return Err("usage");
     };
     let op = op.to_str().ok_or("usage")?;
-    if flag == "--json" && matches!(op, "caller" | "authorize" | "renew" | "start" | "send") {
+    if flag == "--json"
+        && matches!(
+            op,
+            "caller" | "authorize" | "renew" | "start" | "send" | "events"
+        )
+    {
         crate::cli::check_send_caller(false).map_err(|_| "caller")?;
         if op == "caller" {
             return Ok(json!({"status":"verified"}));
@@ -790,6 +791,7 @@ fn command(args: &[OsString]) -> Result<Value> {
             op,
             "grant"
                 | "expect"
+                | "assignment"
                 | "receipt"
                 | "abandon"
                 | "revoke"
@@ -800,6 +802,7 @@ fn command(args: &[OsString]) -> Result<Value> {
                 | "start"
                 | "send"
                 | "action"
+                | "events"
                 | "close"
                 | "access"
                 | "suspend"
@@ -814,6 +817,7 @@ fn command(args: &[OsString]) -> Result<Value> {
     let limit = match op {
         "authorize" | "renew" => 262_144,
         "send" => 16_384,
+        "expect" | "result" => documents::MAX_INPUT,
         _ => 4096,
     };
     let mut bytes = Vec::new();
@@ -823,6 +827,9 @@ fn command(args: &[OsString]) -> Result<Value> {
         .map_err(|_| "input")?;
     if bytes.len() > limit {
         return Err("input");
+    }
+    if op == "expect" && decode::<Request>(&bytes)?.document.is_some() {
+        crate::cli::check_send_caller(false).map_err(|_| "caller")?;
     }
     if op == "first" {
         #[derive(Deserialize)]

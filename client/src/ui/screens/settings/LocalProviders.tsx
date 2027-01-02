@@ -5,7 +5,7 @@ import {
   type InstalledProvider, type ProviderIssue,
 } from "../../../extensions/localProviders";
 import { providerTools, watchToolReceipt } from "../../../extensions/providerTools";
-import { activeProvider, openInstalledProvider, resultNoteNotice } from "../../../extensions/providerWorkspace";
+import { activeProvider, openInstalledProvider, resultNoteNotice, sessionDocumentNotice } from "../../../extensions/providerWorkspace";
 import { tr, trNoop, uiLanguage } from "../../../i18n";
 import { platform } from "../../../store/shortcuts";
 import { Icon } from "../../lib/icons";
@@ -56,6 +56,14 @@ function providerError(reason: ProviderIssue) {
 function AccessHelp() {
   return <p>{tr("In a local terminal, list approvals with %1. Use %2 with the matching owner and grant to suspend access.",
     "echo '{}' | hgs extension provider access --json", "hgs extension provider suspend --json")}</p>;
+}
+
+function sessionSummary(session: NonNullable<InstalledProvider["session"]>) {
+  if (session.documentBytes) return session.resultTextBytes
+    ? tr("Agent sessions (%1) with text documents and result notes", session.targets)
+    : tr("Agent sessions (%1) with text documents", session.targets);
+  return session.resultTextBytes ? tr("Agent sessions (%1) with result notes", session.targets)
+    : tr("Agent sessions (%1)", session.targets);
 }
 
 function providerStatus(item: InstalledProvider) {
@@ -153,8 +161,7 @@ export function LocalProviders(props: {
       return <ExtensionCard kind="local-provider" id={item.id} title={item.name}
         location={session ? undefined : "provider.view/1"}
         icon={<Icon name="layers" size={18} />}
-        summary={session?.resultTextBytes ? tr("Agent sessions (%1) with result notes", session.targets)
-          : session ? tr("Agent sessions (%1)", session.targets) : <bdi dir="ltr">{item.id}</bdi>}
+        summary={session ? sessionSummary(session) : <bdi dir="ltr">{item.id}</bdi>}
         status={providerStatus(item)}
         tone={active() || session?.phase === "active" ? "active" :
           action === "disable" || session?.phase === "unavailable" ? "neutral" : "muted"}
@@ -194,6 +201,7 @@ export function LocalProviders(props: {
             <ul>
               <li>{tr("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders.")}</li>
               <Show when={access().resultTextBytes}>{bytes => <li>{resultNoteNotice(bytes())}</li>}</Show>
+              <Show when={access().documentBytes}>{bytes => <li>{sessionDocumentNotice(bytes())}</li>}</Show>
               <li>{tr("Initial access lasts 24 hours. The combined limit for launches and messages is %1. Extending access does not reset it.",
                 access().operationLimit ?? defaultOperationLimit)}</li>
             </ul>

@@ -13,17 +13,16 @@ host and optional account per session. Kimi requires an existing Kimi Code
 session with a conversation and kimi in sessionAuthority.existingAgents.
 One approval covers starts and sends across hosts for 24h. Default 128.
 Request a total from 1 to 10000, for example "operationLimit":"300".
-OS permissions apply. Share files separately. Keep the desktop running.
+OS permissions apply. Keep the desktop running.
 Disable leaves sessions open. Reconnect offline hosts to finish disabling.
-See docs/provider-sdk.md.
 
 A trusted Linux operator can approve one exact program and selected or
 fresh launch slots once (docs/provider-sessions.md).
 With sessionAuthority.existingSession on the owner, a selected slot
 attaches only the reviewed live conversation with its history and
 permissions. No fallback launch. Modules and messages cannot pick sessions.
-native_step uses targets, start, send and receipt. The result inbox grants
-no control. On each executing host check
+native_step uses targets/start/send/receipt. Optional session.events adds
+events/snapshot. For documents see docs/provider-sessions.md. Check
 sessionAuthority.api for session.owner/1 in hgs extension provider
 --describe. Never fall back to direct launches or sends. A person can
 list local approvals and suspend grants with the operator offline.

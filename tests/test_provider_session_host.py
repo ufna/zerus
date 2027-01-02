@@ -139,20 +139,30 @@ PROBE = r'''
     ticket, = [v.removeprefix("Zerus result ticket ") for v in text.splitlines()
                if v.startswith("Zerus result ticket ")]
 __ANSWER__
-    # A fixture produces answers immediately, even while the sender is
-    # publishing session evidence. Retry only the idempotent result on
-    # transient caller refusal. No launch or input is ever retried.
-    import time
+    # A fixture can read or answer while the sender is publishing evidence.
+    # Retry only the idempotent ticket calls on transient caller refusal.
+    def ticket_call(op, body):
+        for delay in (0, .1, .3):
+            time.sleep(delay)
+            reply = subprocess.run([__CLI__, "extension", "provider", op, "--json"],
+                                   input=json.dumps(body), text=True, capture_output=True, timeout=10)
+            if not reply.returncode or (reply.stdout or reply.stderr).strip() != '{"error":"%s"}' % op:
+                break
+        return reply
+
     result = dict(ticket=ticket, value=value)
     if 'You may add a "text" field' in text:
         result["text"] = "One stone inside the ripe fruit."
-    body = json.dumps(result)
-    for delay in (0, .1, .3):
-        time.sleep(delay)
-        submission = subprocess.run([__CLI__, "extension", "provider", "result", "--json"],
-                                    input=body, text=True, capture_output=True, timeout=10)
-        if not submission.returncode or (submission.stdout or submission.stderr).strip() != '{"error":"result"}':
-            break
+    if "hgs extension provider assignment --json" in text:
+        from hashlib import sha256
+        assignment = ticket_call("assignment", dict(ticket=ticket))
+        assignment.check_returncode()
+        payload = json.loads(assignment.stdout)
+        document = payload["document"]
+        assert payload == dict(document=document, document_sha256=sha256(document.encode()).hexdigest())
+        assert payload["document_sha256"] in text
+        result["document"] = document[::-1]
+    submission = ticket_call("result", result)
     if deferred_start:
         event("Stop", require_success=True, last_assistant_message="OK")
         prompt()
@@ -309,6 +319,9 @@ class SessionHost(unittest.TestCase):
                 del lookup["origin"]
                 if "result_text_bytes" in lookup:
                     self.assertEqual(lookup.pop("result_text_bytes"), 384)
+                lookup.pop("document", None)
+                if "result_document_bytes" in lookup:
+                    self.assertEqual(lookup.pop("result_document_bytes"), 65536)
                 self.lookups[lookup["request"]] = lookup
             output = fixture.custody.run(argv, env=fixture.env, cwd=fixture.project, input=stdin or b"",
                                          capture_output=True, timeout=20, check=True).stdout
@@ -716,6 +729,79 @@ class SessionHost(unittest.TestCase):
             self.assertEqual(len(request["text"].encode()), 1024)
             self.check_recovery(host, request, {"plum": "fruit"})
             self.wait_for_result("claude")
+            self.assertEqual(len(self.sends), 1)
+
+    def test_assignment_and_reply_documents_round_trip_outside_terminal_input(self):
+        header = '# zerus-provider: {"id":"test.tally","name":"Tally","api":"provider.session/1",' \
+                 '"targets":"1","maxTextBytes":"1024","resultTextBytes":"384","documentBytes":"65536"}\n'
+        source = header + TALLY.replace('text="Add 19 and 23"', r'''
+            text="Add 19 and 23", document='Task\t"pear"\n🍐' * 4096, resultDocumentBytes=65536''').replace(
+            'return {"sum": reply["result"]}', '''assert reply["resultDocument"] == request["document"][::-1]
+        return {"sum": reply["result"], "digest": reply["resultDocumentSha256"]}''')
+        with closing(self.install("tally", "claude", source)) as first:
+            request = self.enqueue_send(first)
+            self.assertEqual(len(request["document"].encode()), 65536)
+            self.lose_send_reply(first)
+            self.wait_for_result("claude")
+            (_, message, _), = self.sends
+            receipt = self.fixture.root / "state/input_receipts" / (message + ".json")
+            wire = json.loads(receipt.read_bytes())["submitted_text"]
+            self.assertLess(wire.index("hgs extension provider assignment --json"),
+                            wire.index("hgs extension provider result --json"))
+            self.assertNotIn("pear", wire)
+            self.assertLess(len(wire.encode()), 4096)
+            reply = request["document"][::-1]
+            digest = sha256(reply.encode()).hexdigest()
+            lookup = self.lookups[message]
+            self.assertEqual(self.fixture.cli("receipt", lookup),
+                             dict(status="confirmed", active=True, value=42, document=reply, document_sha256=digest))
+        with closing(self.Host(self.fixture.root / "tally", cli=test_pause.HGS)) as host:
+            self.check_recovery(host, request, dict(sum=42, digest=digest))
+            self.assertNotIn("document", self.fixture.cli("receipt", lookup))
+            self.assertEqual(host.db.execute("SELECT COUNT(*) FROM session_documents").fetchone()[0], 0)
+            self.assertEqual(len(self.sends), 1)
+
+    def test_session_events_replay_the_first_turn_and_signal_a_retention_gap(self):
+        (self.fixture.root / "deferred-start").touch()
+        source = 'API = {"session.events": 1}\n' + TALLY.replace('    if not path.exists():', '''
+    if not path.exists():
+        assert call({"op": "events", "after": 0}) == dict(events=[], cursor=0, gap=False)''')
+        with closing(self.install("tally", "codex", source)) as host:
+            send = self.enqueue_send(host)
+            handle = send["session"]
+            port = host.connect(host.generation)
+            self.assertEqual(port(dict(op="snapshot")), dict(cursor=1, sessions=[
+                dict(handle=handle, active="b", source="pending", last=None)]))
+            self.pump_until(host, lambda: host.step() == {"sum": 42})
+            self.wait_for_result("codex")
+
+            def poll():
+                with host.db:
+                    host.db.execute("UPDATE event_sources SET checked=0")
+                host.pump()
+                return port(dict(op="snapshot"))
+
+            # The first result pins the conversation. The private baseline
+            # taken at acquisition still covers its prompt and Stop hooks.
+            self.assertEqual(poll(), dict(cursor=5, sessions=[
+                dict(handle=handle, active=None, source="available", last="turn_ended")]))
+            expected = [dict(seq=i, kind=kind, session=handle, id=effect) for i, (kind, effect) in enumerate((
+                ("start", "a"), ("send", "b"), ("result", "b"), ("turn_started", None), ("turn_ended", None)), 1)]
+            for after in (0, 3, 5):
+                # Only operator sequence numbers and opaque handles reach the guest.
+                self.assertEqual(port(dict(op="events", after=after)),
+                                 dict(events=expected[after:], cursor=5, gap=False))
+
+            # Simulate Activity retention overtaking the private source cursor.
+            path = self.fixture.root / "state/events.sqlite3"
+            with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
+                db.execute("INSERT INTO events(payload) VALUES('{}'),('{}')")
+                db.execute("DELETE FROM events WHERE seq < (SELECT max(seq) FROM events)")
+            snapshot = poll()
+            self.assertEqual(port(dict(op="events", after=5)), {"gap": True})
+            self.assertGreater(snapshot["cursor"], 5)
+            self.assertEqual(port(dict(op="events", after=snapshot["cursor"])),
+                             dict(events=[], cursor=snapshot["cursor"], gap=False))
             self.assertEqual(len(self.sends), 1)
 
     def catalog_with_reasons(self):

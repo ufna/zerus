@@ -43,6 +43,31 @@ def native_step(path, call):
     return _step(path, call, native=True)
 
 
+def _observe_turns(state, call):
+    """Count observed turn starts for confirmed probes since the last snapshot."""
+    previous = state.get("turns", {})
+    after = previous.get("cursor", 0)
+    names = {handle: name for name, handle in state.get("sessions", {}).items()}
+    page = call({"op": "events", "after": after})
+    # Older hosts can refuse this optional read. Hide old counts.
+    turns = {"cursor": after}
+    if page.get("gap") is True:
+        snapshot = call({"op": "snapshot"})
+        if "sessions" in snapshot:
+            counts = {names[row["handle"]]: 0 for row in snapshot["sessions"] if row["handle"] in names}
+            turns = {"cursor": snapshot["cursor"], "counts": counts}
+    elif page.get("gap") is False:
+        counts = previous.get("counts", {}).copy()
+        for item in page["events"]:
+            name = names.get(item["session"])
+            if name and after < item["seq"] <= page["cursor"]:
+                counts[name] = counts.get(name, 0) + int(item["kind"] == "turn_started")
+                after = item["seq"]
+        turns = {"cursor": page["cursor"], "counts": counts}
+    state["turns"] = turns
+    return page.get("gap") is True
+
+
 def _step(path, call, native):
     """Reconcile one durable request and issue at most one start or send."""
     if path.exists():
@@ -59,6 +84,11 @@ def _step(path, call, native):
             state["reason"] = reply.get("reason", reply.get("status", "invalid-targets"))
         else:
             state["pending"] = _start(state)
+            # Subscribe before launching. A gap snapshot leaves too few
+            # calls for both a receipt and its possible first submission.
+            if native and _observe_turns(state, call):
+                _save(path, state)
+                return _summary(state)
         _save(path, state)
 
     if "reason" in state or len(state["reports"]) == 2:
@@ -75,8 +105,17 @@ def _step(path, call, native):
         _save(path, state)  # A lost return leaves only a receipt check to perform.
         reply = call(request)
 
+    # Read one page when polling a confirmed probe. Only the receipt below
+    # can contribute a health report, even if a result event arrives first.
+    refreshed = False
+    if native and request["op"] == "send":
+        previous = state.get("turns")
+        _observe_turns(state, call)
+        refreshed = previous != state["turns"]
     if reply["status"] in ("unknown", "waiting"):
         # Show the uncertainty without persisting it as a terminal refusal.
+        if refreshed:
+            _save(path, state)
         return dict(_summary(state), reason=reply["status"])
     if reply["status"] != "confirmed":
         state["reason"] = reply.get("reason", reply["status"])
@@ -99,7 +138,7 @@ def _step(path, call, native):
     elif reply.get("cancelled"):
         state["reason"] = "cancelled"
     elif reply.get("result") is None:
-        if not state.get("issued"):
+        if refreshed or not state.get("issued"):
             state["issued"] = True
             _save(path, state)
         return _summary(state)
@@ -120,7 +159,7 @@ def _step(path, call, native):
     return _summary(state)
 
 
-API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notices": 1,
+API = {"view": 1, "command": 1, "outcome": 1, "groups": 1, "notices": 1, "session.events": 1,
        "input.choices": 1, "input.edit": 1, "input.document": 1}
 TITLE_LIMIT = 48
 NOTE_BYTES = 256
@@ -166,6 +205,9 @@ def view(path, event):
     rows = [{"label": "Probe", "value": PROBE_NAMES[selected]},
             {"label": "Status", "value": labels[value]},
             {"label": "Healthy", "value": f"{reports.count(1)} of 2"}]
+    turns = state.get("turns", {}).get("counts", {}).get(PROBE_NAMES[selected])
+    if native and turns is not None:
+        rows.append({"label": "Turns observed", "value": str(turns)})
     actions = [{"id": "next", "label": "Show other probe"}]
     if "input.choices/1" in event.get("features", ()):
         actions.append(dict(id="probe", input="Probe", label="Inspect probe",
