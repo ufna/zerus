@@ -45,10 +45,18 @@ fn result_notice(session: &Value) -> Result<Option<String>> {
 }
 
 // Only an accepted review sends this request. Notes keep their original
-// enable-only acknowledgement. Documents require one on each renewal too.
-fn acknowledge_text(request: &mut Value, session: &Value) -> Result<Option<String>> {
+// enable-only acknowledgement. Documents and interrupts require one on
+// each renewal too, including a retry of an interrupted renewal.
+fn acknowledge_permissions(request: &mut Value, session: &Value) -> Result<Option<String>> {
     let mut notice = result_notice(session)?;
     let notes = notice.is_some();
+    let interrupt = session.get("interrupt");
+    if let Some(value) = interrupt {
+        let authorizing = matches!(request["op"].as_str(), Some("enable" | "renew"));
+        if !authorizing || value.as_u64() != Some(1) {
+            return Err("invalid");
+        }
+    }
     if let Some(value) = session.get("documentBytes") {
         if value.as_u64() != Some(DOCUMENT_BYTES) {
             return Err("invalid");
@@ -62,6 +70,11 @@ fn acknowledge_text(request: &mut Value, session: &Value) -> Result<Option<Strin
     }
     if notes && request["op"] == "enable" {
         request["resultTextBytes"] = json!(RESULT_TEXT_BYTES.to_string());
+    }
+    if interrupt.is_some() {
+        let warning = render(&text!("This provider can request an interruption without asking again. Zerus checks that its message started the current Codex turn and sends Escape at most once to that terminal. New input just after the check can change which turn receives it. Each attempt uses one operation. The session stays open."));
+        notice = Some(with_notice(warning, notice.as_deref()));
+        request["interrupt"] = json!("1");
     }
     Ok(notice)
 }
@@ -176,7 +189,7 @@ fn renewal(request: &mut Value, session: &Value, now: i64) -> Result<Vec<String>
     let slots = renewal_slots(session)?;
     let current = render(&text!("Current deadline %1", deadline(previous)?));
     let proposed = render(&text!("Proposed deadline %1", deadline(expires)?));
-    let notice = acknowledge_text(request, session)?;
+    let notice = acknowledge_permissions(request, session)?;
     let limit = acknowledge_operations(request, session)?;
     let scope = render(&text!("Only the deadline changes. The same sessions, computers and permissions stay in place. The combined limit of %1 for launches and messages does not reset.", limit.to_string()));
     let risk = render(&text!("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders."));
@@ -288,7 +301,7 @@ pub(super) fn review(
         if session["phase"] != "ready" {
             return Err("stale");
         }
-        let notice = acknowledge_text(&mut request, session)?;
+        let notice = acknowledge_permissions(&mut request, session)?;
         let limit = acknowledge_operations(&mut request, session)?;
         let count = session["targets"]
             .as_u64()
@@ -606,7 +619,7 @@ fn document_review_and_acknowledgement_are_independent_of_result_notes() {
             session["resultTextBytes"] = json!(384);
         }
         let mut enable = json!({"op":"enable"});
-        let notice = acknowledge_text(&mut enable, &session).unwrap();
+        let notice = acknowledge_permissions(&mut enable, &session).unwrap();
         let local = local_review(1, "/example", 128, notice.as_deref());
         let mut renew = json!({"op":"renew"});
         let pages = renewal(&mut renew, &session, 300).unwrap();
@@ -653,12 +666,82 @@ fn document_limits_must_come_from_the_checked_inventory() {
         let session = json!({"phase":"active","targets":1,"expires":600,
             "resultTextBytes":384,"documentBytes":bad});
         let mut enable = json!({"op":"enable"});
-        assert_eq!(acknowledge_text(&mut enable, &session), Err("invalid"));
+        assert_eq!(
+            acknowledge_permissions(&mut enable, &session),
+            Err("invalid")
+        );
         assert_eq!(enable, json!({"op":"enable"}));
         let mut renew = json!({"op":"renew"});
         assert_eq!(renewal(&mut renew, &session, 300), Err("invalid"));
         assert_eq!(renew, json!({"op":"renew"}));
     }
+}
+
+#[test]
+fn interrupt_requires_the_pinned_permission_on_enable_and_every_renewal_page() {
+    let mut session = json!({"phase":"active","targets":5,"expires":600,
+        "operationLimit":512,"documentBytes":65536,"resultTextBytes":384,
+        "placements":[{"agent":"codex","computer":"","name":"codex/one"},
+                      {"agent":"claude","computer":""},{"agent":"codex","computer":"desk"},
+                      {"agent":"codex","computer":""},{"agent":"codex","computer":""}]});
+    for permitted in [false, true] {
+        if permitted {
+            session["interrupt"] = json!(1);
+        }
+        let mut enable = json!({"op":"enable"});
+        let notice = acknowledge_permissions(&mut enable, &session).unwrap();
+        let limit = acknowledge_operations(&mut enable, &session).unwrap();
+        let local = local_review(5, "/example", limit, notice.as_deref());
+        let mut renew = json!({"op":"renew"});
+        let pages = renewal(&mut renew, &session, 300).unwrap();
+        assert_eq!(pages.len(), 2);
+        for request in [&enable, &renew] {
+            assert_eq!(
+                request.get("interrupt"),
+                permitted.then(|| json!("1")).as_ref()
+            );
+        }
+        for page in pages.iter().chain([&local]) {
+            assert_eq!(page.contains("Escape"), permitted);
+            assert!(page.contains("512") && page.contains("64 ") && page.contains("384"));
+        }
+        let mut partial = session.clone();
+        partial["phase"] = json!("renewing");
+        partial["renewUntil"] = json!(86700);
+        let mut retry = json!({"op":"renew"});
+        assert_eq!(renewal(&mut retry, &partial, 301).unwrap(), pages);
+        assert_eq!(retry, renew);
+    }
+}
+
+#[test]
+fn only_the_inventory_can_request_interrupts() {
+    for op in ["enable", "renew"] {
+        for supplied in [json!(true), json!("1"), json!(1)] {
+            let forged = json!({"op":op,"id":"example.probe","generation":"c".repeat(32),
+                "interrupt":supplied});
+            assert_eq!(super::validate(&forged), Err("invalid"));
+        }
+        for bad in [
+            json!("1"),
+            json!(true),
+            json!(false),
+            json!(null),
+            json!(0),
+            json!(1.0),
+            json!(2),
+            json!([]),
+            json!({}),
+        ] {
+            let mut req = json!({"op":op});
+            let session = json!({"interrupt":bad,"documentBytes":65536});
+            assert_eq!(acknowledge_permissions(&mut req, &session), Err("invalid"));
+            assert_eq!(req, json!({"op":op}));
+        }
+    }
+    let forged = json!({"op":"enable","id":"example.probe","generation":"c".repeat(32),
+        "targets":[{"agent":"codex","computer":"","interrupt":true}]});
+    assert_eq!(super::validate(&forged), Err("invalid"));
 }
 
 #[test]

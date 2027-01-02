@@ -56,6 +56,49 @@ impl Fixture {
 }
 
 #[test]
+fn interruption_is_opt_in_for_a_codex_slot_and_cannot_be_added_to_a_live_grant() {
+    let f = Fixture::new();
+    assert_eq!(
+        command(&["--describe".into()]).unwrap()["sessionAuthority"]["interrupt"],
+        1
+    );
+    let grant = f.grant();
+    let mut review = f.approval.clone();
+    for bad in [Value::Null, json!(false), json!("1"), json!(1), json!([])] {
+        review["slots"][0]["interrupt"] = bad;
+        assert!(f.call("authorize", &review).is_err());
+    }
+    review["slots"][0]["interrupt"] = json!(true);
+    assert_eq!(f.call("authorize", &review), Err("authority"));
+    let renew = json!({"request":fresh(),"grant":grant["grant"],"approval":review,
+        "expires":now().unwrap()+4100,"check":true});
+    assert_eq!(f.call("renew", &renew), Err("authority"));
+    f.call("revoke", &f.control(&grant)).unwrap();
+    let mut next = f.successor(&grant);
+    next["slots"][0]["interrupt"] = json!(true);
+    assert_eq!(f.call("authorize", &next), Err("authority"));
+
+    let mut f = Fixture::new();
+    f.approval["slots"][0]["interrupt"] = json!(true);
+    let mut other = f.approval.clone();
+    other["slots"][0]["agent"] = json!("claude");
+    assert_eq!(f.call("authorize", &other), Err("slot"));
+    let grant = f.grant();
+    assert_eq!(f.grant(), grant);
+    let mut request = f.request(&grant);
+    request["origin"] = json!([]);
+    assert_eq!(f.call("interrupt", &request), Err("input"));
+    f.call("revoke", &f.control(&grant)).unwrap();
+    let mut next = f.successor(&grant);
+    next["slots"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("interrupt");
+    assert_eq!(f.call("authorize", &next), Err("authority"));
+    f.call("authorize", &f.successor(&grant)).unwrap();
+}
+
+#[test]
 fn a_server_choice_is_explicit_and_never_part_of_legacy_slot_bytes() {
     let f = Fixture::new();
     let mut slot = f.approval["slots"][0].clone();
@@ -456,6 +499,19 @@ fn returning_control_requires_both_revoke_and_known_delivery() {
     .unwrap();
     assert!(discard());
     check(false);
+    // Even an old admission with an unlocked sender file cannot prove
+    // the tmux helper for an interrupt has exited after an owner crash.
+    db.execute(
+        "UPDATE admissions SET operation='interrupt' WHERE request=?",
+        [&request],
+    )
+    .unwrap();
+    assert!(!discard());
+    db.execute(
+        "UPDATE admissions SET operation='send' WHERE request=?",
+        [&request],
+    )
+    .unwrap();
     fs::rename(&path, state.join("held")).unwrap();
     assert!(!discard());
     use std::os::unix::fs::OpenOptionsExt;

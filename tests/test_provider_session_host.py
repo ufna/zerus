@@ -86,6 +86,10 @@ if turn_probe.is_dir():
             if time.monotonic() >= deadline:
                 raise TimeoutError(stage)
             if select.select([0], [], [], .01)[0]:
+                if stage == "working" and (turn_probe / "record").exists():
+                    with (turn_probe / "keys").open("ab") as keys:
+                        keys.write(os.read(0, 4096))
+                    continue
                 raise AssertionError("unexpected terminal input")
 
     append("session_meta", id=sid)
@@ -395,11 +399,16 @@ class SessionHost(unittest.TestCase):
         self.enterContext(patch.object(Host, "_run", run))
         self.enterContext(patch.object(Host, "connect", watch))
 
-    def install(self, name, agent, source, *, per_hour=None, existing=None, model=None, effort=None, server=None):
+    def install(self, name, agent, source, *, per_hour=None, existing=None, model=None, effort=None, server=None,
+                interrupt=False):
         root = self.fixture.root / name
         program = root.with_suffix(".py")
-        program.write_text(source)
         slot = dict(agent=agent, folder=str(self.fixture.project))
+        if interrupt:
+            slot["interrupt"] = True
+            source = ('# zerus-provider: {"id":"test.' + name + '","name":"Probe","api":"provider.session/1",'
+                      '"targets":"1","interrupt":"1"}\n' + source)
+        program.write_text(source)
         if server is None:
             slot["account"] = "native-" + agent
         else:
@@ -980,6 +989,86 @@ class SessionHost(unittest.TestCase):
         self.assertEqual((response.returncode, response.stdout), (1, ""))
         self.assertEqual(json.loads(response.stderr), expected)
 
+    @staticmethod
+    def interrupt_request(query, proof):
+        body = {k: query[k] for k in ("grant", "key", "target", "slot", "origin")}
+        wire = dict(send=query["request"], input_sha256=query["input_sha256"], turn=proof)
+        return dict(body, wire=json.dumps(wire), request=native.uid(), input_sha256="d" * 64)
+
+    def test_one_provider_escape_survives_a_lost_settlement_and_revoke(self):
+        probe = self.fixture.root / "turn-probe"
+        probe.mkdir()
+        (probe / "record").touch()
+        origin = self.existing("codex")
+        read = self.fixture.cli
+        with closing(self.install("tally", "codex", TALLY, existing=origin, interrupt=True)) as host:
+            target, = host.targets
+            self.enqueue_send(host)
+            self.pump_until(host, lambda: bool(self.sends))
+            (_, send, _), = self.sends
+            self.fixture.wait((probe / "working").exists)
+            query = dict(self.lookups[send], owner=self.machine, target=target, slot=0, origin=origin)
+            proof = read("turn", query)["turn"]
+            stop = self.interrupt_request(query, proof)
+            intent = json.loads(stop["wire"])
+            for change in (dict(turn="f"*64), dict(send=native.uid()), dict(input_sha256="0"*64),
+                           dict(extra=True)):
+                denied = dict(stop, wire=json.dumps(dict(intent, **change)), request=native.uid())
+                self.assertEqual(read("interrupt", denied), {"status": "refused"})
+            self.assertFalse((probe / "keys").exists())
+            expected = dict(status="submitted", owner=self.machine, request=stop["request"], send=send, turn=proof)
+            self.assertEqual(read("interrupt", stop), expected)
+            keys = probe / "keys"
+            self.fixture.wait(lambda: keys.exists() and keys.stat().st_size)
+            self.assertEqual(read("interrupt", stop), expected)
+            read("interrupt", dict(stop, wire=stop["wire"] + " "), error="conflict")
+            lookup = {k: stop[k] for k in ("grant", "key", "request", "input_sha256")}
+            # Simulate the issuer exiting between its native receipt and
+            # the owner ledger commit. Neither a new UUID nor a lost
+            # reply should allow another keystroke.
+            with closing(sqlite3.connect(self.fixture.root / "state/provider-inbox-v1/results.sqlite3")) as db:
+                db.execute("UPDATE admissions SET outcome=NULL WHERE request=?", (stop["request"],))
+                db.commit()
+                self.assertEqual(read("interrupt", dict(stop, request=native.uid())), {"status": "refused"})
+                self.assertEqual(read("action", lookup), expected)
+                self.assertEqual(db.execute("SELECT remaining FROM delegations").fetchone(), (17,))
+                self.assertEqual(db.execute("SELECT value,abandoned FROM requests").fetchone(), (None, 0))
+                db.execute("UPDATE admissions SET outcome=NULL WHERE request=?", (stop["request"],))
+                db.commit()
+                host.revoke()
+                self.assertEqual(read("action", lookup), expected)
+                self.assertEqual(db.execute("SELECT count(*) FROM interrupt_pins").fetchone(), (1,))
+            self.assertEqual(keys.read_bytes(), b"\x1b")
+
+    def interrupt_race(self, change):
+        probe = self.fixture.root / "turn-probe"
+        probe.mkdir()
+        (probe / "record").touch()
+        origin = self.existing("codex")
+        with closing(self.install("tally", "codex", TALLY, existing=origin, interrupt=True)) as host:
+            target, = host.targets
+            self.enqueue_send(host)
+            self.pump_until(host, lambda: bool(self.sends))
+            (_, send, _), = self.sends
+            self.fixture.wait((probe / "working").exists)
+            query = dict(self.lookups[send], owner=self.machine, target=target, slot=0, origin=origin)
+            stop = self.interrupt_request(query, self.fixture.cli("turn", query)["turn"])
+            # Make the competing change visible at the admission commit,
+            # after positive native proof and before the terminal writer.
+            with closing(sqlite3.connect(self.fixture.root / "state/provider-inbox-v1/results.sqlite3")) as db:
+                db.execute("CREATE TRIGGER race AFTER INSERT ON interrupt_pins BEGIN " + change + "; END")
+                db.commit()
+                self.assertEqual(self.fixture.cli("interrupt", stop), {"status": "refused"})
+                self.assertEqual(db.execute("SELECT send FROM interrupt_pins").fetchall(), [(send,)])
+            self.assertFalse((probe / "keys").exists())
+            self.assertFalse((self.fixture.root / "state/interrupt_receipts" / (stop["request"] + ".json")).exists())
+
+    def test_answer_at_interrupt_admission_prevents_escape(self):
+        self.interrupt_race("UPDATE requests SET value=1 WHERE request=new.send")
+
+    def test_revocation_at_interrupt_admission_prevents_escape(self):
+        self.interrupt_race("UPDATE scopes SET revoked=1")
+
     def test_owner_turn_requires_the_current_native_turn_of_the_admitted_send(self):
         probe = self.fixture.root / "turn-probe"
         probe.mkdir()
@@ -1000,6 +1089,10 @@ class SessionHost(unittest.TestCase):
             current = read("turn", query)
             self.assertEqual(current, dict(status="current", request=request, turn=current.get("turn")))
             self.assertRegex(current["turn"], r"^[0-9a-f]{64}\Z")
+            # A matching proof on an earlier installation has no authority.
+            stop = self.interrupt_request(query, current["turn"])
+            self.assertEqual(read("interrupt", stop), {"status": "refused"})
+            self.assertEqual(read("turn", query), current)
             for other in (dict(query, request=native.uid()), dict(query, input_sha256="b" * 64)):
                 self.assertEqual(read("turn", other), dict(status="unproven", request=other["request"]))
             read("turn", dict(query, key=native.uid()), error="authority")

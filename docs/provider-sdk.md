@@ -118,6 +118,10 @@ and the [agenda](../examples/extensions/workshop_agenda.py) reads one.
 For [session events](provider-sessions.md#session-events-and-recovery)
 declare `API["session.events"] = 1`. Record the cursor with your state.
 Use receipts for completion even after observing an end of turn.
+For [one interruption of your own Codex job](provider-sessions.md#interrupt-a-submitted-job)
+request `"interrupt":"1"` in the session header and declare
+`API["session.interrupt"] = 1`. Use the original send ID and handle.
+Confirmation means Escape was submitted. Keep the result ticket open.
 
 The target count is a **decimal string** from `"1"` to `"16"` without
 leading zeros, spaces or signs. Each target is one session. You can use

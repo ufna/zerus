@@ -1,4 +1,4 @@
-//! Read-only origin for a result published on its worker's own machine.
+//! Owner-local worker identity, evidence and guarded turn interruption.
 //! A launch ID can survive a resume. Keep the entire origin with the request
 //! and compare it again at admission. A session name is only a lookup hint.
 use super::{
@@ -17,7 +17,10 @@ use std::{
 use uuid::Uuid;
 
 mod events;
+mod interrupt;
 mod turn;
+
+pub(crate) use interrupt::interrupt_submitted;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

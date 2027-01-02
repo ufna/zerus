@@ -16,6 +16,7 @@ type SessionAccess = {
   placements?: readonly Placement[];
   resultTextBytes?: 384;
   documentBytes?: 65_536;
+  interrupt?: 1;
   operationLimit?: number;
 };
 export type InstalledProvider = {
@@ -62,12 +63,14 @@ export function canRenewProvider(item: InstalledProvider) {
 
 function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return;
-  const { targets, phase, expires, renewUntil, placements, resultTextBytes, documentBytes, operationLimit } = value as SessionAccess;
+  const { targets, phase, expires, renewUntil, placements, resultTextBytes, documentBytes, interrupt, operationLimit } = value as SessionAccess;
   if (resultTextBytes !== undefined && resultTextBytes !== 384) return;
   if (documentBytes !== undefined && documentBytes !== 65_536) return;
+  if (interrupt !== undefined && interrupt !== 1) return;
   if (operationLimit !== undefined && (!Number.isInteger(operationLimit) || operationLimit < 1 || operationLimit > 10_000)) return;
   if (Object.keys(value).length !== 3 + Number(placements !== undefined) + Number(resultTextBytes !== undefined) +
-      Number(documentBytes !== undefined) + Number(operationLimit !== undefined) + Number(phase === "renewing")) return;
+      Number(documentBytes !== undefined) + Number(interrupt !== undefined) +
+      Number(operationLimit !== undefined) + Number(phase === "renewing")) return;
   if (!Number.isInteger(targets) || targets < 1 || targets > sessionTargetLimit ||
       !["ready", "enrolling", "active", "renewing", "closing", "expired", "ended", "unavailable"].includes(phase) ||
       enabled !== (phase === "active") ||
@@ -76,7 +79,7 @@ function sessionAccess(value: unknown, enabled: boolean): SessionAccess | undefi
   if (phase === "renewing" && (!expires || !renewUntil || !Number.isSafeInteger(renewUntil) ||
       renewUntil <= expires || renewUntil > Math.min(253402300799, expires + 86400))) return;
   const access = { targets, phase, expires, ...(renewUntil && { renewUntil }), ...(resultTextBytes && { resultTextBytes }),
-    ...(documentBytes && { documentBytes }),
+    ...(documentBytes && { documentBytes }), ...(interrupt && { interrupt }),
     ...(operationLimit !== undefined && operationLimit !== defaultOperationLimit && { operationLimit }) };
   if (placements === undefined) return access;
   if (expires === null || !Array.isArray(placements) || placements.length !== targets) return;

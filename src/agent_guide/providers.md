@@ -21,8 +21,8 @@ fresh launch slots once (docs/provider-sessions.md).
 With sessionAuthority.existingSession on the owner, a selected slot
 attaches only the reviewed live conversation with its history and
 permissions. No fallback launch. Modules and messages cannot pick sessions.
-native_step uses targets/start/send/receipt. Optional session.events adds
-events/snapshot. For documents see docs/provider-sessions.md. Check
+native_step uses targets/start/send/receipt. See docs/provider-sessions.md
+for events, documents and opt-in interrupt of an owned Codex turn. Check
 sessionAuthority.api for session.owner/1 in hgs extension provider
 --describe. Never fall back to direct launches or sends. A person can
 list local approvals and suspend grants with the operator offline.

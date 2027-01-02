@@ -256,12 +256,13 @@ def outcome(path, event):
 
 #[test]
 fn session_installation_uses_native_scope_and_the_same_private_registry() {
-    session_installation(false, 128);
-    session_installation(true, 128);
-    session_installation(true, 512);
+    session_installation(false, 128, false);
+    session_installation(true, 128, false);
+    session_installation(true, 512, false);
+    session_installation(true, 512, true);
 }
 
-fn session_installation(notes: bool, limit: u64) {
+fn session_installation(notes: bool, limit: u64, interrupt: bool) {
     if !program_available() {
         return;
     }
@@ -276,6 +277,9 @@ fn session_installation(notes: bool, limit: u64) {
     }
     if limit != 128 {
         header.push_str(&format!(r#","operationLimit":"{limit}""#));
+    }
+    if interrupt {
+        header.push_str(r#","interrupt":"1""#);
     }
     let program = source.replacen(r#""targets":"3""#, &header, 1);
     let installed = invoke(json!({"op":"add","source":program})).unwrap();
@@ -307,6 +311,18 @@ fn session_installation(notes: bool, limit: u64) {
     } else {
         assert!(row["session"].get("operationLimit").is_none());
     }
+    if interrupt {
+        assert_eq!(row["session"]["interrupt"], 1);
+        assert_eq!(invoke(approve.clone()), Err("invalid"));
+        approve["interrupt"] = json!("0");
+        assert_eq!(invoke(approve.clone()), Err("invalid"));
+        approve["interrupt"] = json!("1");
+    } else {
+        assert!(row["session"].get("interrupt").is_none());
+        let mut extra = approve.clone();
+        extra["interrupt"] = json!("1");
+        assert_eq!(invoke(extra), Err("invalid"));
+    }
     assert_eq!(validate(&approve), Err("invalid"));
     assert_eq!(
         validate(&json!({"op":"tick","id":id,"generation":row["generation"]})),
@@ -329,17 +345,18 @@ op = sys.argv[3]
 if op == 'access':
     print(json.dumps(dict(owner=machine)))
 elif op == '--describe':
-    print(json.dumps(dict(sessionAuthority=dict(api='session.owner/1',resultTextBytes=384))))
+    print(json.dumps(dict(sessionAuthority=dict(api='session.owner/1',resultTextBytes=384,turn=1,interrupt=1))))
 elif op == 'authorize':
     grant = json.load(sys.stdin)
     assert len(grant['slots']) == 3 and grant['limit'] == EXPECTED_LIMIT
     assert all(len(s['expected_directory']) == 2 for s in grant['slots'])
+    assert all(s.get('interrupt') is True if INTERRUPT else 'interrupt' not in s for s in grant['slots'])
     print(json.dumps(dict(owner=machine, grant='11111111-1111-4111-8111-111111111111', key=grant['key'])))
 elif op == 'revoke':
     print(json.dumps(dict(status='revoked')))
 else:
     sys.exit(1)
-"#.replace("EXPECTED_LIMIT", &limit.to_string())).unwrap();
+"#.replace("EXPECTED_LIMIT", &limit.to_string()).replace("INTERRUPT", if interrupt { "True" } else { "False" })).unwrap();
     fs::set_permissions(&owner, fs::Permissions::from_mode(0o700)).unwrap();
     let enabled = invoke(approve).unwrap();
     assert_eq!(
@@ -349,6 +366,10 @@ else:
     assert_eq!(
         enabled["providers"][0]["session"].get("operationLimit"),
         row["session"].get("operationLimit")
+    );
+    assert_eq!(
+        enabled["providers"][0]["session"].get("interrupt"),
+        row["session"].get("interrupt")
     );
     let generation = &enabled["providers"][0]["generation"];
     let tick = json!({"op":"tick","id":id,"generation":generation});

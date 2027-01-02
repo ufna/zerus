@@ -43,6 +43,8 @@ class Renewal(unittest.TestCase):
                 result["sessionAuthority"]["renew"] = True
             if getattr(self, "documents", False):
                 result["sessionAuthority"]["documentBytes"] = 65536
+            if hasattr(self, "interrupt_api"):
+                result["sessionAuthority"].update(self.interrupt_api)
             return manager._bytes(result)
         if argv[-2] != "renew" and not argv[-1].endswith("renew --json"):
             return fixtures.Installed.cli(self, host, argv, stdin)
@@ -178,6 +180,35 @@ class Renewal(unittest.TestCase):
         self.assertFalse(self.attempts)
         self.documents = True
         self.assertEqual(self.extend(documentBytes="65536")["session"]["expires"], self.end)
+
+    def test_interrupt_renewal_rechecks_consent_and_each_affected_owner(self):
+        ended, = self.change(self.row, "disable")
+        self.change(ended, "remove")
+        source = fixtures.WORKROOM.read_text().replace('"targets"', '"interrupt":"1","targets"', 1)
+        ready, = self.request("add", source=source)["providers"]
+        self.assertEqual(ready["session"]["interrupt"], 1)
+        self.interrupt_api = dict(interrupt=1, turn=1)
+        self.row = self.configure(ready, self.plan, interrupt="1")
+        self.now += 3600
+        self.end = self.now + 86400
+        for kwargs in ({}, {"interrupt": 1}, {"interrupt": "2"}):
+            with self.assertRaisesRegex(manager.Failure, "invalid"):
+                self.extend(**kwargs)
+        for field in ("turn", "interrupt"):
+            self.interrupt_api[field] = True
+            with self.assertRaisesRegex(manager.Failure, "settings_unsupported"):
+                self.extend(interrupt="1")
+            self.interrupt_api[field] = 1
+            self.assertFalse(self.attempts)
+            self.assertEqual(self.request("list")["providers"], [self.row])
+        self.assertEqual(self.extend(interrupt="1")["session"]["expires"], self.end)
+        slots = [slot for item in self.attempts for slot in item["approval"]["slots"]]
+        self.assertEqual(len(slots), 3)
+        for slot in slots:
+            if slot["agent"] == "codex":
+                self.assertIs(slot["interrupt"], True)
+            else:
+                self.assertNotIn("interrupt", slot)
 
     def test_custom_budget_survives_renewal_and_fences_old_history_past_128(self):
         ended, = self.change(self.row, "disable")

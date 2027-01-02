@@ -247,11 +247,16 @@ def _verified(host, row):
         _check(len(owners) == 1 and owners[0]["alias"] is None, "store")
     routes = {r["machine"]: r["alias"] for r in owners}
     _check(_existing_slots(host.targets.values()), "store")
+    interrupt = Host.interrupt_enabled(row["program"])
     slots, placements = {}, []
     for key, target in host.targets.items():
         spec, = target["slots"]
         machine = target["machine"]
         _check(_id(machine) and routes[machine] == target.get("alias"), "store")
+        if interrupt and spec["agent"] == "codex":
+            _check(custom and spec.get("interrupt") is True, "store")
+        else:
+            _check("interrupt" not in spec, "store")
         if not custom:
             _check(set(target) == {"machine", "slots"} and set(spec) == {"folder", "agent", "expected_directory"}
                    and spec["agent"] == "codex" and target == next(iter(host.targets.values())), "store")
@@ -352,6 +357,7 @@ def _reservations(db, host, row, *, advance=False):
 
 def _entry(root, cli, row, db, *, inventory=False, ticking=False):
     phase, expires, placements = "ready", None, None
+    interrupt = False
     result_limit = 0
     document_limit = 0
     limit = DEFAULT_OPERATIONS
@@ -361,6 +367,7 @@ def _entry(root, cli, row, db, *, inventory=False, ticking=False):
                (header["id"], header["name"]) == (row["id"], row["name"]) and
                header["targets"] == str(row["targets"]), "store")
         _, result_limit = _session_limits(header)
+        interrupt = Host.interrupt_enabled(row["program"])
         document_limit = Host.document_bytes(row["program"])
         limit = operation_limit(header)
         if row["owner_generation"] is not None:
@@ -390,6 +397,8 @@ def _entry(root, cli, row, db, *, inventory=False, ticking=False):
         session["resultTextBytes"] = result_limit
     if document_limit:
         session["documentBytes"] = document_limit
+    if interrupt:
+        session["interrupt"] = 1
     if placements is not None:
         session["placements"] = placements
     return dict(id=row["id"], name=row["name"], digest=row["digest"], generation=pin,
@@ -400,6 +409,14 @@ def _enroll(root, db, cli, row, scope, targets):
     # Allocate a fresh journal on every pre-contact attempt. A crash before
     # the registry commit can leave an inert file, never a live grant.
     installation = opaque()
+    # Derive the right from the reviewed program. The renderer cannot add
+    # rights to a target. Pin the full registration even for one folder.
+    interrupt = Host.interrupt_enabled(row["program"])
+    if interrupt:
+        for target in targets:
+            slot, = target["slots"]
+            if slot["agent"] == "codex":
+                slot["interrupt"] = True
     review = dict(package=row["id"], project=str(uuid.UUID(hex=installation)),
                   sha256=row["digest"], limit=_limit(row), expires=int(time.time()) + 86400,
                   targets=targets)
@@ -420,8 +437,9 @@ def _enroll(root, db, cli, row, scope, targets):
         # Never issue an approval before a reopenable registration. Losing
         # the response cannot authorize a second grant under a fresh key.
         _check(list(host.targets.values()) == targets, "store")
-        registration = _registration(host, _owners(host)) if "targets" in scope else host.generation
-        if "targets" in scope:
+        custom = "targets" in scope or interrupt
+        registration = _registration(host, _owners(host)) if custom else host.generation
+        if custom:
             db.execute("""CREATE TABLE IF NOT EXISTS session_reservations(
                        installation TEXT PRIMARY KEY, spent INTEGER NOT NULL, digest BLOB NOT NULL,
                        contacted BLOB NOT NULL, closing INTEGER NOT NULL)""")
@@ -750,6 +768,9 @@ def dispatch(root, req, *, cli):
             if op in ("enable", "renew") and "operationLimit" in entry["session"]:
                 fields.add("operationLimit")
                 _check(req.get("operationLimit") == str(entry["session"]["operationLimit"]))
+            if op in ("enable", "renew") and "interrupt" in entry["session"]:
+                fields.add("interrupt")
+                _check(req.get("interrupt") == "1")
             _check(set(req) == fields)
             _check(entry["generation"] == req["generation"], "stale")
             if op == "enable":

@@ -130,6 +130,15 @@ def _can_rotate(host):
     _check(not host.program_pinned(), "owner pinned the approved program")
 
 
+def _compatible(host, old, program):
+    _check(host.message_limits(program)[1] == host.message_limits(old)[1],
+           "changing result text requires a fresh installation")
+    _check(host.document_bytes(program) == host.document_bytes(old),
+           "changing document access requires a fresh installation")
+    _check(host.interrupt_enabled(program) == host.interrupt_enabled(old),
+           "changing interrupt access requires a fresh installation")
+
+
 def _stage(host, path, digest, schema, undo):
     # One exclusive lease for the source read, checkpoint copy and durable fence.
     # Receipt reconciliation changes the ledger only, never the private checkpoint.
@@ -154,10 +163,7 @@ def _stage(host, path, digest, schema, undo):
             program = _program(path, digest, schema, session=True)
         _check(0 < len(program) <= SESSION_PROGRAM_BYTES and digest != old["digest"]
                and sha256(program).hexdigest() == digest, "invalid replacement")
-        _check(host.message_limits(program)[1] == host.message_limits(old["program"])[1],
-               "changing result text requires a fresh installation")
-        _check(host.document_bytes(program) == host.document_bytes(old["program"]),
-               "changing document access requires a fresh installation")
+        _compatible(host, old["program"], program)
         token = str(uuid.uuid4())
         current, staged = state_dir(host), host.root / ("data-" + token)
         current.mkdir(mode=0o700, exist_ok=True)
@@ -233,6 +239,8 @@ def cancel(host):
 def _draining(host):
     return (host.db.execute("""SELECT 1 FROM effects WHERE op='start'
                                AND state NOT IN ('confirmed','refused') LIMIT 1""").fetchone()
+            or host.db.execute("""SELECT 1 FROM effects WHERE op='interrupt'
+                                  AND state IN ('reserved','unknown') LIMIT 1""").fetchone()
             or host.db.execute("""SELECT 1 FROM effects WHERE op='send' AND result IS NULL
                                   AND state!='refused' LIMIT 1""").fetchone())
 
@@ -254,10 +262,7 @@ def _verified(host):
            and release["candidate_digest"] != old["digest"]
            and type(release["candidate_version"]) is int and 1 <= release["candidate_version"] < 2**31,
            "damaged candidate")
-    _check(host.message_limits(program)[1] == host.message_limits(old["program"])[1],
-           "changing result text requires a fresh installation")
-    _check(host.document_bytes(program) == host.document_bytes(old["program"]),
-           "changing document access requires a fresh installation")
+    _compatible(host, old["program"], program)
     _deadline(host, old)
     return old, release
 

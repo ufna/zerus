@@ -2,6 +2,7 @@
 from contextlib import closing
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -594,10 +595,10 @@ class Operator(unittest.TestCase):
             for op in ("authorize", "events", "turn"):
                 with self.assertRaisesRegex(RuntimeError, "unverified local caller"):
                     pending._provider(remote, op, {})
-            for op in ("start", "send"):
+            for op in ("start", "send", "interrupt"):
                 self.assertEqual(pending._provider(remote, op, {}), {"status": "refused"})
             pending.remove()
-        self.assertEqual(len(invocations), 6)
+        self.assertEqual(len(invocations), 7)
 
     def test_approval_rejected_before_enrollment(self):
         for limit in (False, 0, 10001, 1.5):
@@ -1545,3 +1546,324 @@ class Operator(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.install()
         self.assertEqual(self.start(1)["reason"], "limit")
+
+
+class Interrupts(unittest.TestCase):
+    setUp = Operator.setUp
+    fake = Operator.fake
+    install = Operator.install
+    start = Operator.start
+    existing = Operator.existing
+
+    HEADER = (b'# zerus-provider: {"id":"fixture.demo","name":"Fixture","api":"provider.session/1",'
+              b'"targets":"2","interrupt":"1"}\n')
+    WAIT = {"status": "waiting", "active": True}
+
+    def prepare(self, *, grant=True, code=b""):
+        self.origin = self.existing()
+        if grant:
+            self.review["targets"][0]["slots"][0]["interrupt"] = True
+        header = self.HEADER.replace(b"fixture.demo", self.review["package"].encode())
+        self.program.write_bytes(header + (code or b'def native_step(path, call): return {}'))
+        self.review["sha256"] = host._hash(self.program.read_bytes())
+        self.api = dict(api="session.owner/1", existingSession=True, interrupt=1, turn=1)
+        self.transport.side_effect = lambda argv, data: (
+            host._bytes(dict(sessionAuthority=self.api)) if argv[-1] == "--describe" else self.fake(argv, data))
+
+    def setup_send(self, **kwargs):
+        self.prepare(**kwargs)
+        h = self.install()
+        self.start(0)
+        row = h.db.execute("SELECT * FROM effects").fetchone()
+        h._record(row, "confirmed", origin=host._bytes(self.origin))
+        self.job = dict(op="send", id="job", session=row["handle"], text="please review")
+        self.stop = dict(op="interrupt", id="stop", session=row["handle"], expected=self.job["id"])
+        self.lookup = dict(op="receipt", request=self.stop)
+        self.assertEqual(self.port(self.job), {"status": "unknown"})
+        send = h.db.execute("SELECT * FROM effects WHERE id='job'").fetchone()
+        h._record(send, "confirmed", name=self.origin["name"], origin=host._bytes(self.origin),
+                  wire=host._bytes(dict(text="please review")), delivery="submitted")
+        self.send = h.db.execute("SELECT * FROM effects WHERE id='job'").fetchone()
+        self.current = dict(status="current", request=send["request"], turn="b"*64)
+        return h
+
+    def submitted(self, h):
+        return dict(status="submitted", request=h.audit()[-1]["request"], owner=self.machine,
+                    send=self.send["request"], turn=self.current["turn"])
+
+    def test_strict_separate_slot_and_manifest_then_owner_capability_before_enrollment(self):
+        for value in (b'1', b'null', b'true', b'"true"', b'"0"', b'"1","interrupt":"1"'):
+            with self.assertRaises(ValueError):
+                host.Host.session_envelope(self.HEADER.replace(b'"1"', value))
+        for spec in (dict(interrupt=1), dict(interrupt=None), dict(interrupt=False),
+                     dict(interrupt="1"), dict(agent="claude", interrupt=True)):
+            self.review["targets"][0]["slots"][0] = dict(agent="codex", folder="/tmp") | spec
+            with self.assertRaisesRegex(ValueError, "invalid launch slot"):
+                self.install()
+        self.review["targets"][0]["slots"][0].update(agent="codex", interrupt=True)
+        with self.assertRaisesRegex(ValueError, "matching session header"):
+            self.install()
+        self.assertFalse(self.calls)
+        self.prepare()
+        with closing(host.Host.prepare(self.root, self.program, self.review, cli=self.cli)) as h:
+            self.assertEqual(json.loads(h.db.execute("SELECT targets FROM installation").fetchone()[0])[0],
+                             "session.owner/1+interrupt/1")
+            for feature in ("turn", "interrupt"):
+                for bad in (None, True, 2, "1"):
+                    self.api[feature] = bad
+                    with self.assertRaises(host.UnsupportedSettings):
+                        h.enroll()
+                    self.assertFalse(h.db.execute("SELECT attempted FROM owners").fetchone()[0])
+                self.api[feature] = 1
+            h.enroll()
+            slots = json.loads(h.db.execute("SELECT approval FROM owners").fetchone()[0])["slots"]
+            self.assertIs(slots[0]["interrupt"], True)
+            self.assertNotIn("interrupt", slots[1])
+
+    def test_legacy_manifest_and_unapproved_slot_never_charge_an_interrupt(self):
+        h = self.install()
+        attempt = dict(op="interrupt", id="stop", session="b"*32, expected="send")
+        self.assertEqual(self.port(attempt), protocol.refused("permission"))
+        self.assertFalse(h.audit())
+        self.root = self.root.with_name("new")
+        h = self.setup_send(grant=False)
+        self.assertEqual(self.port(self.stop), protocol.refused("permission"))
+        self.assertEqual(len(h.audit()), 2)
+
+    def test_api_opt_in_is_checked_in_the_guest_before_both_dispatch_and_receipt(self):
+        for level in ("None", "True", "2", "1"):
+            self.root = self.root.with_name(level)
+            code = ('API = {"session.interrupt":' + level + '}\n'
+                    'def native_step(path, call):\n'
+                    '    q = dict(op="interrupt", id="stop", session=path.read_text(), expected="job")\n'
+                    '    return dict(before=call(dict(op="receipt", request=q)), stop=call(q))\n')
+            h = self.setup_send(code=code.encode())
+            h.state_dir.mkdir(mode=0o700)
+            (h.state_dir / "checkpoint").write_text(self.stop["session"])
+            with closing(host.channel.Worker(h, self.root, h.generation, self.program, False,
+                                             session=True, state_dir=h.state_dir)) as worker:
+                report = worker.step(h, [], native=True)
+            if level == "1":
+                self.assertEqual(report, dict(before={"status": "absent"}, stop={"status": "unknown"}))
+            else:
+                self.assertEqual(report, dict.fromkeys(("before", "stop"), protocol.refused("permission")))
+                self.assertEqual(len(h.audit()), 2)
+
+    @unittest.skipUnless(os.environ.get("ZERUS_LAB_BWRAP") == "1", "opt-in Linux mounts")
+    def test_independent_guests_decide_when_to_interrupt_on_the_same_host(self):
+        deadline = b"""
+import json, time
+API = {"session.interrupt": 1, "session.events": 1}
+def native_step(path, call):
+    if time.time() < json.loads(path.read_text())["deadline"]:
+        return {"status": "in_time"}
+    timer = call({"op": "snapshot"})["sessions"][0]
+    return call(dict(op="interrupt", id="late", session=timer["handle"], expected=timer["active"]))
+"""
+        preview = b"""
+import json
+API = {"session.interrupt": 1}
+def native_step(path, call):
+    data = json.loads(path.read_text())
+    if data["render"] == data["revision"]:
+        return {"status": "current"}
+    job = data["job"]
+    receipt = call(dict(op="receipt", request=job))
+    if receipt != {"status": "confirmed"}:
+        return receipt
+    return call(dict(op="interrupt", id="obsolete", session=job["session"], expected=job["id"]))
+"""
+        for package, code, initial, action in (
+                ("fixture.timer", deadline, "in_time", "late"),
+                ("fixture.preview", preview, "current", "obsolete")):
+            with self.subTest(package=package):
+                self.root = self.root.with_name(package)
+                self.review["package"] = package
+                h = self.setup_send(code=code)
+                h.state_dir.mkdir(mode=0o700)
+                path = h.state_dir / "checkpoint"
+                path.write_bytes(host._bytes(dict(deadline=int(time.time()) + 600, render=1, revision=1)))
+                self.assertEqual(h.step(), {"status": initial})
+                self.assertEqual(len(h.audit()), 2)
+                path.write_bytes(host._bytes(dict(deadline=0, render=1, revision=2, job=self.job)))
+                self.assertEqual(h.step(), {"status": "unknown"})
+                self.assertEqual(h.audit()[-1]["id"], action)
+                with patch.object(h, "_provider", side_effect=[self.WAIT, self.current, self.submitted(h)]), \
+                        patch.object(host.session_events, "pump"):
+                    h.pump()
+                self.assertEqual(h.step(), {"status": "confirmed"})
+                self.assertEqual(len(h.audit()), 3)
+                h.revoke()
+                with self.assertRaisesRegex(ValueError, "inactive"):
+                    h.step()
+
+    def test_only_the_exact_submitted_send_is_eligible_for_one_operation(self):
+        h = self.setup_send()
+        for bad in (dict(session="a"*32), dict(expected="0"), dict(expected="later")):
+            self.assertEqual(self.port(dict(self.stop, **bad)), protocol.refused("stale"))
+        for key, value in (("generation", host._uuid()), ("program_digest", "e"*64), ("result", 0),
+                           ("state", "unknown"), ("delivery", "unknown"), ("wire_digest", "d"*64),
+                           ("body", b"[]"), ("origin", b"{"),
+                           ("origin", host._bytes(dict(self.origin, conversation_id="")))):
+            with h.db:
+                h.db.execute("UPDATE effects SET " + key + "=? WHERE id='job'", (value,))
+            self.assertEqual(self.port(self.stop), protocol.refused("stale"))
+            with h.db:
+                h.db.execute("UPDATE effects SET " + key + "=? WHERE id='job'", (self.send[key],))
+        self.assertEqual(self.port(self.lookup), {"status": "absent"})
+        self.assertEqual(len(h.audit()), 2)
+        with h.db:
+            h.db.execute("UPDATE installation SET budget=0")
+        self.assertEqual(self.port(self.stop), protocol.refused("limit"))
+        with h.db:
+            h.db.execute("UPDATE installation SET budget=1")
+        self.assertEqual(self.port(self.stop), {"status": "unknown"})
+        self.assertEqual(self.port(self.stop), {"status": "unknown"})
+        self.assertEqual(self.port(dict(self.stop, id="second")), protocol.refused("stale"))
+        self.assertEqual(self.port(dict(self.stop, expected="other")), protocol.refused("conflict"))
+        self.assertEqual(len(h.audit()), 3)
+        self.assertEqual(h.db.execute("SELECT budget FROM installation").fetchone()[0], 0)
+
+    def test_submission_is_one_event_and_leaves_result_and_handle_independent(self):
+        h = self.setup_send()
+        self.port(dict(op="events", after=0))
+        self.port(self.stop)
+        entry = h.db.execute("SELECT * FROM effects WHERE id='stop'").fetchone()
+        def owner(machine, method, body):
+            self.assertEqual(machine, self.machine)
+            if method == "receipt":
+                return self.WAIT
+            if method == "turn":
+                self.assertEqual(body, dict(h._lookup(machine, self.send), owner=machine,
+                                            origin=self.origin, target=self.targets[0], slot=0))
+                with h._lock():
+                    self.assertFalse(h.db.in_transaction)
+                return self.current
+            self.assertEqual(method, "interrupt")
+            expected = host._bytes(dict(send=self.send["request"], input_sha256=host._hash(self.send["body"]),
+                                        turn=self.current["turn"]))
+            self.assertEqual(body, dict(h._action(machine, entry), origin=self.origin, wire=expected.decode()))
+            self.assertFalse(h.db.in_transaction)
+            self.assertEqual(h.audit()[-1]["state"], "unknown")
+            self.assertEqual(h.audit()[-1]["wire_digest"], host._hash(expected))
+            return self.submitted(h)
+        with patch.object(h, "_provider", side_effect=owner), patch.object(host.session_events, "pump"):
+            h.pump()
+        self.assertEqual(self.port(self.lookup), {"status": "confirmed"})
+        self.assertEqual(self.port(self.stop), {"status": "confirmed"})
+        self.assertEqual(self.port(dict(self.stop, id="second")), protocol.refused("stale"))
+        self.assertEqual(self.port(dict(op="receipt", request=self.job)), {"status": "confirmed"})
+        self.assertEqual(self.port(dict(op="snapshot"))["sessions"][0]["active"], "job")
+        self.assertEqual(self.port(dict(op="events", after=0))["events"], [
+            dict(seq=1, kind="interrupt", session=self.stop["session"], id="stop")])
+        self.assertEqual(self.port(dict(self.job, id="later")), protocol.refused("busy"))
+        with patch.object(h, "_provider", return_value=dict(status="confirmed", active=True, value=0)), \
+                patch.object(host.session_events, "pump"):
+            h.pump()
+        self.assertEqual(self.port(dict(op="receipt", request=self.job)), dict(status="confirmed", result=0))
+        self.assertEqual([e["kind"] for e in self.port(dict(op="events", after=0))["events"]],
+                         ["interrupt", "result"])
+
+    def test_lost_reply_allows_only_exact_lookup_and_blocks_rotation_until_settled(self):
+        h = self.setup_send()
+        self.port(self.stop)
+        receipt = self.submitted(h)
+        with patch.object(h, "_provider", side_effect=[self.WAIT, self.current, TimeoutError()]):
+            h.pump()
+        h.close()
+        with closing(host.Host(self.root, cli=self.cli)) as h:
+            self.port = h.connect(h.generation)
+            answer = dict(status="confirmed", active=True, value=42)
+            with patch.object(h, "_provider", side_effect=[answer, {"status": "absent"}]) as owner:
+                h.pump()
+            self.assertEqual([c.args[1] for c in owner.call_args_list], ["receipt", "action"])
+            self.assertEqual(self.port(dict(self.job, id="later")), protocol.refused("busy"))
+            self.program.write_text(self.program.read_text() + "\n# upgrade\n")
+            self.assertEqual(host.session_update.upgrade(h, self.program, host._hash(self.program.read_bytes())),
+                             "pending")
+            for wrong in (dict(status="unknown"), dict(receipt, send=host._uuid()), dict(receipt, extra=1),
+                          dict(receipt, owner=host._uuid()), dict(receipt, request=host._uuid()),
+                          dict(receipt, turn="a"*64), dict(status="busy", owner=self.machine, request=receipt["request"])):
+                with patch.object(h, "_provider", return_value=wrong) as owner:
+                    h.pump()
+                    entry = h.db.execute("SELECT * FROM effects WHERE id='stop'").fetchone()
+                    owner.assert_called_once_with(self.machine, "action", h._lookup(self.machine, entry))
+                self.assertEqual(self.port(self.lookup), {"status": "unknown"})
+                self.assertEqual(host.session_update.resume(h), "pending")
+            with patch.object(h, "_provider", return_value=receipt):
+                h.pump()
+            self.assertEqual(host.session_update.resume(h), "active")
+            self.assertEqual(self.port(self.lookup), protocol.refused("inactive"))
+            self.assertEqual(h.connect(h.generation)(self.lookup), {"status": "confirmed"})
+            self.assertEqual(host.session_update.rollback(h, self.review["sha256"]), "active")
+            self.assertEqual(h.connect(h.generation)(self.lookup), {"status": "confirmed"})
+            self.program.write_bytes(b'def native_step(path, call): return {}')
+            with self.assertRaisesRegex(host.channel.ProtocolError, "fresh installation"):
+                host.session_update.upgrade(h, self.program, host._hash(self.program.read_bytes()))
+
+    def test_result_or_revocation_during_observation_prevents_dispatch(self):
+        for change in ("result", "revoke"):
+            self.root = self.root.with_name(change)
+            h = self.setup_send()
+            self.port(self.stop)
+            def settle(machine, method, body):
+                if method == "receipt":
+                    return self.WAIT
+                self.assertEqual(method, "turn")
+                with closing(host.Host(self.root, cli=self.cli)) as other:
+                    if change == "result":
+                        with other._lock():
+                            other._record(self.send, "confirmed", result=9)
+                    else:
+                        other.revoke()
+                return self.current
+            with patch.object(h, "_provider", side_effect=settle):
+                if change == "result":
+                    h.pump()
+                    self.assertEqual(self.port(self.lookup), protocol.refused("stale"))
+                else:
+                    with self.assertRaisesRegex(ValueError, "inactive"):
+                        h.pump()
+                    self.assertEqual(self.port(self.stop), protocol.refused("inactive"))
+                self.assertIsNone(h.audit()[-1]["wire_digest"])
+
+    def test_preflight_failure_and_busy_are_terminal_for_the_original_send(self):
+        for failure in ("unproven", "timeout", "wrong", "busy", "refused"):
+            self.root = self.root.with_name(failure)
+            h = self.setup_send()
+            self.port(self.stop)
+            busy = dict(status="busy", request=h.audit()[-1]["request"], owner=self.machine)
+            replies = {"unproven": [dict(status="unproven", request=self.send["request"])],
+                       "timeout": [TimeoutError()], "wrong": [dict(self.current, request="another")],
+                       "busy": [self.current, busy], "refused": [self.current, {"status": "refused"}]}[failure]
+            with patch.object(h, "_provider", side_effect=[self.WAIT, *replies, self.WAIT]):
+                h.pump()
+                h.pump()
+            self.assertEqual(self.port(self.lookup), protocol.refused("stale"))
+            self.assertEqual(self.port(dict(self.stop, id="another")), protocol.refused("stale"))
+            self.assertEqual(self.port(dict(op="receipt", request=self.job)), {"status": "confirmed"})
+
+    def test_sixty_four_pending_jobs_cannot_hide_a_later_interrupt(self):
+        self.prepare()
+        self.program.write_bytes(self.program.read_bytes().replace(b'"targets":"2"', b'"targets":"16"'))
+        self.review.update(limit=129, sha256=host._hash(self.program.read_bytes()), targets=[
+            dict(machine=self.machine, slots=[dict(agent="codex", folder="/tmp", interrupt=True)]*4)
+            for _ in range(16)])
+        self.api["maxTargets"] = 16
+        h = self.install()
+        for i in range(64):
+            self.port(dict(op="start", id=f"s{i}", target=self.targets[i//4]))
+            start = h.db.execute("SELECT * FROM effects WHERE id=?", (f"s{i}",)).fetchone()
+            origin = host._bytes(dict(self.origin, launch_id=start["request"], session_id=host._uuid()))
+            h._record(start, "confirmed", origin=origin)
+            self.port(dict(op="send", id=f"j{i}", session=start["handle"], text="job"))
+            send = h.db.execute("SELECT * FROM effects WHERE id=?", (f"j{i}",)).fetchone()
+            h._record(send, "confirmed", origin=origin, wire=b"job", delivery="submitted")
+        stop = dict(op="interrupt", id="last", session=send["handle"], expected=send["id"])
+        self.assertEqual(self.port(stop), {"status": "unknown"})
+        turn = dict(status="current", request=send["request"], turn="e"*64)
+        reply = dict(status="submitted", owner=self.machine, send=send["request"], turn=turn["turn"],
+                     request=h.audit(after=128)[0]["request"])
+        with patch.object(h, "_provider", side_effect=[self.WAIT]*64+[turn, reply]):
+            h.pump()
+        self.assertEqual(self.port(dict(op="receipt", request=stop)), {"status": "confirmed"})

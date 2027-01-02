@@ -5,7 +5,9 @@ import {
   type InstalledProvider, type ProviderIssue,
 } from "../../../extensions/localProviders";
 import { providerTools, watchToolReceipt } from "../../../extensions/providerTools";
-import { activeProvider, openInstalledProvider, resultNoteNotice, sessionDocumentNotice } from "../../../extensions/providerWorkspace";
+import {
+  activeProvider, openInstalledProvider, resultNoteNotice, sessionDocumentNotice, sessionInterruptNotice,
+} from "../../../extensions/providerWorkspace";
 import { tr, trNoop, uiLanguage } from "../../../i18n";
 import { platform } from "../../../store/shortcuts";
 import { Icon } from "../../lib/icons";
@@ -37,7 +39,7 @@ function providerError(reason: ProviderIssue) {
     case "destination": return tr("Check the selected computers, folders and sessions. Choose another session if its agent has restarted.");
     case "server_destination": return tr("Check the selected computers, folders and sessions. Verify the server address in Settings > Model servers.");
     case "enrolling": return tr("Setup stopped before all computers confirmed access. Check their SSH connections and Zerus versions, then select Finish disabling.");
-    case "settings_unsupported": return tr("A selected computer does not support one of the requested settings for models, effort or result notes. Select Finish disabling, then update Zerus on that computer.");
+    case "settings_unsupported": return tr("A selected computer does not support one of the requested settings. Select Finish disabling, then update Zerus on that computer.");
     case "renew_unavailable": return tr("Could not extend access. Check that all computers are online and the attached sessions have not changed. The current deadline still applies.");
     case "renew_unsupported": return tr("A selected computer does not support extending access. Update Zerus on that computer before trying again.");
     case "closing": return tr("New work has stopped. Reconnect any offline computers and select Finish disabling to close access everywhere.");
@@ -59,11 +61,12 @@ function AccessHelp() {
 }
 
 function sessionSummary(session: NonNullable<InstalledProvider["session"]>) {
-  if (session.documentBytes) return session.resultTextBytes
-    ? tr("Agent sessions (%1) with text documents and result notes", session.targets)
-    : tr("Agent sessions (%1) with text documents", session.targets);
-  return session.resultTextBytes ? tr("Agent sessions (%1) with result notes", session.targets)
-    : tr("Agent sessions (%1)", session.targets);
+  const summary = session.documentBytes
+    ? session.resultTextBytes ? tr("Agent sessions (%1) with text documents and result notes", session.targets)
+      : tr("Agent sessions (%1) with text documents", session.targets)
+    : session.resultTextBytes ? tr("Agent sessions (%1) with result notes", session.targets)
+      : tr("Agent sessions (%1)", session.targets);
+  return session.interrupt ? tr("%1 — can interrupt Codex turns it started", summary) : summary;
 }
 
 function providerStatus(item: InstalledProvider) {
@@ -202,6 +205,7 @@ export function LocalProviders(props: {
               <li>{tr("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders.")}</li>
               <Show when={access().resultTextBytes}>{bytes => <li>{resultNoteNotice(bytes())}</li>}</Show>
               <Show when={access().documentBytes}>{bytes => <li>{sessionDocumentNotice(bytes())}</li>}</Show>
+              <Show when={access().interrupt}><li>{sessionInterruptNotice()}</li></Show>
               <li>{tr("Initial access lasts 24 hours. The combined limit for launches and messages is %1. Extending access does not reset it.",
                 access().operationLimit ?? defaultOperationLimit)}</li>
             </ul>

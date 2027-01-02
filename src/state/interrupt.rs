@@ -43,7 +43,7 @@ pub(super) fn working_turn(record: &Value) -> Option<String> {
     valid_turn(&turn).then_some(turn)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn check_original_turn(
     record: &Value,
     current: &Value,
