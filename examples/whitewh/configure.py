@@ -26,12 +26,18 @@ else:
 PLAN_LIMIT = whitewh.PLAN_BYTES
 DEFAULT_OPERATIONS = whitewh.EFFECTS
 MAX_OPERATIONS = whitewh.MAX_EFFECTS
-PREVIOUS_DESKTOP_SHA256 = {
+# These templates predate desktop operationLimit. Their source-only
+# ceilings remain valid, but they never emitted a larger desktop request.
+PRE_LIMIT_DESKTOP_SHA256 = {
     "0ab2d00e3": "21271271c8eb24f3dcfa192bd273d64819d7f51aeb3ad736f1797d972c966963",
     "a9c6ce230": "fa97d0b82a56f6978be518d404c342e18f52f78670d6b72cab77ac8d90462aed",
     "b62ed09f3": "1bd973b8b312fb8bb544bdd10d7d971962b4ede25de510cf2e2e2daa698b0bf2",
     "e171a0aca": "3eaa5a7bbcf82f7257a455b8c6a2d1b01556e53472ae7b1f483d5cb50f5f66f9",
     "a9a544373": "976709ad0e58e54dffb2d12227765c995b7f8ee1284bdae0bf767f1f80793d37",
+}
+PREVIOUS_DESKTOP_SHA256 = {
+    **PRE_LIMIT_DESKTOP_SHA256,
+    # Add templates that support desktop limits here.
 }
 
 
@@ -193,7 +199,11 @@ def _desktop_template(stock, source):
         return program.index(b"\n", program.index(marker) + len(marker)) + 1
 
     template = stock[:header_end(stock)] + source[header_end(source):]
-    check(template == stock or hashlib.sha256(template).hexdigest() in PREVIOUS_DESKTOP_SHA256.values())
+    if template != stock:
+        digest = hashlib.sha256(template).hexdigest()
+        check(digest in PREVIOUS_DESKTOP_SHA256.values())
+        if digest in PRE_LIMIT_DESKTOP_SHA256.values():
+            check(b'"operationLimit"' not in source.partition(b"\n")[0])
     return template
 
 
