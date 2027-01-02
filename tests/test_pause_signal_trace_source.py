@@ -323,6 +323,31 @@ def mac_agent_projection(text):
     return text
 
 
+# d9a69e4f0 added two name probes. Keep the existing Archive fingerprint
+# and require this exact insertion between its original neighbours.
+NAME_PROBES = (
+    "test_name_probe_keeps_a_saved_id_holder_without_a_label_file",
+    "test_free_name_probe_skips_unrelated_exits_but_reconciles_a_collision",
+)
+NAME_PROBE_SHA256 = "ed9a806404b8d59f5bf06f8f8ad84694d1cde7c8143a67cfad47e0aa55553096"
+
+
+def project_name_probes(text):
+    methods = [m for m in ast.parse(text).body[0].body if isinstance(m, ast.FunctionDef)]
+    names = [m.name for m in methods]
+    if any(names.count(name) != 1 for name in NAME_PROBES):
+        raise AssertionError("missing or duplicate Archive name probe")
+    index = names.index(NAME_PROBES[0])
+    if names[index-1:index+3] != ["test_tmux_loss_and_crash_do_not_archive_context",
+                                 *NAME_PROBES, "test_legacy_ended_binding_without_exit_evidence_remains_saved"]:
+        raise AssertionError("misplaced Archive name probes")
+    lines = text.splitlines(keepends=True)
+    start, stop = methods[index].lineno - 1, methods[index+2].lineno - 1
+    if hashlib.sha256("".join(lines[start:stop]).encode()).hexdigest() != NAME_PROBE_SHA256:
+        raise AssertionError("modified Archive name probes")
+    return "".join(lines[:start] + lines[stop:])
+
+
 def mac_protected_source(name, text):
     if name == "Lifecycle":
         lifecycle = ast.parse(text).body[0]
@@ -335,6 +360,7 @@ def mac_protected_source(name, text):
         return text.replace(update, "", 1)
     if name != "Archive":
         return text
+    text = project_name_probes(text)
     archive = ast.parse(text).body[0]
     interrupt = next((node for node in archive.body if isinstance(node, ast.FunctionDef)
                       and node.name == "test_terminal_ctrl_c_reaches_agent_once_and_keeps_supervisor_alive"), None)
@@ -392,6 +418,19 @@ def mac_probe(namespace):
 
 
 class MacPauseObserverSource(unittest.TestCase):
+    def test_archive_name_probes_are_a_single_exact_insertion(self):
+        archive = next(n for n in TREE.body if isinstance(n, ast.ClassDef) and n.name == "Archive")
+        text = ast.get_source_segment(SOURCE, archive)
+        first = text.index("    def " + NAME_PROBES[0])
+        last = text.index("    def test_legacy_ended_binding_without_exit_evidence_remains_saved")
+        block = text[first:last]
+        for kind, update in (("missing", ""), ("duplicate", block * 2),
+                             ("modified", block.replace("self.assertTrue", "self.assertFalse", 1))):
+            with self.subTest(kind=kind), self.assertRaises(AssertionError):
+                project_name_probes(text.replace(block, update, 1))
+        with self.assertRaises(AssertionError):
+            project_name_probes(text.replace(block, "", 1) + "\n\n" + block)
+
     def test_reviewed_archive_restore_update_is_exact_and_owned_by_its_test(self):
         archive = next(node for node in TREE.body if isinstance(node, ast.ClassDef) and node.name == "Archive")
         text = ast.get_source_segment(SOURCE, archive)
