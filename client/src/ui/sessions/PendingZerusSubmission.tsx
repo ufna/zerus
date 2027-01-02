@@ -106,8 +106,8 @@ export function PendingZerusSubmission() {
         <span class="act-submission-reason">{!entry().queued
           ? tr("Waiting for confirmation that the agent received the message.")
           : entry().shared
-            ? tr("Several conversations share this terminal. The agent will get the message on its next turn in this conversation.")
-            : tr("The agent will get the message on its next turn.")}</span>
+            ? tr("Several conversations share this terminal. Codex can take one queued message per turn.")
+            : tr("Codex can take one queued message per turn.")}</span>
         <Show keyed when={entry().preview && entry().request}>
           {_request => <MessagePreview text={entry().preview} />}
         </Show>

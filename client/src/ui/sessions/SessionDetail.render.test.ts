@@ -1679,7 +1679,7 @@ it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past s
     .toBe(lang === "ru" ? "В очереди Codex" : "Queued in Codex");
   expect(card()?.textContent).toContain(lang === "ru" ? "В очереди Codex" : "Queued in Codex");
   expect(card()?.textContent).toContain(lang === "ru" ? "нескольких диалогов" : "Several conversations");
-  expect(card()?.textContent).toContain(lang === "ru" ? "на следующем ходу" : "on its next turn");
+  expect(card()?.textContent).toContain(lang === "ru" ? "по одному сообщению за ход" : "one queued message per turn");
   expect(card()?.textContent).toContain(receipt.sender);
   expect(card()?.querySelector("time")?.dateTime).toBe(new Date(submitted_at * 1000).toISOString());
   expect(timer()).toBe(lang === "ru" ? "10 мин 57 с" : "10 m 57 s");
@@ -1689,7 +1689,7 @@ it.each(["en", "ru"] as const)("distinguishes a shared Codex queue from a past s
   publish(3, {});
   expect(timer()).toBeUndefined();
   expect(card()?.textContent).toContain(lang === "ru" ? "Ждём подтверждения" : "Waiting for confirmation");
-  expect(card()?.textContent).not.toContain(lang === "ru" ? "на следующем ходу" : "on its next turn");
+  expect(card()?.textContent).not.toContain(lang === "ru" ? "по одному сообщению за ход" : "one queued message per turn");
   expect(card()?.querySelector('[role="link"]')?.textContent).toBe(receipt.sender);
   expect(card()?.querySelector('button:not([role="link"])')).toBeNull();
   publish(4, { ...queued, native_queued_message_id: "malformed" });

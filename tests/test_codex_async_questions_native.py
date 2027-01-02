@@ -6,6 +6,7 @@ import http.server
 import json
 import os
 import re
+import shlex
 import subprocess
 import threading
 import time
@@ -270,6 +271,60 @@ class NativeCodexAsyncQuestions(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['status'], 'waiting_for_idle')
         self.assertEqual(sorted(self.cards()), self.ids)
         self.assertFalse(any(text in r['texts'] for r in self.server.requests))
+
+    def test_shared_foreground_answers_without_waiting_for_the_end_of_the_turn(self):
+        self.record.update(activity='busy', phase='working', codex_native_tasks=dict(
+            parent=self.conversation_id, run=self.run_id, pending={},
+            threads={'11111111-1111-4111-8111-111111111111': True}))
+        self.write_record()
+        first = self.cards()[self.ids[0]]
+        answer = dict(question_id='q_0', selected_option_ids=['opt_1'])
+        receipt, payload = self.answer(first, answer)
+        original = json.loads((self.state / 'input_receipts' / (payload['request_id'] + '.json')).read_text())
+        self.assertEqual(original['transport'], 'terminal')
+        self.assertFalse(self.server.release.is_set())
+        self.assertEqual(self.answer(first, answer, payload['request_id'])[0], receipt)
+        self.finish([self.reply(first, 'Two')])
+
+    def test_shared_foreign_session_in_status_never_gets_the_answer(self):
+        self.unverified_foreground_answer('11111111-1111-4111-8111-111111111111')
+
+    def test_shared_truncated_session_closes_the_panel_and_queues_the_answer(self):
+        self.unverified_foreground_answer(self.conversation_id[:12] + '…')
+
+    def unverified_foreground_answer(self, displayed):
+        other = '11111111-1111-4111-8111-111111111111'
+        self.record.update(activity='busy', phase='working', codex_native_tasks=dict(
+            parent=self.conversation_id, run=self.run_id, pending={}, threads={other: True}))
+        self.write_record()
+        # Substitute a different foreground ID only in the isolated Session
+        # tab. The actual Codex process still owns the original history.
+        original = (self.bin / 'tmux').rename(self.bin / 'fixture-tmux')
+        marker = self.root / 'saw-session-tab'
+        self.script('tmux', f'''#!/bin/sh
+if test "$1" = capture-pane; then
+    screen=$({shlex.quote(str(original))} "$@") || exit 1
+    case "$screen" in
+      *"Session:"*"{self.conversation_id}"*)
+        touch {shlex.quote(str(marker))}
+        printf '%s\\n' "$screen" | sed 's/{self.conversation_id}/{displayed}/g'
+        exit $? ;;
+    esac
+    printf '%s\\n' "$screen"
+    exit 0
+fi
+exec {shlex.quote(str(original))} "$@"
+''')
+        first = self.cards()[self.ids[0]]
+        receipt, payload = self.answer(first, dict(question_id='q_0', selected_option_ids=['opt_1']))
+        self.assertTrue(marker.exists())
+        self.assertEqual(receipt['status'], 'submitted')
+        saved = json.loads((self.state / 'input_receipts' / (payload['request_id'] + '.json')).read_text())
+        self.assertEqual(saved['transport'], 'codex_queue')
+        self.assertEqual(saved['conversation_id'], self.conversation_id)
+        self.assertNotIn('Session status', self.screen())
+        self.assertEqual(self.replies(), [])
+        self.finish([self.reply(first, 'Two')])
 
     def test_multiple_tasks_queue_the_exact_answer_once_without_typing(self):
         # A separate native task can own the visible composer. The original

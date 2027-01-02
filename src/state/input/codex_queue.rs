@@ -22,6 +22,7 @@ pub(super) struct Queue {
     conversation: String,
     until: Instant,
     busy_outbox: bool,
+    pub(super) status_panel: bool,
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     mac_queue: Option<(codex_image::Image, codex_image::Pending)>,
 }
@@ -289,6 +290,13 @@ impl Queue {
             conversation: conversation.into(),
             until,
             busy_outbox,
+            // Only probe the tabbed /status UI on a release with this layout.
+            // The live screen and exact session ID are checked separately.
+            status_panel: runtime.is_some_and(|v| {
+                v.strip_prefix("0.").and_then(|v| v.split_once('.'))
+                    .is_some_and(|(minor, patch)| minor.parse::<u32>().is_ok_and(|n| n >= 179)
+                        && patch.parse::<u32>().is_ok())
+            }),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
             mac_queue,
         };
@@ -296,7 +304,7 @@ impl Queue {
         Ok(queue)
     }
 
-    fn verify(&self) -> Result<()> {
+    pub(super) fn verify(&self) -> Result<()> {
         self.account.verify()?;
         if self.account.resolve_transcript(&self.transcript)? != self.resolved_transcript
             || crate::platform::file_identity(&self.transcript).map(|id| (id.device, id.inode))
