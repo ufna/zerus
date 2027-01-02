@@ -11,6 +11,7 @@
 use super::*;
 use sha2::{Digest,Sha256};
 use std::path::Path;
+mod auto_mode;
 pub(super) mod channel;
 mod children;
 pub(super) fn observe(record:&mut Value,event:&Value) {children::observe(record,event);channel::observe(record,event);}
@@ -44,9 +45,12 @@ fn gutter(row:&str)->&str {row.strip_prefix("│ ").unwrap_or(row)}
 // This advisory counts down, then disappears when the user starts navigating.
 // It is not the command's warning or a permission choice. Preserve display
 // text, but exclude only these exact native advisories from the decision identity.
-fn identity_body(panel:&Panel)->Vec<String> {
+fn countdown(text:&str)->bool {
     static TIMER:std::sync::OnceLock<regex::Regex>=std::sync::OnceLock::new();
     let timer=TIMER.get_or_init(||regex::Regex::new(r"^⚠ Claude Code will automatically (?:deny this request in [0-9]{1,3}:[0-9]{2}, to avoid blocking progress on an unattended session|block this request in [0-9]{1,3}:[0-9]{2}, to avoid holding up an unattended session)$").unwrap());
+    timer.is_match(text)
+}
+fn identity_body(panel:&Panel)->Vec<String> {
     let after_fence=panel.body.iter().rposition(|r|rule(r,'╌')||rule(r,'─'))
         .map_or(if panel.title=="Bash safety confirmation"{0}else{panel.body.len()},|i|i+1);
     let mut result=Vec::new();let mut index=0;
@@ -57,7 +61,7 @@ fn identity_body(panel:&Panel)->Vec<String> {
                 if !advisory.is_empty(){advisory.push(' ');}
                 advisory.push_str(&panel.body[end]);end+=1;
                 let text=advisory.split_whitespace().collect::<Vec<_>>().join(" ");
-                if timer.is_match(&text) {
+                if countdown(&text) {
                     index=end;break;
                 }
             }
@@ -553,14 +557,18 @@ fn terminal_choice(record:&Value,screen:&str)->Option<Value> {
     let identity=parse(screen).map(|p|json!([identity_body(&p),p.question])).unwrap_or_else(||json!(body));
     let hash=format!("{:x}",Sha256::digest(json!([record["run_id"],record["conversation_id"],record["pane"],record["pid"],
         record["process_start"],title,identity,options]).to_string()));
-    let created=record["attention_started"].as_f64().map_or(record["last_event_at"].clone(),|at|json!(at));
     let options:Vec<_>=options.iter().enumerate()
         .map(|(i,(label,description))|json!({"id":(i+1).to_string(),"label":label,"description":description})).collect();
-    Some(json!({"question_id":format!("claude-terminal-choice:{hash}"),"question_hash":hash,"tool_call_id":"",
+    let created=record["attention_started"].as_f64().map_or(record["last_event_at"].clone(),|at|json!(at));
+    Some(terminal_choice_card(record,&hash,&title,&body,options,created))
+}
+
+fn terminal_choice_card(record:&Value,hash:&str,title:&str,body:&str,options:Vec<Value>,created:Value)->Value {
+    json!({"question_id":format!("claude-terminal-choice:{hash}"),"question_hash":hash,"tool_call_id":"",
         "run_id":record["run_id"],"conversation_id":record["conversation_id"],"source":"claude_terminal_choice",
         "can_answer":false,"answer_transport":"","answer_unavailable_reason":"Answer this in Terminal.","created_at":created,
         "questions":[{"id":"terminal","question":title,"header":"Terminal","body":body,"multi_select":false,
-            "allow_other":false,"options":options}]}))
+            "allow_other":false,"options":options}]})
 }
 
 /// Claude Code asks some questions itself, such as a model switch after a
@@ -596,6 +604,20 @@ fn snapshot(record:&Value,screen:&str)->Option<(Value,usize)> {
 fn acknowledged(screen:&str)->bool {!screen.trim().is_empty()&&!visible(screen)}
 
 pub(super) fn current(record:&Value)->Option<Value> {current_with(record,false)}
+
+// A terminal answer need not emit a hook until the tool exits. Report
+// progress only on the ordinary, complete composer in this observation.
+// Never settle a permission or change the journal from this screen.
+pub(super) fn resumed_tool(record:&Value)->bool {
+    if record["agent"]!="claude" || record["phase"]!="input"
+        || storage::listing_scope::public(record)
+        || !record["active_tools"].as_object().is_some_and(|tools|!tools.is_empty()) {
+        return false;
+    }
+    let Ok(live)=kimi_tui_choice::identity(record) else {return false;};
+    kimi_tui_choice::capture(&live).is_ok_and(|screen|auto_mode::resumed(record,&live,&screen))
+}
+
 // A negative read-only screen parse grants no native identity or answer
 // authority. A positive/failed observation needs the original canonical path.
 pub(super) fn listing_needs_record(record: &Value) -> bool {
@@ -679,7 +701,11 @@ fn current_with(record: &Value, fit: bool) -> Option<Value> {
     if let Some(live)=live.as_ref().filter(|live|fit&&fits(live)) {
         screen=screen.map(|shown|question_terminal::fit_unviewed(live,shown,kimi_tui_choice::capture,clipped,complete_panel));
     }
-    screen_card(record,screen.as_deref())
+    screen_card(record,screen.as_deref()).or_else(|| {
+        // These unnumbered prompts arrive during tool use without a permission
+        // hook. Require the same live tool turn and its already captured pane.
+        auto_mode::card(record,live.as_ref()?,screen.as_deref()?)
+    })
 }
 fn screen_card(record:&Value,screen:Option<&str>)->Option<Value> {
     build(record,screen).map(|(card,_)|card).or_else(||safety_card(record,screen?))

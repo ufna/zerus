@@ -314,6 +314,33 @@ the prompt. The loopback server returns a fixed response. The separate
 footer probes use untracked native terminals with fixture metadata for
 inspection only.
 
+For the Linux [two-client check](../tests/test_whitewh_model_native.py),
+use standalone native executables, tmux and nested Bubblewrap support.
+
+```sh
+HGS_TEST_BIN="$PWD/target/debug/hgs" \
+HGS_CODEX_TEST_BIN=/path/to/codex HGS_CLAUDE_TEST_BIN=/path/to/claude \
+ZERUS_TEST_DISPOSABLE_HOOKS=1 bash scripts/extensions/qualify_native_team.sh
+```
+
+The script prints the three hashes and client versions, then uses a
+private home and a loopback-only network. Use trusted binaries on a test
+machine. Native owner checks require visible process ancestry. The fixture
+shares the host PID namespace, so same-user processes can see and signal one
+another and a forced exit can leave test processes running.
+
+The desktop controller installs WhiteWh under a simulated owner decision.
+Codex writes an incorrect answer to a file. Claude runs a check on the
+file, returns it for correction and checks the corrected file again.
+Both native clients run the result tool.
+Only the fixture owner handles the hook review and Claude's terminal
+choices. Look for a read-only question and a **Needs attention** notice
+before the owner answers. The notice must clear while the first check is
+still running. Require two starts, four confirmed deliveries and results
+1, 4, 1, 1 in order. A second case leaves a clipped Bash panel unanswered.
+Model responses are scripted. This test exercises the controller below
+the desktop dialogs.
+
 Run [file exchange](../examples/whitewh/sync.md) with
 `WHITEWH_TEST_SSH_ALIAS` set only for a trusted disposable test destination.
 Exercise the [native worker](../examples/whitewh/worker.md#macos-recipes)

@@ -32,10 +32,7 @@ if sys.platform in ("linux", "darwin"):
 MODEL = "lab/coder:7b"
 
 
-@unittest.skipUnless(sys.platform in ("linux", "darwin") and test_pause.TMUX
-                     and os.environ.get("HGS_CODEX_TEST_BIN") and os.environ.get("HGS_TEST_BIN"),
-                     "requires isolated native Codex, hgs and tmux")
-class NativeProviderModel(unittest.TestCase):
+class DirectModelFixture:
     def setUp(self):
         codex = Path(os.environ["HGS_CODEX_TEST_BIN"]).resolve(strict=True)
         path = os.pathsep.join([str(Path(sys.executable).parent), "/usr/bin", "/bin"])
@@ -83,6 +80,29 @@ class NativeProviderModel(unittest.TestCase):
         return json.loads(self.fx.hgs("inspect", name, "--skip-processes", "--after", str(2**63-1),
                                      cwd=self.fx.project))
 
+    def accept_fixture_hooks(self, info, binding):
+        # A separate owner action, like test_codex_input_native. The provider
+        # has no question or trust operation. Use only this fixture's run.
+        fx = self.fx
+        self.assertEqual(Path(fx.env["HOME"]).resolve(), fx.root.resolve())
+        self.assertEqual(Path(binding["agent_home"]).resolve(), fx.root.resolve() / ".codex")
+        self.assertEqual(Path(binding["launch_dir"]).resolve(), fx.project.resolve())
+        self.assertTrue(binding["model_server"]["root"].startswith("http://127.0.0.1:"))
+        card, = [q for q in info["pending_questions"] if q["source"] == "codex_hooks_trust"]
+        answer = dict(request_id=str(uuid.uuid4()), expected_run_id=binding["run_id"],
+                      expected_conversation_id=binding.get("conversation_id") or "",
+                      question_id=card["question_id"], expected_question_hash=card["question_hash"],
+                      answers=[dict(question_id="hooks_trust", selected_option_ids=["trust"], text="")])
+        response = fx.custody.run([str(test_pause.HGS), "answer", binding["name"], "--json"],
+                                  input=json.dumps(answer).encode(), cwd=fx.project, env=fx.env,
+                                  capture_output=True, timeout=20, check=True)
+        self.assertEqual(json.loads(response.stdout)["status"], "answered")
+
+
+@unittest.skipUnless(sys.platform in ("linux", "darwin") and test_pause.TMUX
+                     and os.environ.get("HGS_CODEX_TEST_BIN") and os.environ.get("HGS_TEST_BIN"),
+                     "requires isolated native Codex, hgs and tmux")
+class NativeProviderModel(DirectModelFixture, unittest.TestCase):
     def test_provider_launch_leaves_hook_review_manual(self):
         self.trial(approve=False)
 
@@ -150,22 +170,8 @@ class NativeProviderModel(unittest.TestCase):
                 host.revoke()
 
     def first_job(self, host, port, start, info, binding):
-        # A separate owner action, like test_codex_input_native. The provider
-        # has no question or trust operation. Use only this fixture's run.
+        self.accept_fixture_hooks(info, binding)
         fx = self.fx
-        self.assertEqual(Path(fx.env["HOME"]).resolve(), fx.root.resolve())
-        self.assertEqual(Path(binding["agent_home"]).resolve(), fx.root.resolve() / ".codex")
-        self.assertEqual(Path(binding["launch_dir"]).resolve(), fx.project.resolve())
-        self.assertTrue(binding["model_server"]["root"].startswith("http://127.0.0.1:"))
-        card, = [q for q in info["pending_questions"] if q["source"] == "codex_hooks_trust"]
-        answer = dict(request_id=str(uuid.uuid4()), expected_run_id=binding["run_id"],
-                      expected_conversation_id=binding.get("conversation_id") or "",
-                      question_id=card["question_id"], expected_question_hash=card["question_hash"],
-                      answers=[dict(question_id="hooks_trust", selected_option_ids=["trust"], text="")])
-        response = fx.custody.run([str(test_pause.HGS), "answer", binding["name"], "--json"],
-                                  input=json.dumps(answer).encode(), cwd=fx.project, env=fx.env,
-                                  capture_output=True, timeout=20, check=True)
-        self.assertEqual(json.loads(response.stdout)["status"], "answered")
 
         def receipt(request):
             host.pump()

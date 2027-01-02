@@ -4333,6 +4333,19 @@ Desktop keeps the card's scroll, chosen option and review delay through these
 countdown updates. A changed command, warning or set of choices requires a new
 review.
 
+Claude can also stop during a tool call when Auto mode cannot check an
+action. Zerus recognizes the native mode decision and the unnumbered Bash
+approval with that warning. These cards show only a summary and **Open
+Terminal**. They never offer an answer, even when the full command fits.
+In a short pane the Bash warning, question, choices and key hints must
+still be visible. The command and server address stay out of the card.
+The Bash card requires a live Bash tool on the main turn. A child-only
+tool or a different tool's unnumbered panel can still require checking
+Terminal directly. If a delayed Claude notification put the turn in
+**Needs input**, a verified ordinary composer with a running tool clears
+that display hint. The observation grants no permission. A send can still
+wait for a native hook to confirm progress after a terminal decision.
+
 Bash approvals from Claude's subagents and workflows use the same Activity
 choices when one recorded child permission request matches the complete visible
 command. The answer is bound to that child request as well as the parent run and

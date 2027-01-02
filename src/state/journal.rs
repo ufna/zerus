@@ -993,6 +993,11 @@ fn observed_summary(
         return retired_agy::row(record, None);
     }
     let mut output = normalized_activity(record, live_pane);
+    // Both telemetry and the attention marker use this observed phase.
+    if live_pane && output["activity"] == "busy" && output["phase"] == "input"
+        && claude_approval::resumed_tool(record) {
+        output["phase"] = json!("tool");
+    }
     output["conversation_id"] = record["conversation_id"].clone();
     extend_summary(&mut output, goals::summary(record));
     if let Some((schedules, inventory)) =
@@ -1084,6 +1089,12 @@ fn observed_summary(
             output["activity"] = json!("busy");
             output["phase"] = json!(phase);
             output["attention_id"] = question["question_id"].clone();
+            // A delayed notification must not mark the same passive tool
+            // decision unread a second time.
+            if question["source"] == "claude_terminal_choice"
+                && question["questions"][0]["options"].as_array().is_some_and(Vec::is_empty) {
+                output["attention_started"] = question["created_at"].clone();
+            }
             output["status_detail"] = if codex_rate_limit::is_reset(question) {
                 json!(codex_rate_limit::RESET_WAIT)
             } else {

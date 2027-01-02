@@ -1136,6 +1136,12 @@ class Operator(unittest.TestCase):
             h.pump()
             self.assertEqual(self.port(query)["activity"], dict(state="needs_attention", since=now, sampled=now+11))
             for new, state in [({"activity": "busy"}, "working"),
+                               ({"activity": "busy", "phase": "tool"}, "working"),
+                               ({"activity": "busy", "phase": "approval"}, "needs_attention"),
+                               ({"activity": "busy", "phase": "input", "process_work": {"count": 2}},
+                                "needs_attention"),
+                               ({"activity": "busy", "phase": "input", "run_id": "changed"}, "unreadable"),
+                               ({"activity": "busy", "phase": "approval", "process_state": "exited"}, "exited"),
                                ({"activity": "idle", "process_work": {"count": 0}}, "idle"),
                                ({"activity": "idle", "process_work": {"count": 2}}, "working"),
                                ({"process_work": {"count": 2}}, "needs_attention"),
@@ -1202,6 +1208,8 @@ class Operator(unittest.TestCase):
         snap = dict(origin, schema=1, process_state="running", runtime_state="live",
                     activity="idle", agent="codex")
         for extra, expected in (({}, None), ({"activity": "busy"}, "working"),
+                                ({"activity": "busy", "phase": "input"}, "needs_attention"),
+                                ({"activity": "busy", "phase": "approval"}, "needs_attention"),
                                 ({"activity": "busy", "run_id": "changed"}, "unreadable")):
             with patch.object(h, "_call", side_effect=[host._OwnerCliFailure(), dict(snap, **extra)]) as read:
                 self.assertEqual(h._activity(row), expected)
