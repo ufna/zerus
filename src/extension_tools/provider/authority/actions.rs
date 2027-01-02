@@ -242,9 +242,17 @@ fn reserve(
     let Some(d) = destination(db, a)? else {
         return refused();
     };
+    // An app restart without the local preview is reversible. No admission
+    // or budget change until the owner can verify the route again.
+    if d.slot.server.is_some() && std::env::var("HGS_MODEL_SERVERS_PREVIEW").as_deref() != Ok("1") {
+        return Ok(Decision::Reply(
+            json!({"status":"busy","owner":machine,"request":a.request}),
+        ));
+    }
     if d.slot.target != a.target
         || d.slot.slot != a.slot
         || d.slot.directory() != Ok(d.directory)
+        || (d.slot.server.is_some() && a.expected_model.is_none())
         || a.expected_model
             .as_ref()
             .is_some_and(|id| Some(id) != d.slot.model.as_ref())

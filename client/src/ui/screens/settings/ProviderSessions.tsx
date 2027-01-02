@@ -2,8 +2,9 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack }
 import { createStore } from "solid-js/store";
 import { accountProfileModels } from "../../../bridge";
 import { providerRegistry, type InstalledProvider } from "../../../extensions/localProviders";
-import { existingRow, peerId, providerAccounts, providerModelSource, selection, sessionOwnerLimit, validModelId, validRemoteFolder,
-  validTargetEffort, type Placement, type ProviderModels, type SelectedSession } from "../../../extensions/providerTargets";
+import { existingRow, peerId, providerAccounts, providerModelSource, providerServers, selection, sessionOwnerLimit,
+  validModelId, validRemoteFolder, validServerModel, validTargetEffort, type Placement, type ProviderModels,
+  type ProviderServer, type SelectedSession } from "../../../extensions/providerTargets";
 import { tr } from "../../../i18n";
 import { accountsPage, loadMarkCatalogs } from "../../../store/accounts";
 import { catalog } from "../../../store/catalog";
@@ -26,6 +27,7 @@ export function SessionPlacements(props: { rows: readonly Placement[] }) {
 
 type Slot = {
   agent: Placement["agent"]; route: string; account: string; reuse?: boolean; pin?: SelectedSession;
+  server?: { target: ProviderServer; model: string };
   model?: { id: string; identity: string };
   effort?: { value: string; identity: string };
   // Undefined shares the computer's folder. An empty string requests a native
@@ -34,6 +36,10 @@ type Slot = {
 };
 const computerOf = (slot: Slot) => slot.route.split("/")[0];
 const current = (slot: Slot) => slot.pin && existingRow(computerOf(slot), slot.agent, slot.pin);
+// Profile IDs cannot contain a colon. Include the root so changing a server
+// while the dropdown is open cannot transfer the choice to a new endpoint.
+const serverValue = ({ name, root }: ProviderServer) => "server:" + name + "/" + root;
+const serverLabel = ({ name, root }: ProviderServer) => tr("Model server %1", name) + " (" + root + ")";
 
 function SessionPicker(props: { slot: Slot; index: number; disabled: boolean; pick(pin?: SelectedSession): void }) {
   const [query, setQuery] = createSignal("");
@@ -164,17 +170,32 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
       .catch(() => { if (current) setReadFailed(true); })
       .finally(() => { if (current) setLoading(false); });
   });
+  const direct = {
+    codex: createMemo(() => providerServers("codex")),
+    claude: createMemo(() => providerServers("claude")),
+  };
   // Keep the available choices independent of normal selection changes.
-  // A vanished account remains visible until a replacement is chosen.
-  const accounts = slots.map(slot => {
+  // A vanished account or server remains visible until replaced.
+  const accounts = slots.map((slot, index) => {
     const profiles = createMemo(() => providerAccounts(slot.route.split("/")[0], slot.agent));
-    const unavailable = createMemo(() => slot.account && !profiles().has(slot.account) ? slot.account : "");
+    const servers = () => slot.route || slot.reuse || slot.agent === "kimi" ? [] : direct[slot.agent]();
+    const value = () => slot.server ? serverValue(slot.server.target) : slot.account;
+    const unavailable = createMemo(() => slot.server ? !servers().some(server => serverValue(server) === value())
+      : !!slot.account && !profiles().has(slot.account));
     const options = createMemo(() => [
       { value: "", label: tr("Automatic at launch") },
       ...Array.from(profiles(), ([value, label]) => ({ value, label })),
-      ...(unavailable() ? [{ value: unavailable(), label: tr("%1 (unavailable)", unavailable()), disabled: true }] : []),
+      ...servers().map(server => ({ value: serverValue(server), label: serverLabel(server) })),
+      ...(unavailable() ? [{ value: value(), disabled: true,
+        label: tr("%1 (unavailable)", slot.server ? serverLabel(slot.server.target) : slot.account) }] : []),
     ]);
-    return { options, unavailable };
+    function choose(id: string) {
+      if (!mounted || props.disabled || slot.reuse) return;
+      const target = servers().find(server => serverValue(server) === id);
+      if (target) update(index, { server: { target, model: "" } });
+      else if (!id || profiles().has(id)) update(index, { account: id });
+    }
+    return { options, unavailable, value, choose, withServers: () => !!slot.server || !!servers().length };
   });
   const sources = slots.map(slot => createMemo(() => {
     if (slot.reuse || !slot.account) return;
@@ -219,7 +240,7 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     ]);
     // Changing a parent choice also clears its dependent fields. Never
     // accept a highlighted fallback just by tabbing away from a stale row.
-    const stale = () => unavailable() || staleEffort();
+    const stale = () => accounts[index].unavailable() || unavailable() || staleEffort();
     return { source, catalog, value, options, unavailable, loading: pending, levels, stale, staleEffort, effort, effortOptions };
   });
   // Count existing sessions as well as launches. Replacing the sole slot
@@ -239,20 +260,21 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     let individualFolder = slots[i].individualFolder;
     if (patch.reuse !== undefined) individualFolder = undefined;
     else if (individualFolder !== undefined && (patch.route !== undefined || patch.agent !== undefined)) individualFolder = "";
-    setSlots(i, { account: "", model: undefined, effort: undefined, pin: undefined, individualFolder, ...patch });
+    setSlots(i, { account: "", server: undefined, model: undefined, effort: undefined, pin: undefined, individualFolder, ...patch });
   }
   const duplicate = () => slots.some((s, i) => s.pin && slots.some((other, j) => i !== j && s.route === other.route &&
     other.pin?.session_id === s.pin?.session_id));
   const invalid = () => missing() || shared().some(key => !validRemoteFolder(folders().get(key))) ||
-    accounts.some(choice => !!choice.unavailable()) || models.some(choice => choice.stale()) ||
+    models.some(choice => choice.stale()) || slots.some(slot => slot.server && !validServerModel(slot.server.model)) ||
     duplicate() || slots.some(slot => slot.reuse ? !current(slot) :
       slot.route && slot.individualFolder !== undefined && !validRemoteFolder(slot.individualFolder));
   function submit() {
     if (!mounted || props.disabled || invalid()) return;
-    void providerRegistry.change("enable", props.item, slots.map(({ agent, route, account, model, effort, reuse, pin, individualFolder }) => reuse ? ({
+    void providerRegistry.change("enable", props.item, slots.map(({ agent, route, account, server, model, effort, reuse, pin, individualFolder }) => reuse ? ({
       agent, ...(route ? peers().get(route)! : { computer: "" }), selected: pin,
     }) : ({
       agent, ...(route ? { ...peers().get(route)!, folder: individualFolder ?? folders().get(route) } : { computer: "" }),
+      ...(server && { server: server.target, model: server.model }),
       ...(account && { account }),
       ...(model && { model: model.id }),
       ...(effort && { effort: effort.value }),
@@ -260,7 +282,8 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     })), models.map(model => model.catalog()));
   }
   return <div class="provider-setup">
-    <p>{tr("New sessions share one folder per computer by default.")} {tr("Select an account to choose a model.")}</p>
+    <p>{tr("New sessions share one folder per computer by default.")} {accounts.some(choice => choice.withServers())
+      ? tr("Select an account or a model server to choose a model.") : tr("Select an account to choose a model.")}</p>
     <For each={slots}>{(slot, i) => <div class="provider-slot">
       <span>{tr("Session %1", i() + 1)}</span>
       <Dropdown class="field set-select" aria-label={tr("Agent for session %1", i() + 1)} disabled={props.disabled}
@@ -273,11 +296,30 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
         commitOnTab={!models[i()].stale()}
         options={options[i()]()} value={slot.route} onChange={route => update(i(), { route })} />
       <Show keyed when={!slot.reuse && slot.route + "/" + slot.agent + "/" + loading()}>{_identity =>
-        <Dropdown class="field set-select provider-account" aria-label={tr("Account for session %1", i() + 1)}
+        <Dropdown class="field set-select provider-account" aria-label={accounts[i()].withServers()
+          ? tr("Account or model server for session %1", i() + 1) : tr("Account for session %1", i() + 1)}
           commitOnTab={!models[i()].stale()}
           disabled={props.disabled || !!slot.route && !peers().has(slot.route)}
-          value={slot.account} options={accounts[i()].options()}
-          onChange={account => update(i(), { account })} />
+          value={accounts[i()].value()} options={accounts[i()].options()} onChange={accounts[i()].choose} />
+      }</Show>
+      <Show keyed when={!slot.reuse && slot.server}>{server =>
+        <label class="provider-folder">
+          {tr("Exact model ID")}
+          <TextInput class="field mono" dir="ltr" autocomplete="off" spellcheck={false} required
+            aria-label={tr("Model for session %1", i() + 1)} placeholder="owner/model:tag"
+            disabled={props.disabled || accounts[i()].unavailable()} value={server.model}
+            aria-invalid={!!server.model && !validServerModel(server.model)}
+            onInput={event => {
+              if (mounted && !props.disabled && slot.server === server && !accounts[i()].unavailable())
+                setSlots(i(), "server", "model", event.currentTarget.value);
+            }} />
+          <Show when={accounts[i()].unavailable()}>
+            <span role="alert">{tr("This server changed or is unavailable. Choose a server or account again.")}</span>
+          </Show>
+          <Show when={server.model && !validServerModel(server.model)}>
+            <span role="alert">{tr("Use a model ID like owner/model:tag, up to 120 characters.")}</span>
+          </Show>
+        </label>
       }</Show>
       <Show when={!slot.reuse && slot.account}>
         <div class="provider-folder provider-model">
@@ -344,6 +386,9 @@ export function SessionSetup(props: { item: InstalledProvider; disabled: boolean
     </div>}</For>
     <Show when={slots.some(slot => slot.reuse)}>
       <p>{tr("Choose a session with an active conversation that has never been resumed or forked.")}</p>
+    </Show>
+    <Show when={slots.some(slot => slot.server)}>
+      <p>{tr("Zerus does not check or start the model. The server can receive prompts and project data.")}</p>
     </Show>
     <Show when={duplicate()}><p role="alert">{tr("Choose a different session for each slot.")}</p></Show>
     <Show when={loading()}><p role="status">{tr("Loading accounts…")}</p></Show>

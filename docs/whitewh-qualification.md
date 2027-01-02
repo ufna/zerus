@@ -261,6 +261,8 @@ export HGS_TEST_BIN="$PWD/target/debug/hgs"
 export ZERUS_TEST_BWRAP=1
 python3 -B -m unittest discover -s examples/whitewh -v
 python3 -B tests/test_whitewh_provider.py -v
+python3 -B tests/test_provider_session_host.py -v
+python3 -B tests/test_model_server_sessions.py -v
 python3 -B tests/test_whitewh_recovery.py -v
 python3 -B tests/test_whitewh_resume_desktop.py -v
 ```
@@ -291,6 +293,26 @@ Python provider. The agents are scripts. The desktop manager test starts
 immediately below the native picker. This command requires no real account,
 desktop installation, remote computer or user session. A skip leaves that
 case open.
+
+For [model servers](../examples/whitewh/models.md#use-a-model-server),
+use private loopback endpoints. Confirm that WhiteWh starts Codex and
+Claude, returns a task for correction and completes its second review.
+Run Tide on the same CLI in reverse agent order. Check that changing the
+address refuses an unstarted request, temporarily losing preview access
+keeps it pending and a changed Codex footer prevents the first job.
+These fixtures check launch settings, identity and delivery. A live API
+and an authenticated inference result require separate evidence.
+
+For the opt-in native check, set `HGS_TEST_BIN` and `HGS_CODEX_TEST_BIN`
+to absolute paths and run `python3 -B tests/test_provider_model_native.py -v`
+in a disposable environment with tmux and loopback access. The provider
+must stop at the hook review. Only in that isolated fixture, set
+`ZERUS_TEST_DISPOSABLE_HOOKS=1` to also model a separate owner answering
+the review. Require one delivery of the exact job body to the selected
+model and one start and one send in the journal. Title requests can quote
+the prompt. The loopback server returns a fixed response. The separate
+footer probes use untracked native terminals with fixture metadata for
+inspection only.
 
 Run [file exchange](../examples/whitewh/sync.md) with
 `WHITEWH_TEST_SSH_ALIAS` set only for a trusted disposable test destination.

@@ -79,6 +79,8 @@ project UUID when applicable. The `0` expiry intentionally refuses installation.
   before using more than eight on a machine. Each agent is `codex` or
   `claude`. Set `account` and `model` inside a slot to pin those choices.
   A new slot with both set can also pin `effort`, for example `"effort":"high"`.
+  For a new local session you can instead pin a [direct server](../../docs/provider-sessions.md#choosing-a-model-server)
+  and exact model. Omit the account and effort for that slot.
   If enrollment reports `owner_settings_unsupported`, the team cannot
   run. Update the CLI on the selected computer before resuming enrollment.
   If the approved CLI itself has changed, revoke with the verified new

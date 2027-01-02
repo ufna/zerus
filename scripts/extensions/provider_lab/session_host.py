@@ -17,6 +17,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 import uuid
 
 if __package__:
@@ -123,6 +124,34 @@ def _launch_effort(agent, level):
         or agent == "codex" and level == "persistent")
 
 
+def _server_root(value):
+    # hgs already strips /v1 and trailing slashes. Never rewrite a reviewed
+    # endpoint. Reject controls before urlsplit can silently discard them.
+    if (type(value) is not str or len(value) > 512 or not value.isascii() or not value.isprintable()
+            or not value.startswith(("http://", "https://")) or value.endswith(("/", "/v1"))
+            or any(c in value for c in " ?#@\\%<>`")):
+        return False
+    try:
+        url = urlsplit(value)
+        return (bool(url.hostname) and url.port != 0 and not url.netloc.endswith(":")
+                and not any(c in url.netloc for c in '"{}|^')
+                and not any(part in (".", "..") for part in url.path.split("/")))
+    except ValueError:
+        return False
+
+
+def _server_slot(slot):
+    """Only a new local worker may use the owner's exact direct server and model."""
+    server, model = slot["server"], slot.get("model")
+    return (slot["agent"] in ("claude", "codex")
+            and not {"account", "effort", "existing", "selected"}.intersection(slot)
+            and type(server) is dict and set(server) == {"name", "root"}
+            and type(server["name"]) is str and re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}", server["name"])
+            and _server_root(server["root"])
+            and type(model) is str and re.fullmatch(r"[a-zA-Z0-9._:/@+-]{1,120}", model)
+            and not model.startswith(("-", "/")) and all(p not in ("", ".", "..") for p in model.split("/")))
+
+
 def _session_identity(value, agent, *, first=False):
     conversation = value["conversation_id"]
     if first:
@@ -207,16 +236,20 @@ def _scope(review):
         _check(slots <= 64, "too many launch slots")
         for slot in entry["slots"]:
             pin = slot.get("expected_directory")
-            _check(set(slot) <= {"agent", "folder", "model", "effort", "account", "expected_directory", "existing"}
+            _check(set(slot) <= {"agent", "folder", "model", "effort", "account",
+                                 "expected_directory", "existing", "server"}
                    and ("expected_directory" not in slot or
                         type(pin) is list and len(pin) == 2 and
                         all(type(n) is int and 0 <= n < 2**64 for n in pin))
                    and (slot["agent"] in ("codex", "claude") or slot["agent"] == "kimi" and "existing" in slot)
                    and isinstance(slot["folder"], str) and slot["folder"].startswith("/")
                    and not slot["folder"].startswith("//") and os.path.normpath(slot["folder"]) == slot["folder"]
-                   and slot["folder"].isprintable() and len(slot["folder"].encode()) <= 4096
-                   and all(type(slot[k]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", slot[k])
-                           for k in ("account", "model") if k in slot)
+                   and slot["folder"].isprintable() and len(slot["folder"].encode()) <= 4096, "invalid launch slot")
+            if "server" in slot:
+                _check(alias is None and _server_slot(slot), "invalid launch slot")
+                continue
+            _check(all(type(slot[k]) is str and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", slot[k])
+                       for k in ("account", "model") if k in slot)
                    and ("effort" not in slot or "existing" not in slot
                         and "model" in slot and "account" in slot and len(slot["model"]) <= 120
                         and _launch_effort(slot["agent"], slot["effort"])), "invalid launch slot")
@@ -566,7 +599,8 @@ class Host(_OwnerCLI):
                 maximum = api.get("resultTextBytes")
                 if type(maximum) is not int or maximum != RESULT_TEXT_BYTES:
                     raise UnsupportedSettings("unsupported result text")
-            for setting, capability in (("model", "observedModel"), ("effort", "observedEffort")):
+            for setting, capability in (("server", "modelServer"), ("model", "observedModel"),
+                                        ("effort", "observedEffort")):
                 if api.get(capability) is not True and any(setting in slot for slot in data["slots"]):
                     raise UnsupportedSettings("unsupported " + setting + " check")
         with self.db:
@@ -1016,7 +1050,8 @@ class Host(_OwnerCLI):
     def _defer(self, row, machine, slot, reply):
         # Only a direct owner response can prove the request never crossed
         # admission. A timeout or later lookup must remain an unknown effect.
-        if "existing" in slot and reply == dict(status="busy", owner=machine, request=row["request"]):
+        if ("existing" in slot or "server" in slot) and reply == dict(
+                status="busy", owner=machine, request=row["request"]):
             self._record(dict(row, state="unknown"), "reserved", problem="owner_busy")
             return True
         return False

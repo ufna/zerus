@@ -11,22 +11,30 @@ assignment before restricting it. **A restriction is permanent for this
 task and stage.** To try other settings first, use `plan` without `apply`.
 The restriction grants no access and does not change any running session.
 
-## Reuse a Model servers session
+## Use a model server
 
 Zerus and the WhiteWh fork both include the original Model servers code
 from PR #2396. Their launch options differ. In Zerus, [session launch
 is a preview](../../docs/reference.md#session-preview).
-Start the desktop with `HGS_MODEL_SERVERS_PREVIEW=1`. On **Model servers**,
-start a new tracked Codex (OpenAI Responses) or Claude Code (Anthropic)
-session in a direct local folder, without account overrides or extra
-agent flags. Once it has a conversation ID, choose **Use an existing
+Start the desktop with `HGS_MODEL_SERVERS_PREVIEW=1`. Add a direct API in
+**Settings > Model servers**. In the installed team, open **Choose agents
+and computers**. Choose Codex (OpenAI Responses) or Claude (Anthropic)
+on **This computer**, select the server and enter the **Exact model ID**,
+for example `org/edge:q4`. Check the endpoint and folder during approval.
+WhiteWh can then start that session when it has a job. Keep the server
+running. See the [slot format and limits](../../docs/provider-sessions.md#choosing-a-model-server)
+for the source operator.
+
+You can also start a tracked session on **Model servers** first.
+Once it has a conversation ID, choose **Use an existing
 session** for that slot during provider approval, or supply its
 [verified origin](control.md) to the source operator. The original run
 must remain live in the approved folder and idle for delivery. A resume
 cannot replace it.
-The [attachment test](../../tests/test_whitewh_provider.py) exercises
-both agents. WhiteWh cannot select an endpoint, start a server-backed
-session or use a reused session for the model restrictions below.
+The [integration tests](../../tests/test_whitewh_provider.py) exercise
+both paths with scripted agents. Only the owner chooses the endpoint.
+The task restrictions below use a narrower model ID format and exclude
+reused sessions.
 
 ## Preview and apply
 

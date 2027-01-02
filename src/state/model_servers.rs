@@ -135,8 +135,11 @@ pub(super) fn read_json(path: &Path, private: bool) -> Option<Value> {
 
 /// The configured servers; a missing file is no server at all.
 pub(crate) fn load(config: &Config) -> Result<Vec<Server>> {
-    let path = path(config);
-    let opened = open_regular(&path);
+    load_file(&path(config))
+}
+
+fn load_file(path: &Path) -> Result<Vec<Server>> {
+    let opened = open_regular(path);
     let file = match opened {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -174,6 +177,36 @@ pub(crate) fn load(config: &Config) -> Result<Vec<Server>> {
         servers.push(checked(server)?);
     }
     Ok(servers)
+}
+
+// The native child resolves credentials itself. The expected root may only
+// narrow a launch and must match the same configuration read as the key.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const EXPECT_ROOT: &str = "HGS_EXPECT_MODEL_SERVER_ROOT_V1";
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn direct_available(
+    pin: &zerus_client_core::model_servers::DirectServer,
+    agent: &str,
+) -> bool {
+    if std::env::var("HGS_MODEL_SERVERS_PREVIEW").as_deref() != Ok("1") {
+        return false;
+    }
+    let Some(home) = platform::home() else {
+        return false;
+    };
+    let path = crate::config::config_dir(&home).join(FILE);
+    load_file(&path).is_ok_and(|servers| {
+        servers.iter().any(|server| {
+            pin.matches(
+                agent,
+                &server.name,
+                &server.base_url,
+                &server.kind,
+                &server.protocol,
+            ) && pin.root == root(server)
+        })
+    })
 }
 
 /// Writes the servers to the private file; the key stays only there. Settings >
@@ -1479,6 +1512,26 @@ pub(crate) fn launch_settings(
         .find(|server| server.name == server_name)
         .ok_or_else(|| Error::new(1, format!("Unknown model server {server_name}")))?;
     let model = checked_model(model)?;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(expected) = std::env::var_os(EXPECT_ROOT) {
+        std::env::remove_var(EXPECT_ROOT);
+        let pin = zerus_client_core::model_servers::DirectServer {
+            name: server_name.into(),
+            root: expected.into_string().unwrap_or_default(),
+        };
+        if !pin.valid(&model)
+            || !pin.matches(
+                agent,
+                &server.name,
+                &server.base_url,
+                &server.kind,
+                &server.protocol,
+            )
+            || pin.root != root(&server)
+        {
+            return Err(Error::new(1, "The selected model server has changed"));
+        }
+    }
     let mut settings = SessionSettings {
         env: Vec::new(),
         args: Vec::new(),
@@ -1784,6 +1837,18 @@ fn bind_child(
         .into_iter()
         .find(|row| binding["server"] == row.name && binding["root"] == row.base_url)
         .ok_or("Model server changed before launch")?;
+    // The configuration may have changed between preparing the native
+    // arguments and starting the agent, even at the same address.
+    let catalog = super::model_catalog::is_catalog(&server);
+    if catalog != binding["api_model"].is_string()
+        || (!catalog
+            && !matches!(
+                (agent, server.kind.as_str()),
+                ("codex", "openai") | ("claude", "anthropic")
+            ))
+    {
+        return Err("Model server changed before launch".into());
+    }
     let key = if server.key.is_empty() {
         "local"
     } else {
@@ -2846,6 +2911,28 @@ mod tests {
             assert_eq!(record["timeout_secs"], 7 * 60);
             up_run::INLINE_RUNNER.with(|flag| flag.set(false));
         });
+    }
+
+    #[test]
+    fn a_direct_launch_rechecks_the_protocol_before_binding_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let mut row = server();
+        let mut binding = json!({"server":"lab","model":"small","root":row.base_url});
+        let mut command = Command::new("codex");
+        row.kind = "anthropic".into();
+        save(&config, &[row.clone()]).unwrap();
+        assert!(bind_child(&config, &mut command, &binding, "codex").is_err());
+        row.kind = "openai".into();
+        row.protocol = CATALOG_PROTOCOL.into();
+        row.catalog = vec!["list".into()];
+        save(&config, &[row.clone()]).unwrap();
+        assert!(bind_child(&config, &mut command, &binding, "codex").is_err());
+        assert_eq!(command.get_envs().count(), 0);
+        binding["api_model"] = json!("resolved");
+        assert!(bind_child(&config, &mut command, &binding, "codex").is_ok());
+        save(&config, &[server()]).unwrap();
+        assert!(bind_child(&config, &mut command, &binding, "codex").is_err());
     }
 
     #[test]

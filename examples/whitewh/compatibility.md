@@ -59,7 +59,7 @@ can establish an invariant without demonstrating a real deployment.
 | Owner questions | Different | [Written questions](findings.md#ask-the-owner) return through the assigned task. Native approval prompts stay with the owner. |
 | Budgets | Covered | [Set a slot budget](budget.md) with one automatic Lead notification and verify the second poll sends no duplicate. |
 | Sub-teams | Partial | [A child plan](subteams.md) has its own Lead and report within the existing roster and budget. |
-| Model servers | Partial | [Reuse an existing session](models.md) with a pinned original identity. The desktop preview owns the endpoint. The team cannot launch a new server-backed session itself. |
+| Model servers | Partial | [Launch or reuse a session](models.md#use-a-model-server) on the owner's configured API. New server launches require the local preview and a direct model ID. Catalog mapping and service management remain outside the team. |
 | Test discipline | Partial | Check [selection](selection.md), [isolation and reuse](runner.md), [offload](offload.md) and [policy](auto.md). A standing policy covers explicit attempts on one revision. The [desktop series](console.md#approve-a-build-series) covers two to four after Work. |
 | Build cache | Partial | [C and C++ units](runner.md#use-ccache-for-header-changes) support ccache with fresh verification. No distributed sccache service. |
 | Build broker | Partial | [Shared inputs](workspace.md) and [per-task branches](branches.md) use reviewed snapshots. Agents do not automatically receive a new worktree per task. |

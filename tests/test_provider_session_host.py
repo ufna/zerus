@@ -6,6 +6,7 @@ from contextlib import closing
 from hashlib import sha256
 import json
 import os
+import socket
 import sqlite3
 import sys
 import time
@@ -24,7 +25,10 @@ import tty
 
 # Some Codex launches expose an empty composer before their first SessionStart.
 deferred_start = agent == "codex" and (home / "deferred-start").exists()
-if "--model" in args:
+assert "HGS_EXPECT_MODEL_SERVER_ROOT_V1" not in os.environ
+if agent == "codex" and "HGS_MODEL_SERVER_KEY" in os.environ:
+    assert any(a.startswith("model_provider=") for a in args)
+elif "--model" in args:
     assert os.environ["HGS_ACCOUNT_ID"] == "native-" + agent
 
 def session_start():
@@ -33,6 +37,9 @@ def session_start():
     reported = home / "reported-model"
     if reported.exists():
         event("SessionStart", model=reported.read_text(), require_success=True)
+    elif agent == "claude" and "ANTHROPIC_MODEL" in os.environ:
+        # A model server supplies Claude's model via the native environment.
+        event("SessionStart", model=os.environ["ANTHROPIC_MODEL"], require_success=True)
     elif "--model" in args and not deferred_start:
         settings = {}
         if agent == "claude" and "--effort" in args:
@@ -58,9 +65,10 @@ def prompt(text=""):
     if agent == "codex" and not text and footer.exists():
         size = os.get_terminal_size(0)
         row = size.lines - 3
+        folder = "/project" if "HGS_MODEL_SERVER_KEY" in os.environ else "/fixture"
         shown = (f"\x1b[{row};1H\x1b[48;5;234m› " + " " * (size.columns - 6)
                  + f"\x1b[{row+1};1H   \x1b[49m\x1b[{row+2};1H  " + footer.read_text()
-                 + f" · /fixture\x1b[{row+3};1H  ? for shortcuts\x1b[{row};3H")
+                 + f" · {folder}\x1b[{row+3};1H  ? for shortcuts\x1b[{row};3H")
     if agent == "claude" and text:
         rule = "─" * os.get_terminal_size(0).columns
         shown = f"{rule}\r\n{shown}\r\n{rule}\r\n  paste again to expand\x1b[2;{len(shown)+1}H"
@@ -234,6 +242,7 @@ class SessionHost(unittest.TestCase):
         self.lookups = {}
         self.calls = []
         self.admissions = {}
+        self.deferred_starts = {}
 
         def run(host, argv, stdin):
             self.assertEqual(str(argv[0]), str(test_pause.HGS))
@@ -265,6 +274,10 @@ class SessionHost(unittest.TestCase):
                 self.assertEqual(argv[1:], ["extension", "provider", op, "--json"])
                 action = json.loads(stdin)
                 slot = host.targets[action["target"]]["slots"][action["slot"]]
+                # Only the approved slot chooses a server. An action can
+                # require an observed model but cannot supply a new route.
+                self.assertNotIn("server", action)
+                self.assertNotIn("expected_server", action)
                 for setting in ("model", "effort"):
                     if setting in slot:
                         self.assertEqual(action["expected_" + setting], slot[setting])
@@ -272,6 +285,8 @@ class SessionHost(unittest.TestCase):
                         self.assertNotIn("expected_" + setting, action)
                 request = action["request"]
                 self.assertNotIn(request, self.admissions)
+                if request in self.deferred_starts:
+                    self.assertEqual(self.deferred_starts[request], sha256(stdin).digest())
                 self.admissions[request] = (host.generation, op, action["input_sha256"])
             if "send" in argv:
                 data = json.loads(action["wire"])
@@ -295,8 +310,14 @@ class SessionHost(unittest.TestCase):
                 if "result_text_bytes" in lookup:
                     self.assertEqual(lookup.pop("result_text_bytes"), 384)
                 self.lookups[lookup["request"]] = lookup
-            return fixture.custody.run(argv, env=fixture.env, cwd=fixture.project, input=stdin or b"",
-                                       capture_output=True, timeout=20, check=True).stdout
+            output = fixture.custody.run(argv, env=fixture.env, cwd=fixture.project, input=stdin or b"",
+                                         capture_output=True, timeout=20, check=True).stdout
+            if "start" in argv and json.loads(output) == dict(status="busy", owner=self.machine, request=request):
+                # This exact direct reply proves no admission. The next
+                # attempt must submit the identical request to the owner.
+                self.deferred_starts[request] = sha256(stdin).digest()
+                del self.admissions[request]
+            return output
 
         connect = Host.connect
 
@@ -313,11 +334,15 @@ class SessionHost(unittest.TestCase):
         self.enterContext(patch.object(Host, "_run", run))
         self.enterContext(patch.object(Host, "connect", watch))
 
-    def install(self, name, agent, source, *, per_hour=None, existing=None, model=None, effort=None):
+    def install(self, name, agent, source, *, per_hour=None, existing=None, model=None, effort=None, server=None):
         root = self.fixture.root / name
         program = root.with_suffix(".py")
         program.write_text(source)
-        slot = dict(agent=agent, account="native-" + agent, folder=str(self.fixture.project))
+        slot = dict(agent=agent, folder=str(self.fixture.project))
+        if server is None:
+            slot["account"] = "native-" + agent
+        else:
+            slot["server"] = server
         if model is not None:
             slot["model"] = model
         if effort is not None:
@@ -521,6 +546,72 @@ class SessionHost(unittest.TestCase):
     def test_first_codex_job_uses_observed_effort_before_session_start(self):
         self.check_deferred_codex(effort="high")
 
+    def deferred_server_tally(self, model="fixture/codex:7b", footer="fixture/codex:7b default"):
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        root = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        path = self.fixture.root / "cfg/model-servers.json"
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(dict(version=1, servers=[dict(name="lab", kind="openai", base_url=root)])))
+        self.fixture.env["HGS_MODEL_SERVERS_PREVIEW"] = "1"
+        (self.fixture.root / "deferred-start").touch()
+        (self.fixture.root / "model-footer").write_text(footer)
+        return self.install("tally", "codex", TALLY, model=model, server=dict(name="lab", root=root))
+
+    def test_first_codex_server_job_uses_exact_footer_before_session_start(self):
+        self.check_deferred_server("fixture/codex:7b", "fixture/codex:7b default")
+
+    def test_codex_server_recognizes_hyphenated_gpt_footer(self):
+        self.check_deferred_server("gpt-6.1-sol", "GPT-6.1-Sol high", changed="GPT-6.1-Astra high")
+
+    def test_codex_server_recognizes_spaced_gpt_footer(self):
+        self.check_deferred_server("gpt-6.1-sol", "GPT-6.1 Sol high", changed="GPT-6.1 Astra high")
+
+    def check_deferred_server(self, model, footer, *, changed=None):
+        with closing(self.deferred_server_tally(model, footer)) as host:
+            self.assertEqual(host.step(), dict(phase="start", status="unknown"))
+            self.pump_until(host, lambda: bool(self.first_queries))
+            name = self.first_queries[0]["name"]
+            original = self.fixture.binding(name)
+            self.assertFalse(original.get("conversation_id") or original.get("model"))
+            self.assertEqual(original["model_server"]["model"], model)
+            observed = json.loads(self.fixture.hgs("inspect", name, "--skip-processes", "--after", str(2**63 - 1)))
+            self.assertTrue(observed["first_message_can_send"])
+            self.assertEqual(observed["model"], model)
+            self.pump_until(host, lambda: host.step() == dict(phase="start", status="confirmed"))
+            self.assertEqual(host.step(), dict(phase="send", status="unknown"))
+            job = self.calls[-1]
+            if changed:
+                # The delayed hook confirms the original model. It must not
+                # mask a later change made entirely in the terminal.
+                (self.fixture.root / "reported-model").write_text(model)
+            self.check_deferred_delivery(host, job, original, reported=model if changed else "")
+            if changed:
+                (self.fixture.root / "model-footer").write_text(changed)
+                self.fixture.t("send-keys", "-t", "=" + name + ":", "-l", "f")
+                self.fixture.wait(lambda: changed in self.fixture.t("capture-pane", "-p", "-t", "=" + name + ":"))
+                port = host.connect(host.generation)
+                stale = dict(job, id="d", text=QUESTION)
+                self.assertEqual(port(stale), dict(status="unknown"))
+                host.pump()
+                self.assertEqual(port(dict(op="receipt", request=stale)), dict(status="refused", reason="stale"))
+                self.assertEqual((len(self.lookups), len(self.sends)), (2, 2))
+                self.wait_for_result("codex", count=2)
+
+    def test_first_codex_server_job_refuses_changed_footer_after_ticket(self):
+        def switch(name):
+            # The empty composer still matches after a case-only change.
+            # The owner must compare the exact displayed server model ID.
+            changed = "fixture/Codex:7b"
+            (self.fixture.root / "model-footer").write_text(changed + " default")
+            self.fixture.t("send-keys", "-t", "=" + name + ":", "-l", "f")
+            self.fixture.wait(lambda: json.loads(self.fixture.hgs("inspect", name, "--summary"))["model"] == changed)
+
+        with closing(self.deferred_server_tally()) as host:
+            self.check_model_switch_after_ticket(host, "codex", switch)
+            record = self.fixture.binding(host.audit()[0]["name"])
+            self.assertFalse(record.get("conversation_id") or record.get("model"))
+
     def check_deferred_codex(self, effort):
         (self.fixture.root / "deferred-start").touch()
         self.codex_footer()
@@ -531,23 +622,26 @@ class SessionHost(unittest.TestCase):
             self.assertFalse(original.get("conversation_id") or original.get("model"))
             self.assertFalse(original.get("effort"))
             self.assertEqual(self.check_model_launch(name, "codex", "gpt-6.1-sol", effort), "gpt-6.1-sol")
-            self.pump_until(host, lambda: host.step() == {"sum": 42})
-            self.wait_for_result("codex")
-            (_, request, _), = self.sends
-            reply = self.fixture.cli("receipt", self.lookups[request])
-            self.assertEqual((reply["status"], reply["value"]), ("confirmed", 42))
-            self.assertEqual(reply["origin"]["run_id"], original["run_id"])
-            self.assertTrue(reply["origin"]["conversation_id"])
-            # SessionStart supplied a conversation but no model. Recheck the
-            # same footer on the second, now conversation-bound message.
-            self.assertFalse(self.fixture.binding(name).get("model"))
-            port = host.connect(host.generation)
-            follow = dict(job, id="c", text=QUESTION)
-            self.assertEqual(port(follow), dict(status="unknown"))
-            query = dict(op="receipt", request=follow)
-            self.pump_until(host, lambda: port(query) == dict(status="confirmed", result=1))
-            self.wait_for_result("codex", count=2)
-            self.assertEqual(len(self.sends), 2)
+            self.check_deferred_delivery(host, job, original)
+
+    def check_deferred_delivery(self, host, job, original, *, reported=""):
+        self.pump_until(host, lambda: host.step() == {"sum": 42})
+        self.wait_for_result("codex")
+        (_, request, _), = self.sends
+        reply = self.fixture.cli("receipt", self.lookups[request])
+        self.assertEqual((reply["status"], reply["value"]), ("confirmed", 42))
+        self.assertEqual(reply["origin"]["run_id"], original["run_id"])
+        self.assertTrue(reply["origin"]["conversation_id"])
+        # Recheck the same footer on the now conversation-bound message,
+        # including when SessionStart gave no model of its own.
+        self.assertEqual(self.fixture.binding(original["name"]).get("model") or "", reported)
+        port = host.connect(host.generation)
+        follow = dict(job, id="c", text=QUESTION)
+        self.assertEqual(port(follow), dict(status="unknown"))
+        query = dict(op="receipt", request=follow)
+        self.pump_until(host, lambda: port(query) == dict(status="confirmed", result=1))
+        self.wait_for_result("codex", count=2)
+        self.assertEqual(len(self.sends), 2)
 
     def switch_codex_effort(self, name):
         (self.fixture.root / "model-footer").write_text("GPT-6.1-Sol low")

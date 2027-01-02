@@ -15,11 +15,12 @@ pub(super) fn check_worker(slot: &Slot, wanted: &Origin) -> bool {
         slot.account.as_deref(),
         slot.model.as_deref(),
         slot.effort.as_deref(),
+        slot.server.as_ref(),
     )
 }
 
 enum Guard {
-    Launch(DirectoryId),
+    Launch(DirectoryId, Option<String>),
     First(String),
     Idle,
 }
@@ -69,7 +70,12 @@ fn invoke(
             }
             command.env("HGS_EXECUTABLE", installed);
             match guard {
-                Guard::Launch(directory) => directory.guard_launch(command)?,
+                Guard::Launch(directory, root) => {
+                    directory.guard_launch(command)?;
+                    if let Some(expected) = root {
+                        command.env(crate::state::model_servers::EXPECT_ROOT, expected);
+                    }
+                }
                 Guard::First(request) => {
                     command.env(crate::state::EXPECT_FIRST_INPUT, request);
                 }
@@ -112,7 +118,14 @@ pub(super) fn start(
     if let Some(account) = &slot.account {
         args.extend(["--account".into(), account.clone()]);
     }
-    if let Some(model) = &slot.model {
+    if let Some(pin) = &slot.server {
+        args.extend([
+            "--model-server".into(),
+            pin.name.clone(),
+            "--model".into(),
+            slot.model.clone().ok_or("slot")?,
+        ]);
+    } else if let Some(model) = &slot.model {
         args.push("--".into());
         args.extend(crate::providers::launch::model(model));
         if let Some(level) = &slot.effort {
@@ -121,7 +134,12 @@ pub(super) fn start(
         }
     }
     let name = started(
-        &invoke(args, &[], Guard::Launch(directory), None)?,
+        &invoke(
+            args,
+            &[],
+            Guard::Launch(directory, slot.server.as_ref().map(|s| s.root.clone())),
+            None,
+        )?,
         &slot.agent,
         &tag,
     )?;

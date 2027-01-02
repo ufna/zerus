@@ -34,6 +34,7 @@ function providerError(reason: ProviderIssue) {
   switch (reason) {
     case "invalid": return tr("Choose a valid Zerus provider file (.py).");
     case "destination": return tr("Check the selected computers, folders and sessions. Choose another session if its agent has restarted.");
+    case "server_destination": return tr("Check the selected computers, folders and sessions. Verify the server address in Settings > Model servers.");
     case "enrolling": return tr("Setup stopped before all computers confirmed access. Check their SSH connections and Zerus versions, then select Finish disabling.");
     case "settings_unsupported": return tr("A selected computer does not support one of the requested settings for models, effort or result notes. Select Finish disabling, then update Zerus on that computer.");
     case "renew_unavailable": return tr("Could not extend access. Check that all computers are online and the attached sessions have not changed. The current deadline still applies.");

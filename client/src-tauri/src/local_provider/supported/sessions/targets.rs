@@ -4,6 +4,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use zerus_client_core::creation::canonical_uuid;
+use zerus_client_core::model_servers::{self, DirectServer};
 
 const DESTINATION: &str = "destination";
 const MAX_OWNERS: usize = 4;
@@ -15,6 +16,7 @@ pub(super) struct Target {
     peer: Option<Peer>,
     account: Option<String>,
     model: Option<String>,
+    server: Option<DirectServer>,
     effort: Option<String>,
     selected: Option<Value>,
     binding: Option<Value>,
@@ -97,12 +99,38 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
                 .transpose()
         };
         let account = optional_identifier("account")?;
-        let model = optional_identifier("model")?;
+        let server: Option<DirectServer> = fields
+            .get("server")
+            .map(|s| {
+                if !s.is_object() {
+                    return Err("invalid");
+                }
+                serde_json::from_value(s.clone()).map_err(|_| "invalid")
+            })
+            .transpose()?;
+        let model = if let Some(pin) = &server {
+            if !alias.is_empty()
+                || account.is_some()
+                || fields.contains_key("effort")
+                || fields.contains_key("selected")
+            {
+                return Err("invalid");
+            }
+            Some(
+                row["model"]
+                    .as_str()
+                    .filter(|s| pin.valid(s))
+                    .ok_or("invalid")?
+                    .to_owned(),
+            )
+        } else {
+            optional_identifier("model")?
+        };
         // The native hook journal can retain 120 ASCII characters of a
         // model identity. A longer choice cannot round-trip exactly.
         if model
             .as_ref()
-            .is_some_and(|id| id.len() > 120 || account.is_none())
+            .is_some_and(|id| id.len() > 120 || (account.is_none() && server.is_none()))
         {
             return Err("invalid");
         }
@@ -148,6 +176,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         let width = fields.len()
             - usize::from(account.is_some())
             - usize::from(model.is_some())
+            - usize::from(server.is_some())
             - usize::from(effort.is_some())
             - usize::from(selection.is_some())
             - usize::from(separate);
@@ -192,6 +221,7 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
             peer,
             account,
             model,
+            server,
             effort,
             selected: selection.cloned(),
             binding: None,
@@ -203,6 +233,39 @@ pub(super) fn parse(selection: &Value) -> Result<Vec<Target>> {
         return Err("invalid");
     }
     Ok(selected)
+}
+
+// Read the local CLI configuration once per check, never the network or a
+// renderer cache. The launch owner also checks the actual configuration.
+pub(super) fn verify_servers(plan: &[Target]) -> Result<()> {
+    if !plan.iter().any(|target| target.server.is_some()) {
+        return Ok(());
+    }
+    let listed = model_servers::run(&zerus_client_core::default_hgs(), &model_servers::Op::List)
+        .map_err(|_| DESTINATION)?;
+    check_servers(plan, &model_servers::parse_list(&listed))
+}
+
+fn check_servers(plan: &[Target], servers: &[model_servers::Server]) -> Result<()> {
+    for target in plan {
+        if let Some(pin) = &target.server {
+            let mut rows = servers.iter().filter(|s| s.name == pin.name);
+            let row = rows.next().ok_or(DESTINATION)?;
+            if rows.next().is_some()
+                || !row.session_preview
+                || !pin.matches(
+                    target.agent,
+                    &row.name,
+                    &row.base_url,
+                    &row.kind,
+                    &row.protocol,
+                )
+            {
+                return Err(DESTINATION);
+            }
+        }
+    }
+    Ok(())
 }
 
 // Only the desktop can supply a local path. Keep each selected directory
@@ -391,8 +454,19 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
         if target.separate {
             targets[index]["separateFolder"] = json!(true);
         }
-        let account = target.account.as_deref().unwrap_or(&default_account);
-        message.push_str(&format!("\n{}. {name} — {label} — {account}", index + 1));
+        if let Some(pin) = &target.server {
+            targets[index]["server"] = json!(pin);
+            let title = render(&text!("Server"));
+            message.push_str(&format!(
+                "\n{}. {name} — {label}\n{title} — {}\n{}",
+                index + 1,
+                pin.name,
+                pin.root
+            ));
+        } else {
+            let account = target.account.as_deref().unwrap_or(&default_account);
+            message.push_str(&format!("\n{}. {name} — {label} — {account}", index + 1));
+        }
         if let Some(model) = &target.model {
             targets[index]["model"] = json!(model);
             let title = render(&text!("Model"));
@@ -406,7 +480,11 @@ fn review_page(plan: &[Target], local: Option<&Value>, targets: &mut Vec<Value>)
         let dir = targets[index]["folder"].as_str().ok_or("invalid")?;
         message.push_str(&format!("\n{dir}"));
     }
-    let risk = render(&text!("The extension can start agents and send instructions on these computers without asking again. Agents use the accounts shown above and their normal permissions. They can act outside the selected folders."));
+    let risk = if plan.iter().any(|target| target.server.is_some()) {
+        render(&text!("The extension can start agents and send instructions without asking again. The selected model servers can receive prompts and project data. Agents keep their normal permissions and can act outside the selected folders."))
+    } else {
+        render(&text!("The extension can start agents and send instructions on these computers without asking again. Agents use the accounts shown above and their normal permissions. They can act outside the selected folders."))
+    };
     let limit = render(&text!("Access is limited to 128 launches and messages in total over 24 hours. Disable the extension to stop new work. Existing sessions stay open."));
     message.push_str(&format!("\n\n{risk}\n\n{limit}"));
     if reuse {
@@ -683,6 +761,75 @@ mod tests {
             slot["effort"] = json!("high");
             slot["effort_options"] = json!(["high"]);
             assert!(parse(&json!([slot])).is_err());
+        }
+    }
+
+    #[test]
+    fn new_local_server_is_reviewed_and_rechecked_without_account_fallback() {
+        let endpoint = "https://api.example.test/local";
+        let pin = json!({"name":"_lab","root":endpoint});
+        let choice = json!({"computer":"","agent":"codex","server":pin,"model":"org/edge:q4"});
+        let plan = parse(&json!([choice, remote()])).unwrap();
+        let row = model_servers::Server {
+            name: "_lab".into(),
+            base_url: endpoint.into(),
+            kind: "openai".into(),
+            session_preview: true,
+            ..Default::default()
+        };
+        assert!(check_servers(&plan, std::slice::from_ref(&row)).is_ok());
+        assert!(check_servers(&plan, &[]).is_err());
+        assert!(check_servers(&plan, &[row.clone(), row.clone()]).is_err());
+        for stale in [
+            model_servers::Server {
+                session_preview: false,
+                ..row.clone()
+            },
+            model_servers::Server {
+                kind: "anthropic".into(),
+                ..row.clone()
+            },
+            model_servers::Server {
+                protocol: "model-catalog/2".into(),
+                ..row.clone()
+            },
+            model_servers::Server {
+                name: "renamed".into(),
+                ..row.clone()
+            },
+            model_servers::Server {
+                base_url: format!("{endpoint}/other"),
+                ..row.clone()
+            },
+        ] {
+            assert!(check_servers(&plan, &[stale]).is_err());
+        }
+        let folder = json!({"folder":"/local","device":"7","inode":"22"});
+        let (scope, pages) = confirmed_scope(&plan, Some(&folder), None).unwrap();
+        assert_eq!(scope["targets"][0]["server"], pin);
+        assert_eq!(scope["targets"][0]["model"], "org/edge:q4");
+        assert!(scope["targets"][0].get("account").is_none());
+        assert!(scope["targets"][1].get("server").is_none());
+        assert!(pages[0].contains(&format!("_lab\n{endpoint}\n")));
+        assert!(pages[0].contains("org/edge:q4\n/local"));
+        let mut other = remote();
+        other["server"] = pin;
+        other["model"] = json!("small");
+        assert!(parse(&json!([other])).is_err());
+        for (field, value) in [
+            ("account", json!("a")),
+            ("effort", json!("high")),
+            ("selected", json!({})),
+            ("server", Value::Null),
+            ("server", json!(["lab", endpoint])),
+            ("server", json!({"name":"lab","root":endpoint,"key":true})),
+            ("model", Value::Null),
+            ("model", json!("a/../b")),
+            ("model", json!("--help")),
+        ] {
+            let mut bad = choice.clone();
+            bad[field] = value;
+            assert!(parse(&json!([bad])).is_err(), "{bad}");
         }
     }
 

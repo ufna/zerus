@@ -754,7 +754,7 @@ fn command(args: &[OsString]) -> Result<Value> {
               "grant":"authorize","renew":true,"operations":["renew","start","first","send","action","close"],"management":["access","suspend","unblock"],
               "firstMessage":true,"first":["name","session_id"],"existingSession":true,
               "existingAgents":["codex","claude","kimi"],
-              "observedModel":true,"observedEffort":true,"resultTextBytes":RESULT_TEXT_BYTES},
+              "observedModel":true,"observedEffort":true,"modelServer":true,"resultTextBytes":RESULT_TEXT_BYTES},
             "expires":"exclusive Unix seconds, max 24 h without an operator-supplied key, up to 253402300799 with one",
             "optionalGrantKey":"persist a random UUIDv4 before issue to recover an identical active grant","limit":[1,10000],
             "value":"unsigned 32-bit operator result","ids":"canonical lowercase non-nil UUIDs",

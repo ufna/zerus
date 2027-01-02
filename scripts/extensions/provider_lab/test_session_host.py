@@ -40,7 +40,8 @@ class Operator(unittest.TestCase):
         if args[-1] == "version":
             return b"hgs"
         if args[-1] == "--describe":
-            return b'{"sessionAuthority":{"api":"session.owner/1","observedModel":true,"observedEffort":true}}'
+            return host._bytes(dict(sessionAuthority=dict(api="session.owner/1", observedModel=True,
+                                                          observedEffort=True, modelServer=True)))
         if args[-2] == "caller":
             return b'{"status":"verified"}'
         if args[-2] == "authorize":
@@ -453,6 +454,54 @@ class Operator(unittest.TestCase):
             pending.enroll()
             self.assertEqual(pending._status(), "active")
 
+    def server_slot(self):
+        self.review["targets"] = self.review["targets"][:1]
+        slot = self.review["targets"][0]["slots"][0]
+        slot.update(server=dict(name="lab-local", root="https://models.example/api"), model="lab/coder:7b")
+        return slot
+
+    def test_source_server_slot_cannot_attach_mix_account_options_or_use_ssh(self):
+        slot = self.server_slot()
+        target, = self.review["targets"]
+        bad = [dict(target, alias="east")]
+        for invalid in [dict(slot, account="personal"), dict(slot, effort="high"), dict(slot, existing={}),
+                        dict(slot, server=dict(slot["server"], key="extra")), dict(slot, model="a/../b"),
+                        {k: v for k, v in slot.items() if k != "model"}]:
+            bad.append(dict(target, slots=[invalid]))
+        for entry in bad:
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "invalid launch slot"):
+                host.Host.prepare(self.root, self.program, dict(self.review, targets=[entry]), cli=self.cli)
+        self.assertFalse(self.root.exists())
+        self.assertFalse(self.calls)
+
+    def test_server_approval_requires_discovery_at_enrollment_and_rotation(self):
+        slot = self.server_slot()
+        with closing(host.Host.prepare(self.root, self.program, self.review, cli=self.cli)) as pending:
+            for flags in [dict(observedModel=True), dict(observedModel=True, modelServer=1),
+                          dict(observedModel=True, modelServer=False), dict(modelServer=True)]:
+                api = dict(sessionAuthority=dict(api="session.owner/1", **flags))
+                with patch.object(pending, "_call", return_value=api), \
+                        patch.object(pending, "_provider") as contact, self.assertRaises(host.UnsupportedSettings):
+                    pending.enroll()
+                contact.assert_not_called()
+                self.assertEqual(pending.db.execute("SELECT attempted FROM owners").fetchone()[0], 0)
+            pending.enroll()
+            previous = pending._owner(self.machine)
+            self.program.write_text(self.program.read_text() + "\n# compatible update")
+            self.transport.side_effect = lambda args, data: (
+                b'{"sessionAuthority":{"api":"session.owner/1","observedModel":true}}'
+                if args[-1] == "--describe" else self.fake(args, data))
+            with self.assertRaisesRegex(host.UnsupportedSettings, "unsupported server"):
+                host.session_update.upgrade(pending, self.program, host._hash(self.program.read_bytes()))
+            self.assertEqual(pending._status(), "enrolling")
+        self.transport.side_effect = self.fake
+        with closing(host.Host(self.root, cli=self.cli)) as reopened:
+            self.assertEqual(host.session_update.resume(reopened), "active")
+            grant = json.loads(reopened.db.execute("SELECT approval FROM owners").fetchone()[0])
+            self.assertEqual(grant["previous"], previous)
+            self.assertEqual(grant["slots"], [dict(slot, target=next(iter(reopened.targets)), slot=0)])
+            self.assertEqual(grant["expires"], self.review["expires"])
+
     def test_effort_requires_an_explicit_account_model_and_owner_support(self):
         self.review["targets"] = self.review["targets"][:1]
         slot = self.review["targets"][0]["slots"][0]
@@ -709,6 +758,58 @@ class Operator(unittest.TestCase):
                     conversation_id=None, first_message_can_send=True)
         api = dict(sessionAuthority=dict(api="session.owner/1", firstMessage=True))
         return snap, api, before
+
+    def test_server_model_is_checked_before_the_first_job_and_after_promotion(self):
+        slot = self.server_slot()
+        h = self.install()
+        start = dict(op="start", id="0", target=self.targets[0])
+        for key in ("server", "model"):
+            self.assertEqual(self.port(dict(start, **{key: slot[key]})), host.lab.refused("invalid"))
+        snap, api, before = self.fresh(h)
+        launch = h.db.execute("SELECT * FROM effects").fetchone()
+        self.assertEqual(json.loads(launch["body"]), start)
+        expected = dict(h._lookup(self.machine, launch), target=self.targets[0], slot=0, expected_model=slot["model"])
+        self.assertEqual(h._action(self.machine, launch), expected)
+        with patch.object(h, "_call", side_effect=[snap, api, before]):
+            h.pump()
+        self.assertEqual(h.audit()[0]["state"], "launched")
+        snap["model"] = slot["model"]
+        with patch.object(h, "_call", side_effect=[snap, api, before]):
+            h.pump()
+        session = self.start(0)["session"]
+        self.assertEqual(self.start(0), dict(status="confirmed", session=session))
+        job = dict(op="send", id="first", session=session, text="work")
+        self.assertEqual(self.port(job), {"status": "unknown"})
+
+        def submit(machine, op, data):
+            if op == "first":
+                return before
+            if op == "expect":
+                return dict(ticket=host._uuid())
+            self.assertEqual(op, "send")
+            self.assertEqual(data["expected_model"], slot["model"])
+            self.assertNotIn("server", data)
+            for value in (slot["model"], *slot["server"].values()):
+                self.assertNotIn(value, data["wire"])
+            return dict(name=before["name"], run_id=before["run_id"], conversation_id="",
+                        request_id=data["request"], digest=host._hash(data["wire"].encode()),
+                        status="submitted", transport="terminal")
+
+        with patch.object(h, "_call", side_effect=[snap, api]), patch.object(h, "_provider", side_effect=submit):
+            h.pump()
+        after = dict(before, conversation_id=host._uuid(), fingerprint="b"*64)
+        receipt = dict(status="confirmed", active=True, value=42, origin=after)
+        with patch.object(h, "_provider", return_value=receipt):
+            h.pump()
+        self.assertEqual(self.port(job), dict(status="confirmed", result=42))
+        later = dict(job, id="later")
+        self.assertEqual(self.port(later), {"status": "unknown"})
+        with patch.object(h, "_call", return_value=dict(after, activity="idle", model="changed")) as inspect, \
+                patch.object(h, "_provider", return_value=dict(status="absent", active=True)) as owner:
+            h.pump()
+        inspect.assert_called_once_with(self.machine, ["inspect", after["name"], "--summary"])
+        self.assertEqual([call.args[1] for call in owner.call_args_list], ["receipt"])
+        self.assertEqual(self.port(later), host.lab.refused("stale"))
 
     def test_late_footer_can_bind_the_same_launch_with_no_extra_effect(self):
         self.review["targets"][0]["slots"][0]["model"] = "chosen"

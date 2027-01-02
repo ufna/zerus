@@ -106,7 +106,7 @@ if [[ ${ZERUS_TEST_BWRAP:-0} == 1 ]]; then
   # both bundled implementations. Only the fixture seeds a native Tasks row.
   HGS_TEST_BIN="$core" ZERUS_FIXTURE_TASKS_BIN="$full" \
     python3 -B tests/test_whitewh_provider.py -v 2>&1 | tee "$scratch/whitewh.log"
-  grep -Fq 'Ran 4 tests' "$scratch/whitewh.log"
+  grep -Fq 'Ran 13 tests' "$scratch/whitewh.log"
   grep -Fxq OK "$scratch/whitewh.log"
   HGS_TEST_BIN="$core" python3 -B tests/scheduler_transfer.py
 else

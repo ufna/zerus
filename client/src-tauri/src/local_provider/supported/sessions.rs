@@ -138,10 +138,13 @@ fn renewal(request: &mut Value, session: &Value, now: i64) -> Result<Vec<String>
     let proposed = render(&text!("Proposed deadline %1", deadline(expires)?));
     let scope = render(&text!("Only the deadline changes. The same sessions, computers and permissions stay in place. The original limit of 128 launches and messages does not reset."));
     let risk = render(&text!("This provider can start agents and send instructions without asking again. Agents use normal account permissions and can act outside the selected folders."));
+    let servers = render(&text!(
+        "If you selected a model server, prompts and project data can still go to that server."
+    ));
     let partial = render(&text!("If the extension is interrupted, new work pauses. Some computers may already allow access until the new deadline. Finish the extension or disable access."));
     let notice = result_notice(session)?;
     let context = with_notice(
-        format!("{current}\n{proposed}\n\n{scope}\n\n{risk}\n\n{partial}"),
+        format!("{current}\n{proposed}\n\n{scope}\n\n{risk}\n{servers}\n\n{partial}"),
         notice.as_deref(),
     );
     let mut pages = Vec::new();
@@ -248,6 +251,7 @@ pub(super) fn review(
                 return Err("invalid");
             }
             targets::verify(&plan, |alias| live_peer(app, alias))?;
+            targets::verify_servers(&plan)?;
             targets::bind(&mut plan, lookup, &mut held)?;
             selection = Some(plan);
         }
@@ -350,6 +354,7 @@ pub(super) fn review(
     }
     if let Some(plan) = &mut selection {
         targets::verify(plan, |alias| live_peer(app, alias))?;
+        targets::verify_servers(plan)?;
         targets::bind(plan, lookup, &mut Vec::new())?;
     }
     if notice.is_some() {
@@ -380,6 +385,9 @@ fn renewal_shows_original_scope_and_retries_the_exact_deadline() {
     assert_eq!(check_renewable(&row), Ok(()));
     let pages = renewal(&mut request, &row["session"], now).unwrap();
     assert_eq!(pages.len(), 1);
+    assert!(pages[0].contains(&render(&text!(
+        "If you selected a model server, prompts and project data can still go to that server."
+    ))));
     for label in [
         "Codex",
         "Claude",

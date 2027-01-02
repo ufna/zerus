@@ -512,7 +512,7 @@ class WhiteWh(workflow.Workflow):
     def test_desktop_manager_with_selected_members(self):
         self.selected_members(self.owner.launch)
 
-    def test_desktop_manager_with_model_server_sessions(self):
+    def model_servers(self):
         # Reserve a loopback port without listening. Claude's optional model
         # picker can get no catalog. Neither scripted terminal needs inference.
         sock = self.enterContext(socket.socket())
@@ -521,35 +521,64 @@ class WhiteWh(workflow.Workflow):
         path = self.root / "cfg/model-servers.json"
         path.touch(mode=0o600)
         kinds = {"codex": "openai", "claude": "anthropic"}
+        servers = {agent: dict(name="lab-" + agent, root=endpoint + "/" + agent) for agent in kinds}
         path.write_text(json.dumps(dict(version=1, servers=[
-            dict(name=kind, kind=kind, base_url=endpoint) for kind in kinds.values()])))
-        # The ordinary scripted Codex checks that --model came from an
-        # explicit account. This launch gets it from a per-session provider.
-        script = (self.owner.bin / "codex").read_text()
-        check = 'assert os.environ["HGS_ACCOUNT_ID"] == "native-" + agent'
-        self.assertEqual(script.count(check), 1)
-        self.owner.script("codex", script.replace(check, 'assert any(a.startswith("model_provider=") for a in args)'))
+            dict(name=server["name"], kind=kinds[agent], base_url=server["root"])
+            for agent, server in servers.items()])))
+        return servers
+
+    def test_desktop_manager_with_model_server_sessions(self):
+        servers = self.model_servers()
 
         def preview(agent, tag):
+            server = servers[agent]
             with patch.dict(self.owner.env, HGS_MODEL_SERVERS_PREVIEW="1"):
                 name = self.owner.start(agent, tag, "--new", "--launch-id", str(uuid.uuid4()),
-                                        "--model-server", kinds[agent], "--model", "small")
+                                        "--model-server", server["name"], "--model", "small")
             record = self.owner.binding(name)
             self.assertFalse(record.get("backend"))
             self.assertEqual(record["startup_kind"], "new")
-            server = record["model_server"]
-            self.assertEqual((server["server"], server["model"], server["root"]), (kinds[agent], "small", endpoint))
+            self.assertEqual(record["model_server"], dict(server=server["name"], model="small", root=server["root"]))
             return name
 
         self.selected_members(preview)
 
-    def selected_members(self, launch):
-        # Enter just below the native picker. The desktop manager must resolve
-        # the reviewed IDs itself before it can request an owner grant.
+    def server_slots(self):
+        self.owner.env["HGS_MODEL_SERVERS_PREVIEW"] = "1"
+        api = json.loads(self.owner.hgs("extension", "provider", "--describe"))["sessionAuthority"]
+        self.assertIs(api["modelServer"], True)
+        return {agent: dict(agent=agent, folder=str(self.owner.project), server=server,
+                            model=f"fixture/{agent}:7b") for agent, server in self.model_servers().items()}
+
+    def check_server_jobs(self, rows, slots):
+        self.check_effects(rows)
+        starts = [row for row in rows if row["op"] == "start"]
+        self.assertEqual({row["name"] for row in starts}, {row["name"] for row in rows if row["op"] == "send"})
+        for row, slot in zip(starts, slots, strict=True):
+            record = self.owner.binding(row["name"])
+            self.assertEqual(record["launch_id"], row["request"])
+            self.assertEqual(record["startup_kind"], "new")
+            self.assertFalse(record.get("backend"))
+            self.assertEqual(record["agent"], slot["agent"])
+            self.assertEqual(record["model_server"], dict(server=slot["server"]["name"],
+                                                          root=slot["server"]["root"], model=slot["model"]))
+            terminal = record.get("terminal_name") or row["name"]
+            self.assertNotIn("HGS_EXPECT_MODEL_SERVER_ROOT_V1", self.owner.t("show-environment", "-t", "=" + terminal))
+            self.assertNotIn("HGS_EXPECT_MODEL_SERVER_ROOT_V1", json.dumps(record))
+            observed = json.loads(self.owner.hgs("inspect", row["name"], "--summary"))
+            self.assertEqual(observed["model"], slot["model"])
+        for row in rows:
+            self.assertEqual(row["state"], "confirmed")
+            if row["op"] == "send":
+                self.assertEqual(row["delivery"], "submitted")
+                lookup = self.test.lookups[row["request"]]
+                self.assertEqual(self.owner.cli("receipt", lookup),
+                                 dict(active=True, status="confirmed", value=row["result"]))
+
+    def desktop_team(self):
         with patch.object(sys, "path", [str(workflow.test_pause.REPO), *sys.path]):
             from scripts.extensions.provider_lab import session_desktop
-        folder = self.owner.project
-        self.enterContext(chdir(folder))
+        self.enterContext(chdir(self.owner.project))
 
         def dispatch(op, **args):
             return session_desktop.dispatch(self.root / "providers", dict(op=op, **args), cli=self.cli)
@@ -557,6 +586,131 @@ class WhiteWh(workflow.Workflow):
         self.request = lambda message: dispatch("display", request=message)
         ready, = dispatch("add", source=SOURCE.read_text())["providers"]
         self.assertEqual((ready["id"], ready["digest"]), (PACKAGE, workflow.digest(SOURCE)))
+        return session_desktop, dispatch, ready
+
+    def run_phase(self, dispatch, pin):
+        self.click("approve")
+        deadline = time.monotonic() + 60
+        while not dispatch("tick", **pin)["idle"]:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+
+    def test_desktop_manager_launches_model_server_sessions(self):
+        desktop, dispatch, ready = self.desktop_team()
+        slots = self.server_slots()
+        info = self.owner.project.stat()
+        targets = [dict(slots[agent], computer="", device=str(info.st_dev), inode=str(info.st_ino))
+                   for _, agent in MEMBERS]
+        enabled, = dispatch("enable", id=PACKAGE, generation=ready["generation"], digest=ready["digest"],
+                            scope=dict(targets=targets))["providers"]
+        pin = dict(id=PACKAGE, generation=enabled["generation"])
+        self.click("add", "Prepare a short example")
+        self.assertTrue(dispatch("tick", **pin)["idle"])
+        self.assertFalse(self.test.admissions)
+        self.assertFalse((self.root / "argv.jsonl").exists())
+        self.run_phase(dispatch, pin)
+        self.assertEqual(self.request(dict(self.page, op="view"))["view"]["rows"][0]["label"], "Done")
+        with desktop.local_tool(self.root / "providers", PACKAGE, ready["digest"], generation=pin["generation"]) as host:
+            rows = host.audit()
+        self.assertEqual([(r["id"], r["result"]) for r in rows], [
+            ("start-2", None), ("work-1-1", 1), ("start-4", None), ("review-1-1", 4),
+            ("work-1-2", 1), ("review-1-2", 1)])
+        self.check_server_jobs(rows, [slots["codex"], slots["claude"]])
+        ended, = dispatch("disable", **pin)["providers"]
+        self.assertEqual(ended["session"]["phase"], "ended")
+
+    def install_server_tide(self, slots):
+        source = self.kit / "tide.py"
+        review = dict(package="demo.tide", project=self.test.project, sha256=workflow.digest(source),
+                      limit=4, expires=int(time.time()) + 600,
+                      targets=[dict(machine=self.test.machine, slots=[slot]) for slot in slots])
+        host = self.test.Host.install(self.root / "tide", source, review, cli=self.cli)
+        self.addCleanup(host.close)
+        return host
+
+    def test_tide_launches_model_server_sessions(self):
+        servers = self.server_slots()
+        slots = [servers["claude"], servers["codex"]]
+        tide = self.install_server_tide(slots)
+        self.assertEqual(self.drive(tide, lambda r: r["status"] == "done")["healthy"], 2)
+        rows = tide.audit()
+        self.assertEqual([(r["id"], r["result"]) for r in rows], [
+            ("start-1", None), ("probe-1", 271), ("start-2", None), ("probe-2", 0)])
+        self.check_server_jobs(rows, slots)
+        self.finish(tide, 4)
+
+    def test_server_launch_waits_for_the_owner_preview_to_return(self):
+        servers = self.server_slots()
+        slots = [servers["codex"], servers["claude"]]
+        tide = self.install_server_tide(slots)
+        self.assertEqual(tide.step()["reason"], "unknown")
+        pending, = tide.audit()
+        self.assertEqual((pending["id"], pending["state"]), ("start-1", "reserved"))
+        with patch.dict(self.owner.env):
+            del self.owner.env["HGS_MODEL_SERVERS_PREVIEW"]
+            tide.pump()
+            self.assertEqual(list(self.test.deferred_starts), [pending["request"]])
+            self.assertEqual(tide.audit(), [dict(pending, problem="owner_busy")])
+            lookup = dict(tide._owner(self.test.machine), request=pending["request"], input_sha256=pending["digest"])
+            self.assertEqual(self.owner.cli("action", lookup), {"status": "absent"})
+            self.assertFalse(self.test.admissions or self.test.sends)
+            self.assertFalse((self.root / "argv.jsonl").exists())
+        self.assertEqual(self.drive(tide, lambda r: r["status"] == "done")["healthy"], 2)
+        rows = tide.audit()
+        self.assertEqual(rows[0]["request"], pending["request"])
+        self.check_server_jobs(rows, slots)
+        self.finish(tide, 4)
+
+    def test_owner_refuses_a_server_changed_after_approval(self):
+        slots = self.server_slots()
+        tide = self.install_server_tide([slots["codex"], slots["claude"]])
+        self.assertEqual(tide.step()["reason"], "unknown")
+        pending, = tide.audit()
+        self.assertEqual((pending["id"], pending["state"]), ("start-1", "reserved"))
+        path = self.root / "cfg/model-servers.json"
+        original = path.read_text()
+        changed = json.loads(original)
+        changed["servers"][0]["base_url"] += "/replaced"
+        path.write_text(json.dumps(changed))
+        tide.pump()
+        self.assertEqual(tide.step()["status"], "blocked")
+        refused, = tide.audit()
+        self.assertEqual((refused["request"], refused["state"]), (pending["request"], "refused"))
+        lookup = dict(tide._owner(self.test.machine), request=refused["request"], input_sha256=refused["digest"])
+        self.assertEqual(self.owner.cli("action", lookup), {"status": "refused"})
+        # Restoring the configuration cannot revive an earlier refusal.
+        path.write_text(original)
+        action = dict(lookup, target=next(iter(tide.targets)), slot=0, expected_model=slots["codex"]["model"])
+        self.assertEqual(self.owner.cli("start", action), {"status": "refused"})
+        tide.pump()
+        self.assertEqual(tide.step()["status"], "blocked")
+        self.assertEqual(tide.audit(), [refused])
+        self.assertFalse(self.test.sends or self.test.lookups)
+        self.assertFalse((self.root / "argv.jsonl").exists())
+
+    def test_native_launch_rechecks_the_expected_server_root(self):
+        # Simulate the config changing between owner admission and the
+        # child CLI reading its own launch settings.
+        for agent, slot in self.server_slots().items():
+            with self.subTest(agent=agent):
+                server = slot["server"]
+                args = [str(self.cli), "--expect-machine", self.test.machine, agent, slot["folder"],
+                        "--new", "-n", "stale", "-d", "--launch-id", str(uuid.uuid4()),
+                        "--model-server", server["name"], "--model", slot["model"]]
+                env = dict(self.owner.env, HGS_EXPECT_MODEL_SERVER_ROOT_V1=server["root"] + "/old")
+                result = self.owner.custody.run(args, cwd=self.owner.project, env=env, input="",
+                                                text=True, capture_output=True, timeout=20)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("The selected model server has changed", result.stderr)
+                self.assertFalse((self.root / "argv.jsonl").exists())
+                listed = json.loads(self.owner.hgs("model-server", "sessions", server["name"], "--json"))
+                self.assertEqual(listed["sessions"], [])
+
+    def selected_members(self, launch):
+        # Enter just below the native picker. The desktop manager must resolve
+        # the reviewed IDs itself before it can request an owner grant.
+        session_desktop, dispatch, ready = self.desktop_team()
+        folder = self.owner.project
         info = folder.stat()
         slots = [dict(computer="", agent=agent, folder=str(folder), device=str(info.st_dev),
                       inode=str(info.st_ino)) for _, agent in MEMBERS]
@@ -611,14 +765,7 @@ class WhiteWh(workflow.Workflow):
         self.click("pipeline", "docs")
         self.click("home")
 
-        def run_phase():
-            self.click("approve")
-            deadline = time.monotonic() + 60
-            while not dispatch("tick", **pin)["idle"]:
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(.05)
-
-        run_phase()
+        self.run_phase(dispatch, pin)
         group, = self.request(GROUPS)["groups"]
         self.assertEqual([m["launch"] for m in group["members"]], [self.chosen[i]["launch_id"] for i in (2, 4)])
         self.assertEqual(len(self.test.admissions), 6)
@@ -635,7 +782,7 @@ class WhiteWh(workflow.Workflow):
         self.assertEqual(self.request(add), {"status": "applied"})
         self.assertTrue(dispatch("tick", **pin)["idle"])
         self.assertEqual(len(self.test.admissions), 6)
-        run_phase()
+        self.run_phase(dispatch, pin)
         self.assertEqual([s[0] for s in self.test.sends[4:]], [self.chosen[2]["name"]] * 2)
         self.assertEqual([r["id"] for r in self.test.calls if r["op"] == "send"][-2:],
                          ["work-2-1", "verify-2-1"])

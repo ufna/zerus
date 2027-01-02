@@ -73,6 +73,12 @@ pub(super) struct Slot {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_server"
+    )]
+    pub(super) server: Option<zerus_client_core::model_servers::DirectServer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_level"
     )]
     pub(super) effort: Option<String>,
@@ -91,6 +97,27 @@ fn present_level<'de, D: serde::Deserializer<'de>>(
     value: D,
 ) -> std::result::Result<Option<String>, D::Error> {
     String::deserialize(value).map(Some)
+}
+
+fn present_server<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<Option<zerus_client_core::model_servers::DirectServer>, D::Error> {
+    // The slot wire format allows a named object only. A derived struct
+    // deserializer also accepts a positional array by default.
+    struct Named;
+    impl<'de> serde::de::Visitor<'de> for Named {
+        type Value = zerus_client_core::model_servers::DirectServer;
+        fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+            out.write_str("a direct model server object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            Self::Value::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    value.deserialize_map(Named).map(Some)
 }
 
 fn valid_target(target: &str) -> bool {
@@ -130,7 +157,12 @@ impl Slot {
                 .components()
                 .any(|c| c == std::path::Component::ParentDir)
             || self.account.as_deref().is_some_and(|s| !label(s))
-            || self.model.as_deref().is_some_and(|s| !label(s))
+            || match &self.server {
+                None => self.model.as_deref().is_some_and(|s| !label(s)),
+                Some(pin) => self.account.is_some() || self.existing.is_some() || self.effort.is_some()
+                    || !self.model.as_deref().is_some_and(|model| pin.valid(model))
+                    || !crate::state::model_servers::direct_available(pin, &self.agent),
+            }
             || self.effort.as_deref().is_some_and(|level| {
                 self.account.is_none()
                     || self.model.as_ref().is_none_or(|model| model.len() > 120)

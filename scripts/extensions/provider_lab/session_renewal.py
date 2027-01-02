@@ -81,6 +81,8 @@ def _begin(host, owners, previous, expires, window):
         _check(isinstance(api, dict) and api.get("api") == "session.owner/1" and api.get("renew") is True,
                "settings_unsupported")
         body = _proposal(owner, previous, expires, requests)
+        if any("server" in slot for slot in body["approval"]["slots"]):
+            _check(api.get("modelServer") is True and api.get("observedModel") is True, "settings_unsupported")
         _check(len(_bytes(body)) <= 262144, "stale")
         eligible = host._provider(owner["machine"], "renew", dict(body, check=True))
         _check(eligible == dict(status="eligible", grant=body["grant"], request=body["request"],

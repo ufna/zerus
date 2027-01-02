@@ -335,6 +335,7 @@ pub(crate) fn matches_launch(
     account: Option<&str>,
     model: Option<&str>,
     effort: Option<&str>,
+    server: Option<&zerus_client_core::model_servers::DirectServer>,
 ) -> bool {
     let Some(record) = exact_record(&wanted.name, &wanted.session_id) else {
         return false;
@@ -343,6 +344,15 @@ pub(crate) fn matches_launch(
         && record["launch_dir"] == folder
         && (record["cwd"].is_null() || record["cwd"] == folder)
         && account.is_none_or(|id| super::account_binding(&record)["id"] == id)
+        && server.is_none_or(|pin| {
+            let binding = &record["model_server"];
+            binding["server"] == pin.name
+                && binding["root"] == pin.root
+                && model.is_some_and(|id| binding["model"] == id)
+                && ["service", "api_model", "variant"]
+                    .iter()
+                    .all(|k| binding.get(k).is_none())
+        })
         && machine()
             .and_then(|owner| {
                 if wanted.conversation_id.is_empty() {
@@ -486,7 +496,7 @@ mod tests {
         assert!(first.conversation_id.is_empty());
         assert_ne!(first.fingerprint, current.fingerprint);
         assert!(matches_launch(
-            &first, "codex", "/fixture", None, None, None
+            &first, "codex", "/fixture", None, None, None, None
         ));
         assert!(resolve(name).is_none() && resolve_exact(name, id).is_none());
         assert!(caller().is_none());
@@ -514,7 +524,7 @@ mod tests {
         write_private(&path, &row);
         assert!(resolve_first(name, id).is_none());
         assert!(!matches_launch(
-            &first, "codex", "/fixture", None, None, None
+            &first, "codex", "/fixture", None, None, None, None
         ));
         let state = root().unwrap();
         let dir = state.join("input_receipts");
@@ -639,7 +649,7 @@ mod tests {
         let agent = name.split('/').next().unwrap();
         let account = format!("native-{agent}");
         let matches = |folder: &str, account: Option<&str>, model: Option<&str>| {
-            matches_launch(&current, agent, folder, account, model, None)
+            matches_launch(&current, agent, folder, account, model, None, None)
         };
         assert!(matches("/fixture", None, None));
         assert!(matches("/fixture", Some(&account), Some("example")));
